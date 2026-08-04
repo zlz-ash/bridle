@@ -39,6 +39,7 @@ KNOWN_CASE_IDS = {
     "CASE-CI-VERIFIER-CONTRACT",
 }
 _SECRET = re.compile(r"(?i)\b(token|password|secret|authorization)\s*[:=]\s*[^\s]+")
+_ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 _SHELL_TOKENS = ("&&", "||", "|", ">", "<", "`", "$(")
 
 
@@ -162,7 +163,7 @@ def _diagnostics(stdout: str, stderr: str) -> str:
 def _required_test_results(stdout: str, required_symbols: list[str]) -> tuple[list[str], list[str]]:
     passed_nodes: dict[str, list[str]] = {symbol: [] for symbol in required_symbols}
     for line in stdout.splitlines():
-        stripped = line.strip()
+        stripped = _ANSI_SGR.sub("", line).strip()
         pytest_match = re.fullmatch(r"(?P<node>.+\.py::.+?)\s+PASSED\s+\[\s*\d+%\]", stripped)
         vitest_match = re.fullmatch(
             r"[✓√]\s+(?P<node>\S+\.(?:test|spec)\.[cm]?[jt]sx?(?:\s+>.+){2,}?)(?:\s+\d+(?:\.\d+)?ms)?",
@@ -319,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, sort_keys=True) if args.format == "json" else "\n".join(payload["case_ids"]))
             return 0
         run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        output_dir = args.output_dir or args.project_root / ".ai-dev" / "ci" / "runs" / run_id
+        output_dir = args.output_dir or args.project_root / ".ai-dev-runtime" / "ci" / "runs" / run_id
         summary = run_gate(
             args.contract,
             gate=args.gate,

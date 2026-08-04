@@ -5,7 +5,7 @@
 <!-- PRIMARY_SOURCES: .github/workflows/container-docker-linux.yml, .github/workflows/container-contract.yml, scripts/ci, backend/src/bridle/agent/container, .ai-dev/ci/contracts/map-container-test-contract.json -->
 
 **状态：** Accepted
-**最后更新：** 2026-07-19
+**最后更新：** 2026-08-04
 
 ## Context
 
@@ -42,4 +42,4 @@
 - 平台无关合同：运行 `.ai-dev` 契约的 `container-contract` gate。
 - 真实隔离：只接受 `container-docker-linux.yml` 的实际 Linux/Docker 运行结果。
 - 审查 workflow、protected assets、candidate staging 和 evidence validator 的路径边界。
-- 日志与 `.ai-dev/ci/runs` 必须保持有界并完成敏感信息脱敏。
+- `.ai-dev-runtime/ci/runs` 中的日志与运行产物必须保持有界并完成敏感信息脱敏。

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "batch_id": "BATCH-MAP-CONTAINER-CI-001",
+  "recorded_at": "2026-07-11",
+  "cases": [
+    {
+      "case_id": "CASE-MAP-OBSERVABILITY-RED",
+      "command": "cd frontend; npm test -- --run src/hooks/__tests__/mapSyncLogger.test.ts src/hooks/__tests__/useProjectMapLayers.retry.test.tsx",
+      "exit_code": 0,
+      "duration_seconds": 5.88,
+      "tests_passed": 13,
+      "assertions": [
+        "minimal events are enriched with stage=map_sync, derived status, and non-negative durationMs",
+        "failure, retry, recovery, and abandonment events use the structured schema",
+        "bounded memory retention and abort/project-switch isolation remain green"
+      ]
+    },
+    {
+      "case_id": "CASE-CONT-OBSERVABILITY-RED",
+      "command": "cd backend; python -m pytest tests/agent/container/test_docker_gate.py -q",
+      "exit_code": 0,
+      "duration_seconds": 1.33,
+      "tests_passed": 15,
+      "assertions": [
+        "gate-failure.json contains stage=validate_docker_evidence",
+        "gate-failure.json contains exit_code=1 and non-negative integer duration_ms",
+        "existing missing, duplicate, decoy, foreign-root, digest-mismatch, structured-summary, and success behavior remains green"
+      ],
+      "non_blocking_warnings": [
+        "pytest cache path warning did not affect collection or assertions"
+      ]
+    }
+  ],
+  "implementation_correction": {
+    "observed": "The first container GREEN attempt passed duration fields to validate_evidence_cli and produced TypeError failures.",
+    "resolution": "Moved duration_ms and exit_code to the _write_gate_failure call without changing tests or evidence validation rules.",
+    "final_exit_code": 0
+  }
+}

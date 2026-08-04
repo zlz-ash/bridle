@@ -4,7 +4,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- PRIMARY_SOURCES: backend/pyproject.toml, frontend/package.json, backend/tests, frontend/src/**/__tests__, .ai-dev/ci/contracts/map-container-test-contract.json, .github/workflows -->
 
-> **最后更新：** 2026-07-19
+> **最后更新：** 2026-08-04
 
 ## 目标
 
@@ -65,7 +65,7 @@ npm run build
 
 ## Evidence 与状态
 
-- `.ai-dev` 全部版本管理；CI 运行证据位于 `.ai-dev/ci/runs/`。
+- `.ai-dev` 版本管理契约与评审证据；CI 运行产物位于被忽略的 `.ai-dev-runtime/ci/runs/`。
 - 证据只保存稳定 ID、哈希、状态、退出码、耗时、脱敏摘要和必要产物引用。
 - `token/password/secret/authorization` 值、完整对话和未脱敏环境变量不得进入证据。
 - 本地通过只能标记 Local Verified；GitHub workflow 或 Linux/Docker 状态必须由对应外部运行证明。

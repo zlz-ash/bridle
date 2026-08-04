@@ -4,7 +4,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- PRIMARY_SOURCES: README.md, backend/pyproject.toml, frontend/package.json, backend/src/bridle/cli.py, .github/workflows, .ai-dev/ci -->
 
-> **最后更新：** 2026-08-02
+> **最后更新：** 2026-08-04
 
 ## 1. 前置条件
 
@@ -125,7 +125,7 @@ Windows 受限环境需要把 pytest `--basetemp` 指向 D 盘工作区目录。
 - Linux/Docker trusted evidence：`.github/workflows/container-docker-linux.yml`。
 - Runtime 授权：`.github/workflows/agent-runtime-authorization.yml`。
 
-`.ai-dev` 全部受版本控制。门禁运行写入 `.ai-dev/ci/runs/` 后，提交前检查体积、失败诊断和脱敏；`password/token/secret/authorization` 值不能进入证据。`.ai-dev-runtime` 只用于本机临时运行，仍被忽略。
+`.ai-dev` 只保存受版本控制的契约与评审证据。门禁运行产物写入被忽略的 `.ai-dev-runtime/ci/runs/`；若需要固化结论，应整理成有界、脱敏的证据文件后再提交到 `.ai-dev`。
 
 ## 9. 常见故障
 

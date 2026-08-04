@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "batch_id": "BATCH-MAP-CONTAINER-CI-001",
+  "author_id": "codex-root",
+  "cases": [
+    {
+      "case_id": "CASE-MAP-BACKEND-SUITE",
+      "covers": ["REQ-MAP-CI-001", "AC-MAP-CI-001", "REQ-CI-TEST-001", "AC-CI-TEST-001"],
+      "level": "integration",
+      "source_path": "backend/tests/features/project_map",
+      "test_symbol": "project_map_backend_suite",
+      "real_components": ["FastAPI project-map routes", "ProjectMapService", "ProjectPlanStore", "SQLite plan.db", "tree-sitter indexer"],
+      "mocked_components": ["external semantic provider where individual tests explicitly inject a deterministic fake"],
+      "command": "cd backend; python -m pytest tests/features/project_map -vv",
+      "expected": "Exit 0, collect at least one reviewed project-map test, and preserve real overview, changes, path-slice, indexing, boundary, blind-spot, and runtime-feedback assertions.",
+      "required_test_symbols": [
+        "test_patch_and_progressive_reads_share_project_plan_db",
+        "test_map_endpoints_require_registered_available_project",
+        "test_path_slice_returns_entities_for_changed_file",
+        "test_incremental_reindex_adds_new_symbol_and_edge_only_for_changed_file",
+        "test_boundary_conflicts_list_is_available"
+      ],
+      "platform": "windows-linux",
+      "timeout_seconds": 600,
+      "log_artifact": ".ai-dev-runtime/ci/runs/<run-id>/CASE-MAP-BACKEND-SUITE.jsonl"
+    },
+    {
+      "case_id": "CASE-MAP-FRONTEND-SYNC",
+      "covers": ["REQ-MAP-CI-001", "AC-MAP-CI-001", "NFR-CI-DET-001"],
+      "level": "component",
+      "source_path": "frontend/src/hooks/__tests__",
+      "test_symbol": "confirmed_map_sync_files",
+      "real_components": ["mapLayerSync", "mapSyncLogger", "mapSyncRetry", "useProjectMapLayers", "TanStack Query cache"],
+      "mocked_components": ["HTTP projectMapApi process boundary", "browser timers through Vitest fake timers"],
+      "command": "cd frontend; npm test -- --run --reporter=verbose src/hooks/__tests__/mapLayerSync.test.ts src/hooks/__tests__/mapSyncLogger.test.ts src/hooks/__tests__/useProjectMapLayers.test.ts src/hooks/__tests__/useProjectMapLayers.retry.test.tsx src/hooks/__tests__/useProjectMapLayers.sync.test.tsx",
+      "expected": "Exit 0 and run exactly the five confirmed files, covering pagination, fallback, retry, recovery, abort, project-switch isolation, and bounded logging without chat or workspace tests.",
+      "required_test_symbols": [
+        "paginates more than 100 events without skipping watermark",
+        "recovers after changes failure using fake timer backoff",
+        "aborts in-flight sync on unmount without writing cache, state, or logs",
+        "does not apply fallback invalidations after project switch"
+      ],
+      "platform": "windows-linux",
+      "timeout_seconds": 300,
+      "log_artifact": ".ai-dev-runtime/ci/runs/<run-id>/CASE-MAP-FRONTEND-SYNC.jsonl"
+    },
+    {
+      "case_id": "CASE-MAP-OBSERVABILITY-RED",
+      "covers": ["OPS-CI-OBS-001", "AC-CI-OBS-001", "REQ-CI-TEST-001", "AC-CI-TEST-001"],
+      "level": "unit",
+      "source_path": "frontend/src/hooks/__tests__/mapSyncLogger.test.ts",
+    "test_symbol": "enriches events with structured stage duration and status",
+      "real_components": ["MapSyncLogEvent type", "logMapSyncEvent", "real in-memory sink", "retry lifecycle caller"],
+      "mocked_components": ["clock and retry timers only"],
+      "command": "cd frontend; npm test -- --run src/hooks/__tests__/mapSyncLogger.test.ts src/hooks/__tests__/useProjectMapLayers.retry.test.tsx",
+      "expected": "Initial RED is a non-environment assertion failure because lifecycle events lack stage, non-negative duration_ms, and status; minimal GREEN exits 0 while bounded retention and abort isolation remain intact.",
+      "red_reason": "missing structured map-sync lifecycle fields",
+      "platform": "windows-linux",
+      "timeout_seconds": 180,
+      "log_artifact": ".ai-dev/evidence/tdd/map-observability-red-green.json"
+    },
+    {
+      "case_id": "CASE-CONT-CONTRACT-SUITE",
+      "covers": ["REQ-CONT-CI-001", "AC-CONT-CI-001", "SEC-CONT-CI-001", "REQ-CI-TEST-001"],
+      "level": "contract",
+      "source_path": "backend/tests/agent/container",
+      "test_symbol": "platform_neutral_container_contract_suite",
+      "real_components": ["candidate path guard", "candidate contract", "workspace builder", "active slot", "Docker evidence parser", "gate selection and validation"],
+      "mocked_components": ["subprocess and Docker daemon only in tests explicitly marked as unit contracts"],
+      "command": "cd backend; python -m pytest tests/agent/container -vv --ignore=tests/agent/container/test_docker_integration.py --ignore=tests/agent/container/test_dind_boundary_isolation.py --ignore=tests/agent/container/test_trusted_overlay_security.py",
+      "expected": "Exit 0 with deterministic unit/contract feedback, including path escape rejection, candidate/trusted isolation contracts, required-test collection, evidence mismatch, tamper, and structured failure behavior; no real Docker success is inferred.",
+      "required_test_symbols": [
+        "test_rejects_absolute_and_malformed_candidate_rel[candidates/../foo]",
+        "test_build_public_env_excludes_evidence_dir",
+        "test_assert_critical_tests_collected_missing",
+        "test_assert_critical_tests_collected_duplicate",
+        "test_validate_evidence_cli_mixed_entry_images"
+      ],
+      "platform": "windows-linux",
+      "timeout_seconds": 600,
+      "log_artifact": ".ai-dev-runtime/ci/runs/<run-id>/CASE-CONT-CONTRACT-SUITE.jsonl"
+    },
+    {
+      "case_id": "CASE-CONT-OBSERVABILITY-RED",
+      "covers": ["OPS-CI-OBS-001", "AC-CI-OBS-001", "AC-CONT-CI-001", "REQ-CI-TEST-001", "AC-CI-TEST-001"],
+      "level": "unit",
+      "source_path": "backend/tests/agent/container/test_docker_gate.py",
+      "test_symbol": "test_main_failure_records_duration_and_exit_code",
+      "real_components": ["scripts/ci/run_docker_gate.py trusted-root loader", "backend/tests/agent/container/docker_gate.py main", "gate-failure.json serialization", "existing evidence validator"],
+      "mocked_components": ["trusted evidence reader result and process clock only"],
+      "command": "cd backend; python -m pytest tests/agent/container/test_docker_gate.py -q",
+      "expected": "Initial RED is a non-environment assertion failure because gate-failure.json lacks non-negative duration_ms and exit_code; minimal GREEN exits 0 and all existing missing, duplicate, decoy, foreign-root, digest-mismatch, and structured-summary tests remain green.",
+    "red_reason": "missing Docker gate structured failure fields",
+      "platform": "windows-linux",
+      "timeout_seconds": 180,
+      "log_artifact": ".ai-dev/evidence/tdd/container-observability-red-green.json"
+    },
+    {
+      "case_id": "CASE-CONT-DOCKER-LINUX",
+      "covers": ["REQ-CONT-CI-002", "SEC-CONT-CI-001", "AC-CONT-CI-001"],
+      "level": "e2e",
+      "source_path": "backend/tests/agent/container/test_docker_integration.py",
+      "test_symbol": "trusted_linux_docker_evidence_chain",
+      "real_components": ["Linux Docker daemon", "trusted harness checkout", "candidate checkout", "review and worker images", "trusted test runner", "Docker evidence directory", "run_docker_gate validator"],
+      "mocked_components": [],
+      "command": "python3 -I scripts/ci/trusted_test_runner.py --preflight-isolated-docker \"$GITHUB_WORKSPACE/candidate\" \"$GITHUB_WORKSPACE/trusted-harness\" && python3 -I scripts/ci/trusted_test_runner.py \"$GITHUB_WORKSPACE/candidate\" \"$GITHUB_WORKSPACE/trusted-harness\" -- -x --maxfail=1 --tb=short -vv -rs && python3 -I scripts/ci/run_docker_gate.py \"$GITHUB_WORKSPACE/trusted-harness\" \"$BRIDLE_DOCKER_EVIDENCE_DIR\" --source-digest \"$BRIDLE_REVIEW_SOURCE_DIGEST\" --image-digest \"$BRIDLE_REVIEW_IMAGE_DIGEST\" --github-sha \"$GITHUB_SHA\"",
+      "expected": "On trusted ubuntu CI only, all real isolation tests pass, evidence identities and digests match, run_docker_gate exits 0, and the validated artifact exists; locally this case is blocked unless the same trusted environment is present and is never replaced by a mock pass.",
+      "required_test_symbols": [
+        "test_baseline_is_read_only",
+        "test_no_sibling_leak",
+        "test_container_chmods_rw_mount_roots",
+        "test_inner_privileged_container_cannot_read_host_sentinel",
+        "test_boundary_attack_evidence_recorded"
+      ],
+      "platform": "ubuntu-docker-trusted",
+      "timeout_seconds": 1800,
+      "log_artifact": "bridle-docker-evidence"
+    },
+    {
+      "case_id": "CASE-CI-VERIFIER-CONTRACT",
+      "covers": ["NFR-CI-DET-001", "OPS-CI-OBS-001", "AC-CI-OBS-001", "SEC-CI-AUTH-001", "AC-CI-AUTH-001"],
+      "level": "contract",
+      "source_path": ".ai-dev/ci/tests/test_verify_module_ci_gates.py",
+      "test_symbol": "module_ci_verifier_contract",
+      "real_components": ["contract JSON parser", "case selector", "collection identity validator", "JSONL and summary writer", "content fingerprint"],
+      "mocked_components": ["child process execution boundary and monotonic clock"],
+      "command": "python -m pytest .ai-dev/ci/tests/test_verify_module_ci_gates.py -q",
+      "expected": "Initial RED is a non-environment failure because the verifier is absent or incomplete; minimal GREEN exits 0 and proves deterministic selection, collection fail-closed behavior, timeout and missing-executable handling, bounded redaction, stage/duration/exit logging, and stable fingerprints.",
+      "red_reason": "missing deterministic module CI verifier behavior",
+      "platform": "windows-linux",
+      "timeout_seconds": 180,
+      "log_artifact": ".ai-dev-runtime/ci/runs/<run-id>/CASE-CI-VERIFIER-CONTRACT.jsonl"
+    }
+  ]
+}

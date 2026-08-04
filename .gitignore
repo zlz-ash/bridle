@@ -105,6 +105,10 @@ bridle-creative-pitch/
 !/.ai-dev/
 !/.ai-dev/**
 
+# Generated Python bytecode stays transient inside versioned AI facts.
+/.ai-dev/**/__pycache__/
+/.ai-dev/**/*.py[cod]
+
 # Local Codex scratch and the transient storage-layout lock never enter Git.
 /.codex-tmp/
 /.ai-dev/.storage-layout.lock

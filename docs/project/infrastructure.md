@@ -5,7 +5,7 @@
 <!-- PRIMARY_SOURCES: .github/workflows, scripts/ci, .ai-dev/ci/contracts/map-container-test-contract.json, backend/src/bridle/cli.py -->
 
 > **状态：** 本地开发与 CI 配置事实基线
-> **最后更新：** 2026-07-19
+> **最后更新：** 2026-08-04
 
 ## 运行拓扑
 
@@ -39,7 +39,7 @@ API 没有应用级认证/授权，CLI 因此拒绝非 loopback 绑定。公开�
 
 | Workflow | 状态 | 责任 |
 |---|---|---|
-| `agent-runtime-authorization.yml` | 已配置 | Runtime 授权、Gateway 与 project-mapper 相关 pytest，并上传 `.ai-dev/ci/runs` 证据。 |
+| `agent-runtime-authorization.yml` | 已配置 | Runtime 授权、Gateway 与 project-mapper 相关 pytest，并上传 `.ai-dev-runtime/ci/runs` 运行产物。 |
 | `project-map.yml` | 已配置 | 安装后端/前端依赖，验证 CI 契约，然后执行 Map 后端套件与 5 个前端同步文件。 |
 | `container-contract.yml` | 已配置 | 执行平台无关的容器合同测试。 |
 | `container-docker-linux.yml` | 已配置 | 在 Linux/Docker 环境执行 trusted/candidate 隔离、镜像身份和 evidence 链。 |

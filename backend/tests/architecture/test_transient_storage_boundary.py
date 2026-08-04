@@ -32,10 +32,17 @@ def test_current_producers_do_not_reference_retired_transient_roots() -> None:
         REPO_ROOT / "backend" / "tests" / "agent" / "container" / "conftest.py",
         REPO_ROOT / "backend" / "tests" / "_workspace_lifecycle.py",
         REPO_ROOT / "scripts" / "ci" / "candidate_worker.py",
+        REPO_ROOT / "scripts" / "verify_module_ci_gates.py",
+        REPO_ROOT / ".ai-dev" / "ci" / "tests" / "test_verify_module_ci_gates.py",
+        REPO_ROOT / ".github" / "workflows" / "container-contract.yml",
+        REPO_ROOT / ".github" / "workflows" / "project-map.yml",
+        REPO_ROOT / ".github" / "workflows" / "agent-runtime-authorization.yml",
     )
     combined = "\n".join(path.read_text(encoding="utf-8") for path in checked)
 
     assert "backend/.test-workspaces" not in combined
+    assert ".ai-dev/ci/runs" not in combined
+    assert ' / ".ai-dev" / "ci" / ".test-workspaces"' not in combined
     assert ' / ".test-workspaces"' not in combined
     assert "pytest-cache-files" not in combined
     assert ".ai-dev/runtime" not in combined

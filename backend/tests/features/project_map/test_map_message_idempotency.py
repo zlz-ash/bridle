@@ -262,7 +262,16 @@ async def test_lost_ack_lease_keeps_mail_and_does_not_repeat_map_effect(
         retire_callback=keep_running,
     )
     first_handle = await _start_hosted_agent(host, first_agent, mailbox)
-    await _wait_until(lambda: first_agent.degraded)
+
+    def lost_lease_is_persisted() -> bool:
+        overview = store.overview()
+        return (
+            first_agent.degraded
+            and overview["scan_status"] == "stale"
+            and overview["readiness_reason"] == "mail_ack_lost_lease"
+        )
+
+    await _wait_until(lost_lease_is_persisted)
     after_first = store.latest_change_seq()
     persisted = ProjectPlanStore.open_existing(test_workspace).overview()
     assert persisted["scan_status"] == "stale"

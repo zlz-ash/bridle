@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "batch_id": "BATCH-MAP-CONTAINER-CI-001",
+  "case_id": "CASE-MAP-OBSERVABILITY-RED",
+  "test_identity": "frontend/src/hooks/__tests__/mapSyncLogger.test.ts::enriches events with structured stage duration and status",
+  "current_test_file_sha256": "74373d9283f69a92673256aee390c25d77a5b998d678be72900f57e7134316bf",
+  "historical_red_file_sha256": null,
+  "evidence_limitations": [
+    "The whole-file SHA-256 was not captured during the original RED run; the stable path::test_symbol identity and recorded assertion output are preserved instead.",
+    "The current file SHA-256 includes the later STR-002 and QUALITY-OBS-002 lifecycle regression tests and is not represented as the historical RED file hash."
+  ],
+  "red": {
+    "command": "cd frontend; npm test -- --run src/hooks/__tests__/mapSyncLogger.test.ts src/hooks/__tests__/useProjectMapLayers.retry.test.tsx",
+    "exit_code": 1,
+    "environment_error": false,
+    "reason": "missing structured map-sync lifecycle fields: stage, status, and durationMs",
+    "test_identity_sha256": "04a3aab4da14d66e1d06d8a35763b07304137c52b7c32f95f74bf2f38d8faf30",
+    "observed": "2 target assertion failures and 11 passing tests"
+  },
+  "green": {
+    "command": "cd frontend; npm test -- --run src/hooks/__tests__/mapSyncLogger.test.ts src/hooks/__tests__/useProjectMapLayers.retry.test.tsx",
+    "exit_code": 0,
+    "test_identity_sha256": "04a3aab4da14d66e1d06d8a35763b07304137c52b7c32f95f74bf2f38d8faf30",
+    "observed": "13 passing tests before STR-002 remediation; subsequent focused lifecycle review runs are recorded separately"
+  },
+  "source_evidence": [
+    ".ai-dev/evidence/tdd/map-container-business-red.json#cases[0]",
+    ".ai-dev/evidence/tdd/map-container-business-green.json#cases[0]",
+    ".ai-dev/reviews/spec-test-review-001.json#STR-002"
+  ]
+}
