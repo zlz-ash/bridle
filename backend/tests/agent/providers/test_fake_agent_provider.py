@@ -1,4 +1,4 @@
-"""Tests for FakeAgentProvider -structured output, no file/network access."""
+"""Tests for the test-only FakeAgentProvider helper."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from bridle.agent.runtime.schemas import AgentContext
+from tests.helpers.providers import FakeAgentProvider
 
 
 class TestFakeAgentProvider:
@@ -13,8 +14,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_returns_structured_proposal(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         ctx = AgentContext(
             instruction="Implement code_change node n2",
@@ -39,8 +38,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_file_patches_have_required_shape(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         ctx = AgentContext(
             instruction="Do something",
@@ -56,8 +53,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_respects_allowed_files(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         ctx = AgentContext(
             instruction="Only touch allowed files",
@@ -75,8 +70,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_empty_allowed_files_yields_empty_patches(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         ctx = AgentContext(
             instruction="No files allowed",
@@ -89,8 +82,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_always_returns_different_summary_per_instruction(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         r1 = await provider.generate(AgentContext(
             instruction="Implement auth",
@@ -113,8 +104,6 @@ class TestFakeAgentProvider:
         Even if a real file with sensitive content exists, the provider
         only uses path strings to build deterministic diffs -it never reads.
         """
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         # Write a real file with secret content
         f = test_workspace / "provider_read_guard.py"
@@ -133,8 +122,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_generate_idempotent_same_input_same_output(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         ctx = AgentContext(
             instruction="Stable test",
@@ -148,8 +135,6 @@ class TestFakeAgentProvider:
 
     @pytest.mark.asyncio
     async def test_memory_optimizer_is_deterministic(self) -> None:
-        from bridle.agent.providers.fake_agent_provider import FakeAgentProvider
-
         provider = FakeAgentProvider()
         evicted = [{"role": "user", "content": "old request"}]
         first = await provider.optimize_memory("prior", evicted)
@@ -158,4 +143,10 @@ class TestFakeAgentProvider:
         assert first == second
         assert "prior" in first
         assert "old request" in first
+
+
+def test_production_provider_module_does_not_export_test_fake() -> None:
+    from bridle.agent.providers import agent_provider
+
+    assert not hasattr(agent_provider, "FakeAgentProvider")
 

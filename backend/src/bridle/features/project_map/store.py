@@ -9,7 +9,8 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from bridle.features.project_map.semantic_synthesis_service import SemanticSynth
 from bridle.features.workspace.overview_service import WorkspaceOverviewService
 from bridle.logging.facade import LoggingFacade, get_logging_facade
 
-SCHEMA_VERSION = "8"
+SCHEMA_VERSION = "11"
 MAX_PAGE_LIMIT = 200
 MAX_SUBGRAPH_DEPTH = 5
 NODE_STATUSES = {
@@ -207,24 +208,41 @@ CREATE TABLE IF NOT EXISTS module_interfaces (
     to_module   TEXT NOT NULL,
     symbol      TEXT NOT NULL,
     signature   TEXT,
-    mock        TEXT,
+    contract    TEXT,
     confidence  REAL,
     status      TEXT NOT NULL,
     created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS child_spawn_facts (
-    message_id TEXT PRIMARY KEY,
-    node_id TEXT NOT NULL UNIQUE,
-    target_role TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS child_result_receipts (
-    message_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS child_attempts (
+    attempt_id TEXT PRIMARY KEY,
     node_id TEXT NOT NULL,
+    parent_turn_id TEXT NOT NULL,
+    owner_session_id TEXT NOT NULL,
+    dispatch_fingerprint TEXT NOT NULL,
+    target_role TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    provider_request_state TEXT NOT NULL DEFAULT 'queued',
+    supersedes_attempt_id TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    finished_at TEXT,
+    FOREIGN KEY(supersedes_attempt_id) REFERENCES child_attempts(attempt_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_child_attempts_node_generation
+    ON child_attempts(node_id, generation);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_child_attempts_node_active
+    ON child_attempts(node_id)
+    WHERE status NOT IN ('completed', 'blocked', 'failed', 'interrupted', 'cancelled');
+CREATE TABLE IF NOT EXISTS child_attempt_results (
+    attempt_id TEXT PRIMARY KEY,
+    result_message_id TEXT NOT NULL UNIQUE,
     result_status TEXT NOT NULL,
-    result_json TEXT NOT NULL DEFAULT '{}',
-    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    result_json TEXT NOT NULL,
+    node_resolution TEXT NOT NULL DEFAULT 'pending',
+    node_resolved_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(attempt_id) REFERENCES child_attempts(attempt_id)
 );
 CREATE TABLE IF NOT EXISTS semantic_map_runs (
     id           TEXT PRIMARY KEY,
@@ -287,8 +305,8 @@ CREATE TABLE IF NOT EXISTS module_interface_candidates (
     symbol            TEXT NOT NULL,
     signature         TEXT NOT NULL DEFAULT '{}',
     evidence          TEXT NOT NULL DEFAULT '{}',
-    mock_file_path    TEXT NOT NULL DEFAULT '',
-    mock_hash         TEXT NOT NULL DEFAULT '',
+    contract_file_path TEXT NOT NULL DEFAULT '',
+    contract_hash      TEXT NOT NULL DEFAULT '',
     confidence        REAL NOT NULL,
     status            TEXT NOT NULL,
     created_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -296,7 +314,7 @@ CREATE TABLE IF NOT EXISTS module_interface_candidates (
 );
 CREATE INDEX IF NOT EXISTS ix_module_interface_candidates_status
     ON module_interface_candidates(status, from_module, to_module);
-CREATE TABLE IF NOT EXISTS interface_mock_artifacts (
+CREATE TABLE IF NOT EXISTS interface_contract_artifacts (
     id                     TEXT PRIMARY KEY,
     interface_candidate_id TEXT NOT NULL,
     file_path              TEXT NOT NULL,
@@ -443,7 +461,38 @@ CREATE TABLE IF NOT EXISTS completion_outbox (
 );
 CREATE INDEX IF NOT EXISTS ix_completion_outbox_state_created
     ON completion_outbox(state, created_at, wait_id);
+CREATE TABLE IF NOT EXISTS map_scan_jobs (
+    job_id               TEXT PRIMARY KEY,
+    project_id           TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK(status IN (
+        'queued', 'running', 'cancelling', 'completed', 'failed', 'cancelled', 'interrupted'
+    )),
+    phase                TEXT NOT NULL,
+    attempt              INTEGER NOT NULL CHECK(attempt >= 1),
+    retry_of_job_id      TEXT,
+    owner_instance_id    TEXT NOT NULL,
+    cancel_requested_at  TEXT,
+    progress_json        TEXT NOT NULL DEFAULT '{}',
+    scan_status          TEXT NOT NULL,
+    entity_count         INTEGER NOT NULL DEFAULT 0,
+    error_code           TEXT,
+    recovery_reason      TEXT,
+    created_at           TEXT NOT NULL,
+    started_at           TEXT,
+    finished_at          TEXT,
+    updated_at           TEXT NOT NULL,
+    FOREIGN KEY(retry_of_job_id) REFERENCES map_scan_jobs(job_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_map_scan_jobs_one_active_project
+    ON map_scan_jobs(project_id)
+    WHERE status IN ('queued', 'running', 'cancelling');
+CREATE INDEX IF NOT EXISTS ix_map_scan_jobs_project_created
+    ON map_scan_jobs(project_id, created_at DESC);
 """
+
+
+class MapScanCancelled(RuntimeError):
+    """Signal a cooperative project-map scan cancellation without recording failure."""
 
 
 class ProjectPlanStore:
@@ -471,6 +520,7 @@ class ProjectPlanStore:
         self._active_semantic_run_id: str | None = None
         self._semantic_continuing_from_failure = False
         self._semantic_resuming_interrupted_run = False
+        self._map_scan_job_write_fence: tuple[str, str] | None = None
 
     @classmethod
     def open_existing(
@@ -502,9 +552,21 @@ class ProjectPlanStore:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._validate_existing_metadata()
         with self._connect() as connection:
-            connection.executescript(_SCHEMA)
+            connection.executescript(
+                "BEGIN IMMEDIATE;"
+                "DROP TABLE IF EXISTS child_result_receipts;"
+                "DROP TABLE IF EXISTS child_spawn_facts;"
+                + _SCHEMA
+            )
             self._initialize_metadata(connection)
             self._migrate_schema(connection)
+        file_migration = self._migrate_interface_contract_files()
+        if file_migration["detected"]:
+            self._log(
+                "interface_contract_file_migration",
+                "degraded" if file_migration["conflicts"] else "completed",
+                detail=file_migration,
+            )
 
     def append_evidence(
         self,
@@ -1125,7 +1187,12 @@ class ProjectPlanStore:
             "artifact_ref": record["payload"].get("artifact_ref"),
         }
 
-    def initialize(self, *, scan_if_created: bool = True) -> dict[str, Any]:
+    def initialize(
+        self,
+        *,
+        scan_if_created: bool = True,
+        resume_semantic: bool = True,
+    ) -> dict[str, Any]:
         """Open/create the DB and first-scan a workspace; output reports creation and scan state."""
         started = time.perf_counter()
         created = not self.database_path.exists()
@@ -1136,8 +1203,9 @@ class ProjectPlanStore:
             self.ensure_schema()
             if created and scan_if_created:
                 self.rescan()
-            self._recover_interrupted_semantic_scan()
-            self._maybe_run_semantic_scan()
+            if resume_semantic:
+                self._recover_interrupted_semantic_scan()
+                self._maybe_run_semantic_scan()
             status = self._metadata("scan_status") or "not_scanned"
             if status == "completed":
                 self.mark_map_status(READY_STATUS, reason="migrated_completed_status")
@@ -1167,12 +1235,23 @@ class ProjectPlanStore:
         )
         return result
 
-    def rescan(self) -> dict[str, Any]:
+    def rescan(
+        self,
+        *,
+        cancel_requested: Callable[[], bool] | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Run the existing workspace scanner; output replaces code-map rows or records failed state."""
         started = time.perf_counter()
         self._log("project_map_scan", "started")
         try:
+            self._raise_if_scan_cancelled(cancel_requested)
+            if progress is not None:
+                progress({"step": "workspace", "processed": 0})
             entities = WorkspaceOverviewService.scan_entities(self.project_root)
+            self._raise_if_scan_cancelled(cancel_requested)
+            if progress is not None:
+                progress({"step": "workspace", "processed": len(entities)})
             test_dirs = self._declared_test_dirs()
             file_entities = [entity for entity in entities if entity["kind"] == "file"]
             index = self._indexer.run(
@@ -1181,6 +1260,15 @@ class ProjectPlanStore:
                 parse_paths=None,
                 test_dirs=test_dirs,
             )
+            self._raise_if_scan_cancelled(cancel_requested)
+            if progress is not None:
+                progress(
+                    {
+                        "step": "syntax_index",
+                        "processed": len(file_entities),
+                        "symbols": len(index.symbol_entities),
+                    }
+                )
             entities = self._apply_test_classification(entities, index.test_paths)
             entities = entities + index.symbol_entities
             file_paths = [
@@ -1199,7 +1287,17 @@ class ProjectPlanStore:
                 file_entities=[e for e in entities if e["kind"] == "file"],
                 nontest_files=nontest,
             )
+            self._raise_if_scan_cancelled(cancel_requested)
             blind_rows = self._collect_blind_spots(file_paths, nontest)
+            self._raise_if_scan_cancelled(cancel_requested)
+            if progress is not None:
+                progress(
+                    {
+                        "step": "structure_commit",
+                        "processed": len(file_paths),
+                        "blind_spots": len(blind_rows),
+                    }
+                )
             with self._connect() as connection:
                 self._set_map_status(
                     connection,
@@ -1224,6 +1322,7 @@ class ProjectPlanStore:
                 self._set_metadata(connection, "semantic_scan_routed", "0")
                 self._set_metadata(connection, "semantic_scan_deferred", "0")
                 self._set_metadata(connection, "semantic_scan_remaining", "0")
+            self._raise_if_scan_cancelled(cancel_requested)
             result = {
                 "scan_status": "structure_ready",
                 "entity_count": len(entities),
@@ -1236,6 +1335,13 @@ class ProjectPlanStore:
                 duration_ms=self._elapsed_ms(started),
             )
             return result
+        except MapScanCancelled:
+            self._log(
+                "project_map_scan",
+                "cancelled",
+                duration_ms=self._elapsed_ms(started),
+            )
+            raise
         except Exception as exc:
             with self._connect() as connection:
                 self._set_map_status(connection, "failed", reason=type(exc).__name__)
@@ -1245,7 +1351,12 @@ class ProjectPlanStore:
                 detail={"error_code": type(exc).__name__},
                 duration_ms=self._elapsed_ms(started),
             )
-            return {"scan_status": "failed", "entity_count": self._count("code_entities"), **self.readiness("failed")}
+            return {
+                "scan_status": "failed",
+                "entity_count": self._count("code_entities"),
+                "error_code": "structure_scan_failed",
+                **self.readiness("failed"),
+            }
 
     def refresh_code_paths(self, rel_paths: list[str]) -> dict[str, Any]:
         """Refresh changed or deleted paths; rebuilds cross-file edges without full rescan."""
@@ -1477,8 +1588,15 @@ class ProjectPlanStore:
                 return self.readiness()
         return self.readiness(status)
 
-    def run_semantic_scan(self, *, executor: Callable[[ProjectPlanStore], None] | None = None) -> dict[str, Any]:
+    def run_semantic_scan(
+        self,
+        *,
+        executor: Callable[[ProjectPlanStore], None] | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Run the semantic phase after structure scan; executor hook supports tests and failure injection."""
+        self._raise_if_scan_cancelled(cancel_requested)
         scan_status = self._metadata("scan_status") or "not_scanned"
         if scan_status == "failed":
             raise ConflictError(
@@ -1533,6 +1651,7 @@ class ProjectPlanStore:
         try:
             if executor is None:
                 while True:
+                    self._raise_if_scan_cancelled(cancel_requested)
                     batch_index += 1
                     batch_started = time.perf_counter()
                     batch = self._run_semantic_batch()
@@ -1563,11 +1682,24 @@ class ProjectPlanStore:
                             "cumulative_deferred": total_deferred,
                         },
                     )
+                    if progress is not None:
+                        progress(
+                            {
+                                "batch_index": batch_index,
+                                "processed": total_processed,
+                                "routed": total_routed,
+                                "deferred": total_deferred,
+                                "remaining": batch["remaining"],
+                            }
+                        )
+                    self._raise_if_scan_cancelled(cancel_requested)
                     if int(batch["remaining"]) <= 0:
                         break
                 result = self.mark_semantic_scan_completed(run_id=run_id)
             else:
+                self._raise_if_scan_cancelled(cancel_requested)
                 executor(self)
+                self._raise_if_scan_cancelled(cancel_requested)
                 remaining = int(self._metadata("semantic_scan_remaining") or "0")
                 if remaining > 0:
                     with self._connect() as connection:
@@ -1601,6 +1733,28 @@ class ProjectPlanStore:
                 },
             )
             return result
+        except MapScanCancelled:
+            with self._connect() as connection:
+                if run_id:
+                    connection.execute(
+                        "UPDATE metadata SET value = 'pending' "
+                        "WHERE key = 'semantic_scan_status' AND value = 'running' "
+                        "AND COALESCE((SELECT value FROM metadata WHERE key = 'semantic_scan_run_id'), '') = ?",
+                        (run_id,),
+                    )
+            self._active_semantic_run_id = None
+            self._log(
+                "project_map_semantic_scan",
+                "cancelled",
+                detail={
+                    "cumulative_processed": total_processed,
+                    "cumulative_routed": total_routed,
+                    "cumulative_deferred": total_deferred,
+                    "batch_index": batch_index,
+                },
+                duration_ms=self._elapsed_ms(started),
+            )
+            raise
         except Exception as exc:
             remaining = 0
             committed = False
@@ -2267,6 +2421,362 @@ class ProjectPlanStore:
             "scan_status": self._metadata("scan_status") or "not_scanned",
         }
 
+    def create_map_scan_job(
+        self,
+        *,
+        owner_instance_id: str,
+        attempt: int = 1,
+        retry_of_job_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist one queued user-triggered scan before any worker is scheduled."""
+        if attempt < 1:
+            raise ValidationError(resource="map_scan_job", message="Scan attempt must be positive")
+        now = self._scan_job_timestamp()
+        job_id = uuid.uuid4().hex
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            active = connection.execute(
+                "SELECT job_id FROM map_scan_jobs WHERE project_id = ? "
+                "AND status IN ('queued', 'running', 'cancelling') LIMIT 1",
+                (self.project_id,),
+            ).fetchone()
+            if active is not None:
+                raise ConflictError(
+                    resource="map_scan_job",
+                    message="A project map scan is already active",
+                    error_code="map_scan_in_progress",
+                    details={"job_id": str(active[0])},
+                )
+            if retry_of_job_id is not None:
+                original = connection.execute(
+                    "SELECT job_id FROM map_scan_jobs WHERE job_id = ? AND project_id = ?",
+                    (retry_of_job_id, self.project_id),
+                ).fetchone()
+                if original is None:
+                    raise NotFoundError(
+                        resource="map_scan_job",
+                        details={"job_id": retry_of_job_id},
+                    )
+            connection.execute(
+                "INSERT INTO map_scan_jobs("
+                "job_id, project_id, status, phase, attempt, retry_of_job_id, "
+                "owner_instance_id, progress_json, scan_status, entity_count, created_at, updated_at"
+                ") VALUES (?, ?, 'queued', 'queued', ?, ?, ?, '{}', ?, 0, ?, ?)",
+                (
+                    job_id,
+                    self.project_id,
+                    attempt,
+                    retry_of_job_id,
+                    owner_instance_id,
+                    self._metadata_from_connection(connection, "scan_status") or "not_scanned",
+                    now,
+                    now,
+                ),
+            )
+        return self.get_map_scan_job(job_id)
+
+    def get_map_scan_job(self, job_id: str) -> dict[str, Any]:
+        """Read one durable scan job without dispatching or changing it."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM map_scan_jobs WHERE job_id = ? AND project_id = ?",
+                (job_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(resource="map_scan_job", details={"job_id": job_id})
+        return self._map_scan_job_from_row(row)
+
+    def latest_map_scan_job(self) -> dict[str, Any] | None:
+        """Read the latest durable scan job without advancing recovery or execution."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM map_scan_jobs WHERE project_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (self.project_id,),
+            ).fetchone()
+        return None if row is None else self._map_scan_job_from_row(row)
+
+    def claim_map_scan_job(self, job_id: str, *, owner_instance_id: str) -> dict[str, Any]:
+        """CAS one queued job to running for its owning application instance."""
+        now = self._scan_job_timestamp()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE map_scan_jobs SET status = 'running', phase = 'structure', "
+                "started_at = COALESCE(started_at, ?), updated_at = ? "
+                "WHERE job_id = ? AND project_id = ? AND owner_instance_id = ? AND status = 'queued'",
+                (now, now, job_id, self.project_id, owner_instance_id),
+            )
+        if cursor.rowcount != 1:
+            return self.get_map_scan_job(job_id)
+        return self.get_map_scan_job(job_id)
+
+    def update_map_scan_job_progress(
+        self,
+        job_id: str,
+        *,
+        owner_instance_id: str,
+        phase: str,
+        progress: dict[str, Any],
+        scan_status: str | None = None,
+        entity_count: int | None = None,
+    ) -> dict[str, Any]:
+        """Persist bounded worker progress while the same owner still controls the job."""
+        now = self._scan_job_timestamp()
+        progress_json = json.dumps(progress, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE map_scan_jobs SET phase = ?, progress_json = ?, "
+                "scan_status = COALESCE(?, scan_status), entity_count = COALESCE(?, entity_count), "
+                "updated_at = ? WHERE job_id = ? AND project_id = ? AND owner_instance_id = ? "
+                "AND status IN ('running', 'cancelling')",
+                (
+                    phase,
+                    progress_json,
+                    scan_status,
+                    entity_count,
+                    now,
+                    job_id,
+                    self.project_id,
+                    owner_instance_id,
+                ),
+            )
+        if cursor.rowcount != 1:
+            return self.get_map_scan_job(job_id)
+        return self.get_map_scan_job(job_id)
+
+    def request_map_scan_cancel(self, job_id: str) -> dict[str, Any]:
+        """Persist an idempotent cancellation request before notifying the local worker."""
+        now = self._scan_job_timestamp()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status FROM map_scan_jobs WHERE job_id = ? AND project_id = ?",
+                (job_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(resource="map_scan_job", details={"job_id": job_id})
+            status = str(row[0])
+            if status == "queued":
+                connection.execute(
+                    "UPDATE map_scan_jobs SET status = 'cancelled', phase = 'cancelled', "
+                    "cancel_requested_at = COALESCE(cancel_requested_at, ?), finished_at = ?, "
+                    "updated_at = ? WHERE job_id = ? AND status = 'queued'",
+                    (now, now, now, job_id),
+                )
+            elif status == "running":
+                connection.execute(
+                    "UPDATE map_scan_jobs SET status = 'cancelling', "
+                    "cancel_requested_at = COALESCE(cancel_requested_at, ?), updated_at = ? "
+                    "WHERE job_id = ? AND status = 'running'",
+                    (now, now, job_id),
+                )
+        return self.get_map_scan_job(job_id)
+
+    def finish_map_scan_job(
+        self,
+        job_id: str,
+        *,
+        owner_instance_id: str,
+        status: str,
+        phase: str,
+        scan_status: str | None = None,
+        entity_count: int | None = None,
+        error_code: str | None = None,
+        recovery_reason: str | None = None,
+        progress: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """CAS an active job to an immutable terminal state."""
+        if status not in {"completed", "failed", "cancelled", "interrupted"}:
+            raise ValidationError(
+                resource="map_scan_job",
+                message="Unsupported terminal scan status",
+                details={"status": status},
+            )
+        now = self._scan_job_timestamp()
+        progress_json = None
+        if progress is not None:
+            progress_json = json.dumps(
+                progress,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status, owner_instance_id FROM map_scan_jobs "
+                "WHERE job_id = ? AND project_id = ?",
+                (job_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(
+                    resource="map_scan_job",
+                    details={"job_id": job_id},
+                )
+            current_status = str(row[0])
+            current_owner = str(row[1])
+            final_status = status
+            final_phase = phase
+            final_progress_json = progress_json
+            final_scan_status = scan_status
+            final_entity_count = entity_count
+            final_error_code = error_code
+            final_recovery_reason = recovery_reason
+            if current_status == "cancelling" and status in {"completed", "failed"}:
+                final_status = "cancelled"
+                final_phase = "cancelled"
+                final_progress_json = None
+                final_scan_status = None
+                final_entity_count = None
+                final_error_code = "map_scan_cancelled"
+                final_recovery_reason = None
+            if (
+                current_owner == owner_instance_id
+                and current_status in {"queued", "running", "cancelling"}
+            ):
+                connection.execute(
+                    "UPDATE map_scan_jobs SET status = ?, phase = ?, "
+                    "progress_json = COALESCE(?, progress_json), "
+                    "scan_status = COALESCE(?, scan_status), "
+                    "entity_count = COALESCE(?, entity_count), "
+                    "error_code = ?, recovery_reason = ?, finished_at = ?, updated_at = ? "
+                    "WHERE job_id = ? AND project_id = ? AND owner_instance_id = ? "
+                    "AND status = ?",
+                    (
+                        final_status,
+                        final_phase,
+                        final_progress_json,
+                        final_scan_status,
+                        final_entity_count,
+                        final_error_code,
+                        final_recovery_reason,
+                        now,
+                        now,
+                        job_id,
+                        self.project_id,
+                        owner_instance_id,
+                        current_status,
+                    ),
+                )
+        return self.get_map_scan_job(job_id)
+
+    def recover_map_scan_jobs(self, *, owner_instance_id: str) -> list[dict[str, Any]]:
+        """Mark jobs owned by a previous process as interrupted without restarting them."""
+        now = self._scan_job_timestamp()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT job_id FROM map_scan_jobs WHERE project_id = ? "
+                "AND status IN ('queued', 'running', 'cancelling') "
+                "AND owner_instance_id <> ? ORDER BY created_at, rowid",
+                (self.project_id, owner_instance_id),
+            ).fetchall()
+            job_ids = [str(row[0]) for row in rows]
+            if job_ids:
+                placeholders = ",".join("?" for _ in job_ids)
+                connection.execute(
+                    f"UPDATE map_scan_jobs SET status = 'interrupted', phase = 'interrupted', "
+                    f"error_code = 'process_restarted', recovery_reason = 'process_restarted', "
+                    f"finished_at = ?, updated_at = ? WHERE job_id IN ({placeholders}) "
+                    "AND status IN ('queued', 'running', 'cancelling')",
+                    (now, now, *job_ids),
+                )
+        return [self.get_map_scan_job(job_id) for job_id in job_ids]
+
+    def interrupt_owned_map_scan_jobs(
+        self,
+        *,
+        owner_instance_id: str,
+        recovery_reason: str,
+    ) -> list[dict[str, Any]]:
+        """Freeze this process's active jobs during controlled application shutdown."""
+        now = self._scan_job_timestamp()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT job_id FROM map_scan_jobs WHERE project_id = ? AND owner_instance_id = ? "
+                "AND status IN ('queued', 'running', 'cancelling') ORDER BY created_at, rowid",
+                (self.project_id, owner_instance_id),
+            ).fetchall()
+            job_ids = [str(row[0]) for row in rows]
+            if job_ids:
+                placeholders = ",".join("?" for _ in job_ids)
+                connection.execute(
+                    f"UPDATE map_scan_jobs SET status = 'interrupted', phase = 'interrupted', "
+                    f"error_code = ?, recovery_reason = ?, finished_at = ?, updated_at = ? "
+                    f"WHERE job_id IN ({placeholders}) AND status IN ('queued', 'running', 'cancelling')",
+                    (recovery_reason, recovery_reason, now, now, *job_ids),
+                )
+        return [self.get_map_scan_job(job_id) for job_id in job_ids]
+
+    @contextmanager
+    def map_scan_job_write_fence(
+        self,
+        *,
+        job_id: str,
+        owner_instance_id: str,
+    ) -> Iterator[None]:
+        """Allow this scan worker to write only while its durable job is running."""
+        if self._map_scan_job_write_fence is not None:
+            raise RuntimeError("map scan job write fence is already active")
+        self._map_scan_job_write_fence = (job_id, owner_instance_id)
+        try:
+            yield
+        finally:
+            self._map_scan_job_write_fence = None
+
+    def _assert_map_scan_job_write_allowed(
+        self,
+        connection: sqlite3.Connection,
+    ) -> None:
+        fence = self._map_scan_job_write_fence
+        if fence is None:
+            return
+        job_id, owner_instance_id = fence
+        row = connection.execute(
+            "SELECT status, owner_instance_id FROM map_scan_jobs "
+            "WHERE job_id = ? AND project_id = ?",
+            (job_id, self.project_id),
+        ).fetchone()
+        if (
+            row is None
+            or str(row["owner_instance_id"]) != owner_instance_id
+            or str(row["status"]) != "running"
+        ):
+            raise MapScanCancelled("map_scan_job_write_fenced")
+
+    @staticmethod
+    def _scan_job_timestamp() -> str:
+        return datetime.now(UTC).isoformat()
+
+    @staticmethod
+    def _map_scan_job_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            progress = json.loads(str(row["progress_json"]))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            progress = {}
+        if not isinstance(progress, dict):
+            progress = {}
+        status = str(row["status"])
+        return {
+            "job_id": str(row["job_id"]),
+            "project_id": str(row["project_id"]),
+            "status": status,
+            "phase": str(row["phase"]),
+            "attempt": int(row["attempt"]),
+            "retry_of_job_id": row["retry_of_job_id"],
+            "owner_instance_id": str(row["owner_instance_id"]),
+            "cancel_requested_at": row["cancel_requested_at"],
+            "progress": progress,
+            "scan_status": str(row["scan_status"]),
+            "entity_count": int(row["entity_count"]),
+            "error_code": row["error_code"],
+            "recovery_reason": row["recovery_reason"],
+            "retryable": status in {"failed", "cancelled", "interrupted"},
+            "created_at": str(row["created_at"]),
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "updated_at": str(row["updated_at"]),
+        }
+
     def rescan_structure_only(self) -> dict[str, Any]:
         """Run rescan without completing semantic phase; for tests and explicit workflows."""
         return self.rescan()
@@ -2280,6 +2790,9 @@ class ProjectPlanStore:
         connection.execute("PRAGMA busy_timeout = 5000")
         try:
             with connection:
+                if self._map_scan_job_write_fence is not None:
+                    connection.execute("BEGIN IMMEDIATE")
+                    self._assert_map_scan_job_write_allowed(connection)
                 yield connection
         finally:
             connection.close()
@@ -2372,17 +2885,6 @@ class ProjectPlanStore:
         }
         if "annotation_id" not in objection_columns:
             connection.execute("ALTER TABLE map_objections ADD COLUMN annotation_id TEXT")
-        receipt_columns = {
-            str(row[1])
-            for row in connection.execute(
-                "PRAGMA table_info(child_result_receipts)"
-            ).fetchall()
-        }
-        if "result_json" not in receipt_columns:
-            connection.execute(
-                "ALTER TABLE child_result_receipts "
-                "ADD COLUMN result_json TEXT NOT NULL DEFAULT '{}'"
-            )
         workflow_columns = {
             str(row[1])
             for row in connection.execute(
@@ -2474,6 +2976,233 @@ class ProjectPlanStore:
                 "CREATE INDEX ix_verification_runs_recovery ON verification_runs("
                 "state, next_retry_at, lease_expires_at, sequence)"
             )
+        ProjectPlanStore._migrate_interface_contract_schema(connection)
+
+    @staticmethod
+    def _migrate_interface_contract_schema(connection: sqlite3.Connection) -> None:
+        """Move the v10 interface artifact schema to the v11 contract vocabulary once."""
+        candidate_columns = {
+            str(row[1])
+            for row in connection.execute(
+                "PRAGMA table_info(module_interface_candidates)"
+            ).fetchall()
+        }
+        if {"mock_file_path", "mock_hash"} <= candidate_columns:
+            connection.execute("DROP INDEX IF EXISTS ix_module_interface_candidates_status")
+            connection.execute(
+                "ALTER TABLE module_interface_candidates "
+                "RENAME TO module_interface_candidates_v10"
+            )
+            connection.execute(
+                """
+                CREATE TABLE module_interface_candidates (
+                    id                 TEXT PRIMARY KEY,
+                    run_id             TEXT NOT NULL,
+                    from_module        TEXT NOT NULL,
+                    to_module          TEXT NOT NULL,
+                    from_candidate_id  TEXT NOT NULL,
+                    to_candidate_id    TEXT NOT NULL,
+                    symbol             TEXT NOT NULL,
+                    signature          TEXT NOT NULL DEFAULT '{}',
+                    evidence           TEXT NOT NULL DEFAULT '{}',
+                    contract_file_path TEXT NOT NULL DEFAULT '',
+                    contract_hash      TEXT NOT NULL DEFAULT '',
+                    confidence         REAL NOT NULL,
+                    status             TEXT NOT NULL,
+                    created_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    confirmed_at       TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO module_interface_candidates(
+                    id, run_id, from_module, to_module, from_candidate_id,
+                    to_candidate_id, symbol, signature, evidence,
+                    contract_file_path, contract_hash, confidence, status,
+                    created_at, confirmed_at
+                )
+                SELECT
+                    id, run_id, from_module, to_module, from_candidate_id,
+                    to_candidate_id, symbol, signature, evidence,
+                    mock_file_path, mock_hash, confidence, status,
+                    created_at, confirmed_at
+                FROM module_interface_candidates_v10
+                """
+            )
+            connection.execute("DROP TABLE module_interface_candidates_v10")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS ix_module_interface_candidates_status "
+            "ON module_interface_candidates(status, from_module, to_module)"
+        )
+
+        published_columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(module_interfaces)").fetchall()
+        }
+        if "mock" in published_columns and "contract" not in published_columns:
+            legacy_rows = connection.execute(
+                "SELECT id, from_module, to_module, symbol, signature, mock, "
+                "confidence, status, created_at FROM module_interfaces"
+            ).fetchall()
+            connection.execute("ALTER TABLE module_interfaces RENAME TO module_interfaces_v10")
+            connection.execute(
+                """
+                CREATE TABLE module_interfaces (
+                    id          TEXT PRIMARY KEY,
+                    from_module TEXT NOT NULL,
+                    to_module   TEXT NOT NULL,
+                    symbol      TEXT NOT NULL,
+                    signature   TEXT,
+                    contract    TEXT,
+                    confidence  REAL,
+                    status      TEXT NOT NULL,
+                    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            for row in legacy_rows:
+                contract = ProjectPlanStore._legacy_contract_payload(row[5])
+                connection.execute(
+                    "INSERT INTO module_interfaces("
+                    "id, from_module, to_module, symbol, signature, contract, "
+                    "confidence, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*row[:5], contract, *row[6:]),
+                )
+            connection.execute("DROP TABLE module_interfaces_v10")
+
+        legacy_artifact_exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'interface_mock_artifacts'"
+        ).fetchone()
+        if legacy_artifact_exists is not None:
+            legacy_rows = connection.execute(
+                "SELECT id, interface_candidate_id, file_path, file_hash, status, payload, "
+                "created_at FROM interface_mock_artifacts"
+            ).fetchall()
+            for row in legacy_rows:
+                payload = ProjectPlanStore._legacy_artifact_payload(row[5])
+                connection.execute(
+                    "INSERT OR IGNORE INTO interface_contract_artifacts("
+                    "id, interface_candidate_id, file_path, file_hash, status, payload, created_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (*row[:5], payload, row[6]),
+                )
+            connection.execute("DROP TABLE interface_mock_artifacts")
+        connection.execute(
+            "INSERT INTO metadata(key, value) VALUES ('interface_contract_migration', 'v11_completed') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+
+    @staticmethod
+    def _legacy_contract_payload(raw: object) -> str:
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("legacy_interface_contract_payload_invalid")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("legacy_interface_contract_payload_invalid") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("legacy_interface_contract_payload_invalid")
+        if "mock_hash" in payload and "contract_hash" not in payload:
+            payload["contract_hash"] = payload.pop("mock_hash")
+        return json.dumps(payload, ensure_ascii=False)
+
+    @staticmethod
+    def _legacy_artifact_payload(raw: object) -> str:
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("legacy_interface_contract_payload_invalid")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("legacy_interface_contract_payload_invalid") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("legacy_interface_contract_payload_invalid")
+        if "mock" in payload and "contract" not in payload:
+            payload["contract"] = payload.pop("mock")
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _migrate_interface_contract_files(self) -> dict[str, int]:
+        legacy_prefix = ".bridle/semantic-map/mocks/"
+        contract_prefix = ".bridle/semantic-map/contracts/"
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT contract_file_path AS file_path, contract_hash AS file_hash "
+                "FROM module_interface_candidates WHERE contract_file_path LIKE ? "
+                "UNION SELECT file_path, file_hash FROM interface_contract_artifacts "
+                "WHERE file_path LIKE ?",
+                (f"{legacy_prefix}%", f"{legacy_prefix}%"),
+            ).fetchall()
+        artifacts = {
+            (str(row["file_path"]), str(row["file_hash"] or ""))
+            for row in rows
+            if str(row["file_path"] or "").startswith(legacy_prefix)
+        }
+        migrated = 0
+        conflicts = 0
+        legacy_root = (self.project_root / ".bridle" / "semantic-map" / "mocks").resolve()
+        contract_root = (self.project_root / ".bridle" / "semantic-map" / "contracts").resolve()
+        for legacy_path, expected_hash in sorted(artifacts):
+            contract_path = contract_prefix + legacy_path.removeprefix(legacy_prefix)
+            source = (self.project_root / Path(*legacy_path.split("/"))).resolve()
+            target = (self.project_root / Path(*contract_path.split("/"))).resolve()
+            if not source.is_relative_to(legacy_root) or not target.is_relative_to(contract_root):
+                conflicts += 1
+                continue
+
+            ready = False
+            if source.is_file() and not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(target)
+                ready = True
+            elif source.is_file() and target.is_file():
+                if hashlib.sha256(source.read_bytes()).digest() == hashlib.sha256(target.read_bytes()).digest():
+                    source.unlink()
+                    ready = True
+                else:
+                    conflicts += 1
+            elif not source.exists() and target.is_file():
+                actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+                if not expected_hash or actual_hash == expected_hash:
+                    ready = True
+                else:
+                    conflicts += 1
+            elif not source.exists() and not target.exists():
+                conflicts += 1
+            else:
+                conflicts += 1
+
+            if not ready:
+                continue
+            with self._connect() as connection:
+                connection.execute(
+                    "UPDATE module_interface_candidates SET contract_file_path = ? "
+                    "WHERE contract_file_path = ?",
+                    (contract_path, legacy_path),
+                )
+                connection.execute(
+                    "UPDATE interface_contract_artifacts SET file_path = ? WHERE file_path = ?",
+                    (contract_path, legacy_path),
+                )
+                published = connection.execute(
+                    "SELECT id, contract FROM module_interfaces"
+                ).fetchall()
+                for row in published:
+                    try:
+                        payload = json.loads(str(row["contract"] or "{}"))
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(payload, dict) or payload.get("file_path") != legacy_path:
+                        continue
+                    payload["file_path"] = contract_path
+                    connection.execute(
+                        "UPDATE module_interfaces SET contract = ? WHERE id = ?",
+                        (json.dumps(payload, ensure_ascii=False), row["id"]),
+                    )
+            migrated += 1
+        with suppress(OSError):
+            legacy_root.rmdir()
+        return {"detected": len(artifacts), "migrated": migrated, "conflicts": conflicts}
 
     @staticmethod
     def _set_metadata(connection: sqlite3.Connection, key: str, value: str) -> None:
@@ -3205,7 +3934,7 @@ class ProjectPlanStore:
             return item
 
     def list_module_interface_candidates(self, *, status: str | None = None) -> dict[str, Any]:
-        """List interface candidates and their generated mock files."""
+        """List interface candidates and their generated contract files."""
         with self._connect() as connection:
             params: list[Any] = []
             where = ""
@@ -3243,13 +3972,16 @@ class ProjectPlanStore:
                 raise NotFoundError(resource="module_interface_candidate", message="Interface candidate not found")
             item = self._interface_candidate_from_row(row)
             if status == "confirmed":
-                mock_hash = self._file_content_hash(item["mock_file_path"])
-                if not mock_hash or mock_hash != item["mock_hash"]:
+                contract_hash = self._file_content_hash(item["contract_file_path"])
+                if not contract_hash or contract_hash != item["contract_hash"]:
                     raise ConflictError(
                         resource="module_interface_candidate",
-                        message="Interface mock artifact is stale",
-                        error_code="interface_mock_stale",
-                        details={"candidate_id": candidate_id, "mock_file_path": item["mock_file_path"]},
+                        message="Interface contract artifact is stale",
+                        error_code="interface_contract_stale",
+                        details={
+                            "candidate_id": candidate_id,
+                            "contract_file_path": item["contract_file_path"],
+                        },
                     )
             confirmed_at = "CURRENT_TIMESTAMP" if status == "confirmed" else "NULL"
             connection.execute(
@@ -3257,7 +3989,7 @@ class ProjectPlanStore:
                 (status, candidate_id),
             )
             connection.execute(
-                "UPDATE interface_mock_artifacts SET status = ? WHERE interface_candidate_id = ?",
+                "UPDATE interface_contract_artifacts SET status = ? WHERE interface_candidate_id = ?",
                 ("confirmed" if status == "confirmed" else "rejected", candidate_id),
             )
             if status == "confirmed":
@@ -3277,8 +4009,8 @@ class ProjectPlanStore:
             ).fetchone()
             return self._interface_candidate_from_row(updated)
 
-    def list_interface_mock_artifacts(self, *, status: str | None = None) -> dict[str, Any]:
-        """List generated interface mock artifacts."""
+    def list_interface_contract_artifacts(self, *, status: str | None = None) -> dict[str, Any]:
+        """List generated interface contract artifacts."""
         with self._connect() as connection:
             params: list[Any] = []
             where = ""
@@ -3286,10 +4018,10 @@ class ProjectPlanStore:
                 where = "WHERE status = ?"
                 params.append(status)
             rows = connection.execute(
-                f"SELECT * FROM interface_mock_artifacts {where} ORDER BY file_path",
+                f"SELECT * FROM interface_contract_artifacts {where} ORDER BY file_path",
                 params,
             ).fetchall()
-            return {"items": [self._mock_artifact_from_row(row) for row in rows]}
+            return {"items": [self._contract_artifact_from_row(row) for row in rows]}
 
     def refresh_boundaries(self) -> dict[str, Any]:
         """Recompute co-change and metrics without changing ratified boundaries."""
@@ -4376,93 +5108,624 @@ class ProjectPlanStore:
             )
             raise
 
-    def dispatch_child_agent(self, node_id: str, *, target_role: str) -> dict[str, Any]:
+    def dispatch_child_agent(
+        self,
+        node_id: str,
+        *,
+        target_role: str,
+        parent_turn_id: str,
+        owner_session_id: str,
+        dispatch_parameters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create or reuse the one active attempt owned by a Parent Turn."""
+        fingerprint = self._child_dispatch_fingerprint(
+            node_id=node_id,
+            target_role=target_role,
+            parent_turn_id=parent_turn_id,
+            owner_session_id=owner_session_id,
+            dispatch_parameters=dispatch_parameters or {},
+        )
+        created = False
         with self._connect() as connection:
-            existing = connection.execute(
-                "SELECT message_id FROM child_spawn_facts WHERE node_id = ?",
+            connection.execute("BEGIN IMMEDIATE")
+            active = connection.execute(
+                "SELECT * FROM child_attempts WHERE node_id = ? "
+                "AND status NOT IN ('completed', 'blocked', 'failed', 'interrupted', 'cancelled')",
                 (node_id,),
             ).fetchone()
-            spawn_message_id = (
-                str(existing[0]) if existing is not None else f"spawn-{uuid.uuid4()}"
-            )
-            result = ModifyLoopService.dispatch_child_agent(
-                connection, node_id=node_id, target_role=target_role
-            )
-            connection.execute(
-                "INSERT OR IGNORE INTO child_spawn_facts(message_id, node_id, target_role) "
-                "VALUES (?, ?, ?)",
-                (spawn_message_id, node_id, target_role),
-            )
-            self._record_change(connection, "plan_node", node_id, "dispatch", {"target_role": target_role})
-        return {**result, "spawn_message_id": spawn_message_id}
+            if active is not None:
+                if str(active["dispatch_fingerprint"]) != fingerprint:
+                    self._log(
+                        "runtime_child.attempt_dispatched",
+                        "rejected",
+                        node_id=node_id,
+                        detail={
+                            "attempt_id": str(active["attempt_id"]),
+                            "error_code": "child_attempt_conflict",
+                        },
+                    )
+                    raise ConflictError(
+                        resource="child_attempt",
+                        message="A different child attempt is already active for this node",
+                        error_code="child_attempt_conflict",
+                        details={"node_id": node_id},
+                    )
+                attempt = self._child_attempt_from_row(active)
+            else:
+                previous = connection.execute(
+                    "SELECT attempt_id, generation FROM child_attempts "
+                    "WHERE node_id = ? ORDER BY generation DESC LIMIT 1",
+                    (node_id,),
+                ).fetchone()
+                generation = 1 if previous is None else int(previous["generation"]) + 1
+                supersedes_attempt_id = (
+                    None if previous is None else str(previous["attempt_id"])
+                )
+                ModifyLoopService.dispatch_child_agent(
+                    connection,
+                    node_id=node_id,
+                    target_role=target_role,
+                )
+                attempt_id = str(uuid.uuid4())
+                connection.execute(
+                    "INSERT INTO child_attempts("
+                    "attempt_id, node_id, parent_turn_id, owner_session_id, "
+                    "dispatch_fingerprint, target_role, generation, status, "
+                    "provider_request_state, supersedes_attempt_id"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'queued', ?)",
+                    (
+                        attempt_id,
+                        node_id,
+                        parent_turn_id,
+                        owner_session_id,
+                        fingerprint,
+                        target_role,
+                        generation,
+                        supersedes_attempt_id,
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("child_attempt_insert_missing")
+                attempt = self._child_attempt_from_row(row)
+                self._record_change(
+                    connection,
+                    "child_attempt",
+                    attempt_id,
+                    "dispatch",
+                    {"node_id": node_id, "generation": generation, "target_role": target_role},
+                )
+                created = True
+        action = (
+            "runtime_child.attempt_retried"
+            if created and int(attempt["generation"]) > 1
+            else "runtime_child.attempt_dispatched"
+        )
+        self._log(
+            action,
+            "completed" if created else "existing",
+            node_id=node_id,
+            detail={
+                "attempt_id": attempt["attempt_id"],
+                "generation": attempt["generation"],
+                "target_role": attempt["target_role"],
+            },
+        )
+        return attempt
 
-    def apply_child_result(
+    def get_child_attempt(self, attempt_id: str) -> dict[str, Any]:
+        """Return one durable attempt by its sole execution identity."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                resource="child_attempt",
+                message="Child attempt not found",
+                details={"attempt_id": attempt_id},
+            )
+        return self._child_attempt_from_row(row)
+
+    def get_child_attempt_result(self, attempt_id: str) -> dict[str, Any]:
+        """Return the immutable parsed result and its node-resolution fact."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                resource="child_attempt_result",
+                message="Child attempt result not found",
+                details={"attempt_id": attempt_id},
+            )
+        return self._child_result_from_row(row)
+
+    def list_child_attempts_for_recovery(self) -> list[dict[str, Any]]:
+        """List durable attempts with their optional immutable result."""
+        recovered: list[dict[str, Any]] = []
+        with self._connect() as connection:
+            attempts = connection.execute(
+                "SELECT * FROM child_attempts ORDER BY created_at, node_id, generation"
+            ).fetchall()
+            for attempt_row in attempts:
+                attempt = self._child_attempt_from_row(attempt_row)
+                result_row = connection.execute(
+                    "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                    (attempt["attempt_id"],),
+                ).fetchone()
+                recovered.append(
+                    {
+                        "attempt": attempt,
+                        "result": (
+                            None
+                            if result_row is None
+                            else self._child_result_from_row(result_row)
+                        ),
+                    }
+                )
+        return recovered
+
+    def recover_child_attempt_after_restart(
         self,
+        attempt_id: str,
         *,
-        message_id: str,
-        node_id: str,
-        status: str,
-        result: dict[str, Any] | None = None,
+        result_message_id: str,
     ) -> dict[str, Any]:
-        """Apply one terminal child result and receipt in the same plan transaction."""
-        if status not in {"completed", "failed", "cancelled"}:
+        """Freeze an orphaned attempt without replaying an unknown Provider request."""
+        terminal_states = {"completed", "blocked", "failed", "interrupted", "cancelled"}
+        created = False
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempt_row = connection.execute(
+                "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if attempt_row is None:
+                raise NotFoundError(
+                    resource="child_attempt",
+                    message="Child attempt not found",
+                    details={"attempt_id": attempt_id},
+                )
+            result_row = connection.execute(
+                "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if result_row is None:
+                attempt_status = str(attempt_row["status"])
+                provider_request_state = str(attempt_row["provider_request_state"])
+                result_status = (
+                    attempt_status
+                    if attempt_status in terminal_states
+                    else "interrupted"
+                )
+                if attempt_status not in terminal_states:
+                    connection.execute(
+                        "UPDATE child_attempts SET status = 'interrupted', "
+                        "finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) "
+                        "WHERE attempt_id = ? AND status NOT IN "
+                        "('completed', 'blocked', 'failed', 'interrupted', 'cancelled')",
+                        (attempt_id,),
+                    )
+                result_json = json.dumps(
+                    {
+                        "error_code": "child_provider_result_unknown_after_restart",
+                        "provider_request_state": provider_request_state,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                try:
+                    connection.execute(
+                        "INSERT INTO child_attempt_results("
+                        "attempt_id, result_message_id, result_status, result_json"
+                        ") VALUES (?, ?, ?, ?)",
+                        (attempt_id, result_message_id, result_status, result_json),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ConflictError(
+                        resource="child_attempt_result",
+                        message="Result message belongs to another child attempt",
+                        error_code="child_result_conflict",
+                        details={"attempt_id": attempt_id},
+                    ) from exc
+                self._record_change(
+                    connection,
+                    "child_attempt",
+                    attempt_id,
+                    "restart_interrupted",
+                    {
+                        "provider_request_state": provider_request_state,
+                        "result_status": result_status,
+                    },
+                )
+                created = True
+                attempt_row = connection.execute(
+                    "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                result_row = connection.execute(
+                    "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+            if attempt_row is None or result_row is None:
+                raise RuntimeError("child_attempt_recovery_fact_missing")
+            recovered = {
+                "attempt": self._child_attempt_from_row(attempt_row),
+                "result": self._child_result_from_row(result_row),
+            }
+        self._log(
+            "runtime_child.attempt_restart_recovered",
+            "completed" if created else "existing",
+            node_id=str(recovered["attempt"]["node_id"]),
+            detail={
+                "attempt_id": attempt_id,
+                "provider_request_state": recovered["attempt"][
+                    "provider_request_state"
+                ],
+            },
+        )
+        if recovered["result"]["result_status"] == "interrupted":
+            self._log(
+                "runtime_child.attempt_interrupted",
+                "completed" if created else "existing",
+                node_id=str(recovered["attempt"]["node_id"]),
+                detail={
+                    "attempt_id": attempt_id,
+                    "provider_request_state": recovered["attempt"][
+                        "provider_request_state"
+                    ],
+                    "reason": "restart_provider_result_unknown",
+                },
+            )
+        return recovered
+
+    def mark_child_provider_started(
+        self,
+        attempt_id: str,
+        *,
+        owner_parent_active: bool,
+    ) -> bool:
+        """CAS queued provider work to started, or interrupt an orphaned attempt."""
+        node_id: str | None = None
+        interruption_log_status: str | None = None
+        provider_request_state: str | None = None
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = connection.execute(
+                "SELECT node_id, status, provider_request_state "
+                "FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if attempt is None:
+                raise NotFoundError(
+                    resource="child_attempt",
+                    message="Child attempt not found",
+                    details={"attempt_id": attempt_id},
+                )
+            node_id = str(attempt["node_id"])
+            provider_request_state = str(attempt["provider_request_state"])
+            if not owner_parent_active:
+                interrupted = (
+                    connection.execute(
+                        "UPDATE child_attempts SET status = 'interrupted', "
+                        "finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) "
+                        "WHERE attempt_id = ? AND provider_request_state = 'queued' "
+                        "AND status NOT IN "
+                        "('completed', 'blocked', 'failed', 'interrupted', 'cancelled')",
+                        (attempt_id,),
+                    ).rowcount
+                    == 1
+                )
+                if interrupted:
+                    interruption_log_status = "completed"
+                elif str(attempt["status"]) == "interrupted":
+                    interruption_log_status = "existing"
+                claimed = False
+            else:
+                claimed = (
+                    connection.execute(
+                        "UPDATE child_attempts SET provider_request_state = 'started', "
+                        "started_at = COALESCE(started_at, CURRENT_TIMESTAMP) "
+                        "WHERE attempt_id = ? AND provider_request_state = 'queued' "
+                        "AND status NOT IN ('completed', 'blocked', 'failed', 'interrupted', 'cancelled')",
+                        (attempt_id,),
+                    ).rowcount
+                    == 1
+                )
+        if interruption_log_status is not None:
+            self._log(
+                "runtime_child.attempt_interrupted",
+                interruption_log_status,
+                node_id=node_id,
+                detail={
+                    "attempt_id": attempt_id,
+                    "provider_request_state": provider_request_state,
+                    "reason": "owner_parent_inactive",
+                },
+            )
+        self._log(
+            "runtime_child.provider_started",
+            "completed" if claimed else "skipped",
+            node_id=node_id,
+            detail={
+                "attempt_id": attempt_id,
+                "owner_parent_active": owner_parent_active,
+            },
+        )
+        return claimed
+
+    def persist_child_result(
+        self,
+        attempt_id: str,
+        *,
+        result_message_id: str,
+        status: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persist one immutable Provider result and terminal attempt state."""
+        terminal_states = {"completed", "blocked", "failed", "interrupted", "cancelled"}
+        if status not in terminal_states:
             raise ValidationError(
-                resource="child_result",
+                resource="child_attempt_result",
                 message="Unsupported child result status",
                 details={"status": status},
             )
-        plan_status = "completed" if status == "completed" else "failed"
-        result_payload = result or {}
         result_json = json.dumps(
-            result_payload,
+            result,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
+        created = False
         with self._connect() as connection:
-            existing = connection.execute(
-                "SELECT node_id, result_status, result_json "
-                "FROM child_result_receipts WHERE message_id = ?",
-                (message_id,),
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = connection.execute(
+                "SELECT node_id, status FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
             ).fetchone()
-            if existing is not None:
-                return {
-                    "node_id": str(existing["node_id"]),
-                    "status": str(existing["result_status"]),
-                    "applied": False,
-                }
-            spawn = connection.execute(
-                "SELECT message_id FROM child_spawn_facts WHERE node_id = ?",
-                (node_id,),
-            ).fetchone()
-            if spawn is None or message_id != f"child-result-{spawn['message_id']}":
-                raise ValidationError(
-                    resource="child_result",
-                    message="Child result does not match a dispatched plan node",
-                    details={"message_id": message_id, "node_id": node_id},
+            if attempt is None:
+                raise NotFoundError(
+                    resource="child_attempt",
+                    message="Child attempt not found",
+                    details={"attempt_id": attempt_id},
                 )
-            connection.execute(
-                "UPDATE plan_nodes SET status = ? WHERE id = ? AND archived = 0",
-                (plan_status, node_id),
+            existing = connection.execute(
+                "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if existing is None:
+                try:
+                    connection.execute(
+                        "INSERT INTO child_attempt_results("
+                        "attempt_id, result_message_id, result_status, result_json"
+                        ") VALUES (?, ?, ?, ?)",
+                        (attempt_id, result_message_id, status, result_json),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ConflictError(
+                        resource="child_attempt_result",
+                        message="Result message belongs to another child attempt",
+                        error_code="child_result_conflict",
+                        details={"attempt_id": attempt_id},
+                    ) from exc
+                attempt_status = str(attempt["status"])
+                terminal_status = (
+                    attempt_status if attempt_status in terminal_states else status
+                )
+                connection.execute(
+                    "UPDATE child_attempts SET status = ?, provider_request_state = 'finished', "
+                    "finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) "
+                    "WHERE attempt_id = ?",
+                    (terminal_status, attempt_id),
+                )
+                existing = connection.execute(
+                    "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                created = True
+            if existing is None:
+                raise RuntimeError("child_attempt_result_insert_missing")
+            persisted = self._child_result_from_row(existing)
+        self._log(
+            "runtime_child.result_persisted",
+            "completed" if created else "existing",
+            node_id=str(attempt["node_id"]),
+            detail={
+                "attempt_id": attempt_id,
+                "result_message_id": persisted["result_message_id"],
+                "result_status": persisted["result_status"],
+            },
+        )
+        return persisted
+
+    def cancel_child_attempt(
+        self,
+        attempt_id: str,
+        *,
+        result_message_id: str,
+    ) -> dict[str, Any]:
+        """CAS one nonterminal attempt to cancelled and freeze its result."""
+        cancelled_json = json.dumps(
+            {"error_code": "child_cancelled"},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        changed = False
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = connection.execute(
+                "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if attempt is None:
+                raise NotFoundError(
+                    resource="child_attempt",
+                    message="Child attempt not found",
+                    details={"attempt_id": attempt_id},
+                )
+            if str(attempt["status"]) not in {
+                "completed",
+                "blocked",
+                "failed",
+                "interrupted",
+                "cancelled",
+            }:
+                connection.execute(
+                    "UPDATE child_attempts SET status = 'cancelled', "
+                    "finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) "
+                    "WHERE attempt_id = ?",
+                    (attempt_id,),
+                )
+                try:
+                    connection.execute(
+                        "INSERT INTO child_attempt_results("
+                        "attempt_id, result_message_id, result_status, result_json"
+                        ") VALUES (?, ?, 'cancelled', ?)",
+                        (attempt_id, result_message_id, cancelled_json),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ConflictError(
+                        resource="child_attempt_result",
+                        message="Result message belongs to another child attempt",
+                        error_code="child_result_conflict",
+                        details={"attempt_id": attempt_id},
+                    ) from exc
+                changed = True
+            persisted = connection.execute(
+                "SELECT * FROM child_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if persisted is None:
+                raise RuntimeError("child_attempt_missing_after_cancel")
+            result = self._child_attempt_from_row(persisted)
+        self._log(
+            "runtime_child.attempt_cancelled",
+            "completed" if changed else "existing",
+            node_id=str(result["node_id"]),
+            detail={"attempt_id": attempt_id},
+        )
+        return result
+
+    def resolve_child_result(
+        self,
+        attempt_id: str,
+        *,
+        owner_parent_status: str,
+    ) -> dict[str, Any]:
+        """Resolve one durable result against the current node generation exactly once."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT a.node_id, a.generation, a.status AS attempt_status, "
+                "r.result_status, r.node_resolution, r.node_resolved_at "
+                "FROM child_attempts AS a JOIN child_attempt_results AS r "
+                "ON r.attempt_id = a.attempt_id WHERE a.attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(
+                    resource="child_attempt_result",
+                    message="Child attempt result not found",
+                    details={"attempt_id": attempt_id},
+                )
+            node_id = str(row["node_id"])
+            resolution = str(row["node_resolution"])
+            if resolution == "pending":
+                current_generation = connection.execute(
+                    "SELECT MAX(generation) FROM child_attempts WHERE node_id = ?",
+                    (node_id,),
+                ).fetchone()[0]
+                if int(row["generation"]) != int(current_generation):
+                    resolution = "skipped_stale"
+                elif str(row["attempt_status"]) == "cancelled":
+                    resolution = "skipped_cancelled"
+                elif owner_parent_status not in {"queued", "running", "waiting_child"}:
+                    resolution = "skipped_owner_terminal"
+                else:
+                    resolution = "applied"
+                    result_status = str(row["result_status"])
+                    node_status = (
+                        "completed"
+                        if result_status == "completed"
+                        else "blocked" if result_status == "blocked" else "failed"
+                    )
+                    connection.execute(
+                        "UPDATE plan_nodes SET status = ? WHERE id = ? AND archived = 0",
+                        (node_status, node_id),
+                    )
+                connection.execute(
+                    "UPDATE child_attempt_results SET node_resolution = ?, "
+                    "node_resolved_at = CURRENT_TIMESTAMP "
+                    "WHERE attempt_id = ? AND node_resolution = 'pending'",
+                    (resolution, attempt_id),
+                )
+                self._record_change(
+                    connection,
+                    "child_attempt",
+                    attempt_id,
+                    "resolve",
+                    {"node_id": node_id, "node_resolution": resolution},
+                )
+            resolved = connection.execute(
+                "SELECT * FROM child_attempt_results WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if resolved is None:
+                raise RuntimeError("child_attempt_result_missing")
+            result = self._child_result_from_row(resolved)
+        self._log(
+            "runtime_child.node_resolved",
+            "completed",
+            node_id=node_id,
+            detail={"attempt_id": attempt_id, "node_resolution": result["node_resolution"]},
+        )
+        return result
+
+    def _child_dispatch_fingerprint(
+        self,
+        *,
+        node_id: str,
+        target_role: str,
+        parent_turn_id: str,
+        owner_session_id: str,
+        dispatch_parameters: dict[str, Any],
+    ) -> str:
+        try:
+            normalized = json.dumps(
+                {
+                    "project_id": self.project_id,
+                    "owner_session_id": owner_session_id,
+                    "parent_turn_id": parent_turn_id,
+                    "node_id": node_id,
+                    "target_role": target_role,
+                    "dispatch_parameters": dispatch_parameters,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
             )
-            connection.execute(
-                "UPDATE child_spawn_facts SET status = ? WHERE node_id = ?",
-                (status, node_id),
-            )
-            connection.execute(
-                "INSERT INTO child_result_receipts"
-                "(message_id, node_id, result_status, result_json) "
-                "VALUES (?, ?, ?, ?)",
-                (message_id, node_id, status, result_json),
-            )
-            self._record_change(
-                connection,
-                "plan_node",
-                node_id,
-                "child_result",
-                {"message_id": message_id, "result_status": status},
-            )
-        return {"node_id": node_id, "status": status, "applied": True}
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                resource="child_attempt",
+                message="Dispatch parameters must be JSON serializable",
+            ) from exc
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _child_attempt_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(zip(row.keys(), row, strict=True))
+
+    @staticmethod
+    def _child_result_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        result = dict(zip(row.keys(), row, strict=True))
+        result["result"] = json.loads(str(result.pop("result_json")))
+        return result
 
     def verify_node(
         self,
@@ -4522,7 +5785,7 @@ class ProjectPlanStore:
         to_module: str,
         symbol: str,
         signature: dict[str, Any],
-        mock: dict[str, Any],
+        contract: dict[str, Any],
         confidence: float = 1.0,
     ) -> dict[str, Any]:
         with self._connect() as connection:
@@ -4532,13 +5795,13 @@ class ProjectPlanStore:
                 to_module=to_module,
                 symbol=symbol,
                 signature=signature,
-                mock=mock,
+                contract=contract,
                 confidence=confidence,
             )
 
-    def mock_readonly_paths_for_node(self, node_id: str) -> list[str]:
+    def contract_readonly_paths_for_node(self, node_id: str) -> list[str]:
         with self._connect() as connection:
-            return ModifyLoopService.mock_readonly_paths(connection, node_id=node_id)
+            return ModifyLoopService.contract_readonly_paths(connection, node_id=node_id)
 
     def latest_change_seq(self) -> int:
         return self._latest_change_seq()
@@ -4546,14 +5809,14 @@ class ProjectPlanStore:
     def module_interfaces_for_node(self, node_id: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id, from_module, to_module, symbol, signature, mock, confidence, status "
+                "SELECT id, from_module, to_module, symbol, signature, contract, confidence, status "
                 "FROM module_interfaces WHERE from_module = ? OR to_module = ?",
                 (node_id, node_id),
             ).fetchall()
             result: list[dict[str, Any]] = []
             for row in rows:
                 item = dict(row)
-                for key in ("signature", "mock"):
+                for key in ("signature", "contract"):
                     try:
                         item[key] = json.loads(item[key]) if item.get(key) else {}
                     except (TypeError, json.JSONDecodeError):
@@ -4564,14 +5827,14 @@ class ProjectPlanStore:
     def module_interfaces_for_module(self, module_id: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id, from_module, to_module, symbol, signature, mock, confidence, status "
+                "SELECT id, from_module, to_module, symbol, signature, contract, confidence, status "
                 "FROM module_interfaces WHERE from_module = ? OR to_module = ?",
                 (module_id, module_id),
             ).fetchall()
             result: list[dict[str, Any]] = []
             for row in rows:
                 item = dict(row)
-                for key in ("signature", "mock"):
+                for key in ("signature", "contract"):
                     try:
                         item[key] = json.loads(item[key]) if item.get(key) else {}
                     except (TypeError, json.JSONDecodeError):
@@ -4602,7 +5865,7 @@ class ProjectPlanStore:
             }
             for row in connection.execute(
                 "SELECT id, from_module, to_module, from_candidate_id, to_candidate_id, "
-                "symbol, signature, mock_hash, status, confirmed_at FROM module_interface_candidates"
+                "symbol, signature, contract_hash, status, confirmed_at FROM module_interface_candidates"
             ).fetchall()
         }
         generated = self._synthesis.synthesize(connection, run_id=run_id)
@@ -4616,7 +5879,8 @@ class ProjectPlanStore:
         )
         self._revoke_stale_candidate_interfaces(connection)
         connection.execute(
-            "UPDATE interface_mock_artifacts SET status = 'stale' WHERE status IN ('generated', 'confirmed')"
+            "UPDATE interface_contract_artifacts SET status = 'stale' "
+            "WHERE status IN ('generated', 'confirmed')"
         )
         connection.execute("DELETE FROM module_edges")
 
@@ -4696,7 +5960,8 @@ class ProjectPlanStore:
             connection.execute(
                 "INSERT OR REPLACE INTO module_interface_candidates("
                 "id, run_id, from_module, to_module, from_candidate_id, to_candidate_id, symbol, "
-                "signature, evidence, mock_file_path, mock_hash, confidence, status, created_at, confirmed_at"
+                "signature, evidence, contract_file_path, contract_hash, confidence, status, "
+                "created_at, confirmed_at"
                 ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     candidate["id"],
@@ -4708,8 +5973,8 @@ class ProjectPlanStore:
                     candidate["symbol"],
                     json.dumps(candidate["signature"], ensure_ascii=False),
                     json.dumps(candidate["evidence"], ensure_ascii=False),
-                    candidate["mock_file_path"],
-                    candidate["mock_hash"],
+                    candidate["contract_file_path"],
+                    candidate["contract_hash"],
                     float(candidate["confidence"]),
                     status,
                     candidate["created_at"],
@@ -4719,7 +5984,7 @@ class ProjectPlanStore:
             if status == "confirmed":
                 self._publish_confirmed_interface(connection, candidate["id"])
 
-        for artifact in generated["interface_mock_artifacts"]:
+        for artifact in generated["interface_contract_artifacts"]:
             candidate_status = connection.execute(
                 "SELECT status FROM module_interface_candidates WHERE id = ?",
                 (artifact["interface_candidate_id"],),
@@ -4729,7 +5994,7 @@ class ProjectPlanStore:
                 "rejected": "rejected",
             }.get(str(candidate_status), artifact["status"])
             connection.execute(
-                "INSERT OR REPLACE INTO interface_mock_artifacts("
+                "INSERT OR REPLACE INTO interface_contract_artifacts("
                 "id, interface_candidate_id, file_path, file_hash, status, payload, created_at"
                 ") VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -4807,8 +6072,8 @@ class ProjectPlanStore:
             "symbol": row["symbol"],
             "signature": json.loads(row["signature"] or "{}"),
             "evidence": json.loads(row["evidence"] or "{}"),
-            "mock_file_path": row["mock_file_path"],
-            "mock_hash": row["mock_hash"],
+            "contract_file_path": row["contract_file_path"],
+            "contract_hash": row["contract_hash"],
             "confidence": row["confidence"],
             "status": row["status"],
             "created_at": row["created_at"],
@@ -4816,7 +6081,7 @@ class ProjectPlanStore:
         }
 
     @staticmethod
-    def _mock_artifact_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    def _contract_artifact_from_row(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
             "interface_candidate_id": row["interface_candidate_id"],
@@ -4873,7 +6138,7 @@ class ProjectPlanStore:
             str(item.get("to_candidate_id", "")),
             str(item.get("symbol", "")),
             json.dumps(signature if isinstance(signature, dict) else {}, ensure_ascii=False, sort_keys=True),
-            str(item.get("mock_hash", "")),
+            str(item.get("contract_hash", "")),
         )
 
     @staticmethod
@@ -4896,14 +6161,14 @@ class ProjectPlanStore:
             return
         item = self._interface_candidate_from_row(row)
         interface_id = f"iface-{candidate_id}"
-        mock = {
-            "file_path": item["mock_file_path"],
-            "mock_hash": item["mock_hash"],
+        contract = {
+            "file_path": item["contract_file_path"],
+            "contract_hash": item["contract_hash"],
             "interface_candidate_id": candidate_id,
         }
         connection.execute(
             "INSERT OR REPLACE INTO module_interfaces("
-            "id, from_module, to_module, symbol, signature, mock, confidence, status"
+            "id, from_module, to_module, symbol, signature, contract, confidence, status"
             ") VALUES (?, ?, ?, ?, ?, ?, ?, 'declared')",
             (
                 interface_id,
@@ -4911,7 +6176,7 @@ class ProjectPlanStore:
                 item["to_module"],
                 item["symbol"],
                 json.dumps(item["signature"], ensure_ascii=False),
-                json.dumps(mock, ensure_ascii=False),
+                json.dumps(contract, ensure_ascii=False),
                 float(item["confidence"]),
             ),
         )
@@ -5021,18 +6286,21 @@ class ProjectPlanStore:
 
         interfaces: list[dict[str, Any]] = []
         for row in self.module_interfaces_for_module(module_id):
-            mock_payload = row.get("mock") if isinstance(row.get("mock"), dict) else {}
-            file_path = str(mock_payload.get("file_path") or "").replace("\\", "/").strip()
+            contract_payload = row.get("contract") if isinstance(row.get("contract"), dict) else {}
+            file_path = str(contract_payload.get("file_path") or "").replace("\\", "/").strip()
             if not file_path:
                 return {
                     "error_code": "module_boundary_incomplete",
-                    "detail": {"interface_id": row.get("id"), "reason": "missing_interface_mock"},
+                    "detail": {
+                        "interface_id": row.get("id"),
+                        "reason": "missing_interface_contract",
+                    },
                 }
-            mock_hash = self._file_content_hash(file_path)
-            if not mock_hash:
+            contract_hash = self._file_content_hash(file_path)
+            if not contract_hash:
                 return {
                     "error_code": "module_boundary_incomplete",
-                    "detail": {"path": file_path, "reason": "missing_interface_mock_file"},
+                    "detail": {"path": file_path, "reason": "missing_interface_contract_file"},
                 }
             interfaces.append(
                 {
@@ -5040,8 +6308,8 @@ class ProjectPlanStore:
                     "from_module": str(row.get("from_module", "")),
                     "to_module": str(row.get("to_module", "")),
                     "file_path": file_path,
-                    "mock_hash": mock_hash,
-                    "entity_version": mock_hash,
+                    "contract_hash": contract_hash,
+                    "entity_version": contract_hash,
                 }
             )
 
@@ -5641,6 +6909,11 @@ class ProjectPlanStore:
             duration_ms=duration_ms,
             detail=safe_detail,
         )
+
+    @staticmethod
+    def _raise_if_scan_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
+        if cancel_requested is not None and cancel_requested():
+            raise MapScanCancelled("map_scan_cancelled")
 
     @staticmethod
     def _elapsed_ms(started: float) -> int:

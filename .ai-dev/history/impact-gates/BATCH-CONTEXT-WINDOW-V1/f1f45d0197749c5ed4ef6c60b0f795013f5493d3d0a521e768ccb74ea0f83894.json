@@ -1,0 +1,33 @@
+{
+  "batch_id": "BATCH-CONTEXT-WINDOW-V1",
+  "blockers": [
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "ed3353ba08716b4a1f3c33ce3d1a2add57674110",
+  "gate_hash": "f1f45d0197749c5ed4ef6c60b0f795013f5493d3d0a521e768ccb74ea0f83894",
+  "head_sha": "ed3353ba08716b4a1f3c33ce3d1a2add57674110",
+  "impact_fingerprint": "de2e0690ea98a43911993d547ecbcc2348445725171b875371e40d58a71b5e8a",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "55d8ac8e039ff508d140af4f7d3c5a85d4ffeccf655464b111a577c5eebd2d99",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-CONTEXT-WINDOW-V1/f1f45d0197749c5ed4ef6c60b0f795013f5493d3d0a521e768ccb74ea0f83894.json",
+  "remediation_work_items": [
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

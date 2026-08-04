@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- READ_WHEN: 修改前端框架、构建工具、服务端状态管理或地图同步模式前阅读。 -->
 <!-- SKIP_WHEN: 只需要视觉规范或单个组件行为时跳过。 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json -->
+<!-- PRIMARY_SOURCES: frontend/package.json, frontend/package-lock.json, frontend/vite.config.ts, frontend/src -->
 
 # ADR-003: React 与 Vite 前端
 
@@ -22,7 +22,7 @@
 |---|---|
 | Read When | 前端框架、构建、数据获取、地图同步或测试环境变化。 |
 | Preserve | React 组件模型、TypeScript 契约、Vite 构建与 hook-based map synchronization。 |
-| Do Not Infer | 未在 Context Store 中确认的路由框架、SSR 或部署平台。 |
+| Do Not Infer | 当前依赖配置和源码未声明的路由框架、SSR 或部署平台。 |
 
 ## Context
 
@@ -46,7 +46,7 @@ Bridle 前端需要呈现项目地图与会话 UI，并以 hook 方式同步后�
 |---|---|
 | Vue + Vite | 同样适合 SPA，但会替换现有 React 组件、hooks 与测试生态。 |
 | Angular | 提供更完整约束，但对当前定制组件系统和本地工具 UI 更重。 |
-| Next.js | 适合服务端渲染和全栈路由，但 Context Store 未显示 Bridle 需要这些能力。 |
+| Next.js | 适合服务端渲染和全栈路由，但当前本地 React/Vite 产品边界没有这些需求。 |
 
 ## Consequences
 
@@ -62,4 +62,4 @@ Bridle 前端需要呈现项目地图与会话 UI，并以 hook 方式同步后�
 
 **Update Triggers:** React、TypeScript、Vite、React Query、Vitest、地图同步或构建模式变化。
 
-**Verification：** 对照 Context Store 的 frontend 与 testing 技术栈；本轮文档重写未执行 `npm test` 或 `npm run build`。
+**Verification：** 对照 `frontend/package.json`、Vite 配置与当前源码；运行 `npm test -- --run` 和 `npm run build` 后才能标记运行验证通过。

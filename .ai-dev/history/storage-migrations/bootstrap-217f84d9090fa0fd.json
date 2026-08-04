@@ -1,0 +1,18 @@
+{
+  "batch_id": null,
+  "cleanup_complete": true,
+  "entries": [
+    {
+      "content_hash": "6b3da675c98e80ecf8ddb012deed63ec70b00f7c247bb1b05556118b878d33f8",
+      "size": 43467,
+      "source_path": ".ai-dev/evidence/real-api-readiness-audit-2026-07-20.md",
+      "target_path": ".ai-dev-runtime/evidence/real-api-readiness-audit-2026-07-20.md"
+    }
+  ],
+  "epoch_after": 3,
+  "epoch_before": 2,
+  "kind": "storage-layout-migration",
+  "run_id": "bootstrap-217f84d9090fa0fd",
+  "schema_version": 1,
+  "status": "cleaned"
+}

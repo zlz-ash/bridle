@@ -1,0 +1,35 @@
+{
+  "batch_id": "BATCH-TOOLS-005-010",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:plugins/project-development-pipeline/.codex-plugin/plugin.json"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "41516d3d01b12e1d64ca867ce6bb7909115675175837ce595788c83595885b4c",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "71f52394efacb0409efa36607a35681dcfd39ae1586543a14bc1f62b2f50234e",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "2881df43210abe1846ab954908d21a8eae539eb096bfb2a01dd2bca4bd08084f",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-TOOLS-005-010/41516d3d01b12e1d64ca867ce6bb7909115675175837ce595788c83595885b4c.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:plugins/project-development-pipeline/.codex-plugin/plugin.json"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

@@ -5,15 +5,21 @@ import asyncio
 import concurrent.futures
 import ipaddress
 import json
+import logging
 import os
 import socket
 import sys
-from collections.abc import Callable, Coroutine
+import time
+from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
 from typing import Any
 
 import typer
 from dotenv import load_dotenv
+
+from bridle.config import WorkspaceConfig
+from bridle.database import create_database_resources
+from bridle.models.schema import ensure_application_schema
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -67,12 +73,6 @@ obs_app = typer.Typer(name="obs", help="Observability diagnostics")
 app.add_typer(obs_app, name="obs")
 code_app = typer.Typer(name="code", help="Deterministic candidate code observation")
 app.add_typer(code_app, name="code")
-
-_LANGFUSE_SDK_METHODS = (
-    "start_observation",
-    "flush",
-)
-
 
 @app.command()
 def version() -> None:
@@ -207,6 +207,63 @@ def _run_asyncio_blocking(coro_factory: Callable[[], Coroutine[Any, Any, None]])
         pool.submit(_in_thread).result()
 
 
+async def _ensure_database_tables(config: WorkspaceConfig) -> None:
+    """Create ORM tables with caller-owned database resources."""
+    from bridle.logging.facade import get_logging_facade
+
+    facade = get_logging_facade()
+    workspace = str(config.workspace)
+    started = time.monotonic()
+    resources = None
+    facade.info_event(
+        "cli.database_bootstrap",
+        "started",
+        workspace=workspace,
+    )
+    try:
+        resources = create_database_resources(config)
+        await ensure_application_schema(resources.engine)
+    except Exception as exc:
+        facade.error_event(
+            "cli.database_bootstrap",
+            "failed",
+            workspace=workspace,
+            error_code="database_bootstrap_failed",
+            duration_ms=int((time.monotonic() - started) * 1000),
+            detail={"error_type": type(exc).__name__},
+        )
+        raise
+    else:
+        facade.info_event(
+            "cli.database_bootstrap",
+            "completed",
+            workspace=workspace,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+    finally:
+        if resources is not None:
+            dispose_started = time.monotonic()
+            try:
+                await resources.engine.dispose()
+            except Exception as exc:
+                facade.error_event(
+                    "cli.database_resources",
+                    "dispose_failed",
+                    workspace=workspace,
+                    error_code="database_dispose_failed",
+                    duration_ms=int((time.monotonic() - dispose_started) * 1000),
+                    detail={"error_type": type(exc).__name__},
+                )
+                raise
+            else:
+                facade.info_event(
+                    "cli.database_resources",
+                    "disposed",
+                    workspace=workspace,
+                    duration_ms=int((time.monotonic() - dispose_started) * 1000),
+                )
+
+
 @app.command()
 def serve(
     workspace: Path = typer.Option(  # noqa: B008
@@ -232,8 +289,6 @@ def serve(
     ),
 ) -> None:
     """Start the API server anchored to a workspace."""
-    from bridle.config import set_workspace
-
     is_loopback, reason = _is_loopback_host(host)
     typer.echo(f"Bind decision: host={host!r} loopback={is_loopback} reason={reason}")
     if not is_loopback:
@@ -247,9 +302,9 @@ def serve(
         )
         raise typer.Exit(code=3)
 
-    set_workspace(workspace)
-    # uvicorn reload mode forks a worker that does NOT inherit our module globals;
-    # propagate workspace via env so the child can recover via get_config() fallback.
+    workspace_config = WorkspaceConfig(workspace)
+    # The factory worker receives only process environment, so propagate the
+    # explicit CLI workspace as startup input rather than mutable module state.
     os.environ["BRIDLE_WORKSPACE"] = str(workspace)
     typer.echo(f"Workspace: {workspace}")
 
@@ -269,22 +324,15 @@ def serve(
     for env_path in loaded:
         typer.echo(f"Loaded env: {env_path}")
 
-    # Ensure tables exist in the workspace SQLite DB (no alembic in repo yet).
-    import bridle.database as _db_mod
-    import bridle.models  # noqa: F401 -register all ORM tables
-    from bridle.database import _ensure_engine
-    from bridle.models.base import Base
-
-    async def _create_tables() -> None:
-        _ensure_engine()
-        async with _db_mod._engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    _run_asyncio_blocking(_create_tables)
+    _run_asyncio_blocking(lambda: _ensure_database_tables(workspace_config))
     typer.echo("DB tables ensured")
 
-    if os.getenv("BRIDLE_AGENT_PROVIDER", "fake") != "fake":
-        typer.echo(f"Provider: {os.getenv('BRIDLE_AGENT_PROVIDER')}  Model: {os.getenv('BRIDLE_AGENT_MODEL', '?')}")
+    provider = os.getenv("BRIDLE_AGENT_PROVIDER")
+    if provider:
+        typer.echo(
+            f"Provider: {provider}  "
+            f"Model: {os.getenv('BRIDLE_AGENT_MODEL', '?')}"
+        )
 
     typer.echo(f"Listening on {host}:{port} (loopback only, reload={reload})")
     import uvicorn
@@ -293,63 +341,231 @@ def serve(
 
 
 @obs_app.command("check")
-def obs_check() -> None:
-    """Verify Langfuse observability configuration and emit a test trace."""
-    from bridle.observability.config import ObservabilityConfig
+def obs_check(
+    timeout_seconds: float = typer.Option(
+        10.0,
+        min=0.1,
+        max=60.0,
+        help="Maximum local trace-query wait in seconds.",
+    ),
+) -> None:
+    """Fail closed unless the complete local Langfuse trace is queryable."""
+    from bridle.observability.config import (
+        ObservabilityConfig,
+        ObservabilityConfigError,
+    )
     from bridle.observability.facade import ObservabilityFacade
-    from bridle.observability.noop_adapter import NoopObservabilityAdapter
 
     load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
     try:
-        import langfuse
+        config = ObservabilityConfig.from_env()
+    except ObservabilityConfigError as exc:
+        _obs_check_fail(
+            action="observability.config_rejected",
+            error_code=exc.code,
+            exit_code=2,
+        )
 
-        sdk_version = langfuse.__version__
-    except Exception:
-        typer.echo("langfuse SDK not installed", err=True)
-        raise typer.Exit(code=1) from None
+    if config.mode != "local_langfuse":
+        _obs_check_fail(
+            action="observability.config_rejected",
+            error_code="observability_mode_not_local",
+            exit_code=2,
+        )
 
-    config = ObservabilityConfig.from_env()
-    typer.echo(f"provider={config.provider}")
-    typer.echo(f"host={config.langfuse_host or '(unset)'}")
-    typer.echo(f"langfuse_sdk={sdk_version}")
+    typer.echo(f"mode={config.mode}")
 
-    facade = ObservabilityFacade(config)
-    if isinstance(facade.adapter, NoopObservabilityAdapter):
-        typer.echo("Observability is noop -check LANGFUSE_* credentials or SDK compatibility", err=True)
-        raise typer.Exit(code=2)
+    try:
+        facade = ObservabilityFacade(config)
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.readiness",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_initialization_failed",
+            ),
+            exit_code=3,
+        )
 
-    client = facade.adapter._client
+    try:
+        facade.flush(fail_closed=True)
+        initial_status = facade.status()
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.readiness",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_server_unreachable",
+            ),
+            exit_code=3,
+        )
 
-    for method_name in _LANGFUSE_SDK_METHODS:
-        present = callable(getattr(client, method_name, None))
-        typer.echo(f"method {method_name}: {'ok' if present else 'MISSING'}")
-        if not present:
-            typer.echo(f"langfuse SDK incompatible: missing {method_name}", err=True)
-            raise typer.Exit(code=3)
+    if _status_field(initial_status, "status") != "ready":
+        _obs_check_fail(
+            action="observability.readiness",
+            error_code=str(
+                _status_field(
+                    initial_status,
+                    "last_error_code",
+                    "observability_server_unreachable",
+                )
+                or "observability_server_unreachable"
+            ),
+            exit_code=3,
+        )
 
-    trace = facade.start_trace("cli.check", phase="obs_check")
-    facade.record_generation(
-        model="cli-check",
-        input_summary={"source": "bridle obs check"},
-        output_summary={"status": "ok"},
-    )
-    trace.end(status="completed")
-    facade.flush()
+    trace = None
+    try:
+        trace = facade.start_trace("cli.check", phase="obs_check")
+        facade.record_generation(
+            model="cli-check",
+            input_summary={"source": "bridle obs check"},
+            output_summary={"status": "ok"},
+        )
+        trace.end(status="completed")
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.trace_verified",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_trace_write_failed",
+            ),
+            exit_code=4,
+        )
+
+    try:
+        facade.flush(fail_closed=True)
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.flush",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_flush_failed",
+            ),
+            exit_code=4,
+        )
 
     trace_id = str(getattr(trace, "trace_id", "") or "")
-    typer.echo(f"trace_id={trace_id}")
+    if not trace_id:
+        _obs_check_fail(
+            action="observability.trace_verified",
+            error_code="observability_trace_id_missing",
+            exit_code=5,
+        )
 
-    if callable(getattr(client, "get_trace_url", None)):
-        try:
-            trace_url = client.get_trace_url(trace_id=trace_id) if trace_id else client.get_trace_url()
-        except TypeError:
-            trace_url = client.get_trace_url()
-        except Exception:
-            trace_url = None
-        else:
-            if trace_url:
-                typer.echo(f"trace_url={trace_url}")
+    try:
+        observation_count = int(facade.local_observation_count(trace_id))
+        if observation_count <= 0:
+            _obs_check_fail(
+                action="observability.trace_verified",
+                error_code="observability_local_tree_empty",
+                exit_code=5,
+                trace_id=trace_id,
+            )
+        verification = facade.verify_trace(
+            trace_id,
+            expected_observations=observation_count,
+            timeout_seconds=timeout_seconds,
+        )
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.trace_verified",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_trace_verification_failed",
+            ),
+            exit_code=5,
+            trace_id=trace_id,
+        )
+
+    if not _verification_succeeded(verification):
+        _obs_check_fail(
+            action="observability.trace_verified",
+            error_code="observability_trace_verification_failed",
+            exit_code=5,
+            trace_id=trace_id,
+        )
+
+    try:
+        final_status = facade.status()
+        pending_count = int(
+            _status_field(final_status, "pending_count", 0) or 0
+        )
+    except Exception as exc:
+        _obs_check_fail(
+            action="observability.flush",
+            error_code=_stable_error_code(
+                exc,
+                fallback="observability_status_unavailable",
+            ),
+            exit_code=6,
+            trace_id=trace_id,
+        )
+
+    if pending_count != 0 or _status_field(final_status, "status") != "ready":
+        _obs_check_fail(
+            action="observability.flush",
+            error_code="observability_pending_after_flush",
+            exit_code=6,
+            trace_id=trace_id,
+            pending_count=pending_count,
+        )
+
+    logging.getLogger("bridle.observability").info(
+        "observability.trace_verified",
+        extra={
+            "detail": {
+                "trace_id": trace_id,
+                "observation_count": observation_count,
+            }
+        },
+    )
+    typer.echo(f"trace_id={trace_id}")
+    typer.echo(f"observations={observation_count}")
+    typer.echo("status=ready")
+
+
+def _status_field(status: object, key: str, default: object = None) -> object:
+    if isinstance(status, Mapping):
+        return status.get(key, default)
+    return getattr(status, key, default)
+
+
+def _verification_succeeded(result: object) -> bool:
+    if result is True:
+        return True
+    if isinstance(result, Mapping) and "verified" in result:
+        return result["verified"] is True
+    return getattr(result, "verified", False) is True
+
+
+def _stable_error_code(exc: Exception, *, fallback: str) -> str:
+    code = getattr(exc, "code", None)
+    return str(code) if code else fallback
+
+
+def _obs_check_fail(
+    *,
+    action: str,
+    error_code: str,
+    exit_code: int,
+    trace_id: str | None = None,
+    pending_count: int | None = None,
+) -> None:
+    detail: dict[str, object] = {}
+    if pending_count is not None:
+        detail["pending_count"] = pending_count
+    if trace_id is not None:
+        detail["trace_id"] = trace_id
+    logging.getLogger("bridle.observability").error(
+        action,
+        extra={"detail": {**detail, "error_code": error_code}},
+    )
+    typer.echo(f"error_code={error_code}", err=True)
+    raise typer.Exit(code=exit_code)
 
 
 if __name__ == "__main__":

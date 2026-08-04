@@ -3,11 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bridle.agent.runtime.mailbox import AgentAddress
-from bridle.agent.runtime.persistence import add_runtime_input_delivery
 from bridle.api.errors import ConflictError, ForbiddenError, NotFoundError
 from bridle.features.projects.service import ProjectService
 from bridle.features.sessions.schemas import (
@@ -16,7 +14,7 @@ from bridle.features.sessions.schemas import (
     ProjectSessionReadSchema,
     SessionRoleChangeSchema,
 )
-from bridle.logging.facade import LoggingFacade, get_logging_facade
+from bridle.logging.facade import get_logging_facade
 from bridle.models.project_message import ProjectMessageRecord
 from bridle.models.project_session import ProjectSessionRecord
 from bridle.models.project_session_memory import ProjectSessionMemoryRecord
@@ -63,6 +61,20 @@ class ProjectSessionService:
     async def get(db: AsyncSession, session_id: str) -> ProjectSessionReadSchema:
         """Read one shared session; DB/ID input returns availability, role, and history metadata."""
         record = await ProjectSessionService._load(db, session_id)
+        return ProjectSessionService._to_read(record)
+
+    @staticmethod
+    async def close(db: AsyncSession, session_id: str) -> ProjectSessionReadSchema:
+        """Persist final closed state after runtime ownership has been released."""
+        record = await ProjectSessionService._load(db, session_id)
+        record.status = "closed"
+        await db.commit()
+        await db.refresh(record)
+        ProjectSessionService._log(
+            "project_session_close",
+            record,
+            detail={"status": record.status},
+        )
         return ProjectSessionService._to_read(record)
 
     @staticmethod
@@ -134,70 +146,6 @@ class ProjectSessionService:
         return ProjectMessageReadSchema.model_validate(record)
 
     @staticmethod
-    async def create_runtime_input(
-        db: AsyncSession,
-        session_id: str,
-        *,
-        content: str,
-        target: AgentAddress,
-        facade: LoggingFacade | None = None,
-        trace_id: str | None = None,
-    ) -> ProjectMessageReadSchema:
-        """Atomically persist one user message and its pending runtime delivery fact."""
-        session = await ProjectSessionService._load(db, session_id)
-        if not Path(session.project_path_snapshot).is_dir():
-            raise ConflictError(
-                resource="project_session",
-                message="Project path is unavailable; history is read-only",
-                error_code="project_unavailable_read_only",
-            )
-        if target.project_id != session.project_id:
-            raise ConflictError(
-                resource="project_session",
-                message="Runtime input target belongs to another project",
-                error_code="runtime_input_target_mismatch",
-            )
-        record = ProjectMessageRecord(
-            session_id=session.id,
-            role="user",
-            content=content,
-        )
-        db.add(record)
-        try:
-            await db.flush()
-            await add_runtime_input_delivery(
-                db,
-                message_id=record.id,
-                session_message_id=record.id,
-                project_id=session.project_id,
-                session_id=session.id,
-                target_address=target.to_uri(),
-                target_agent_id=target.agent_id,
-                target_generation=target.generation,
-            )
-            await db.commit()
-        except BaseException:
-            await db.rollback()
-            raise
-        await db.refresh(record)
-        correlation = {
-            "message_id": record.id,
-            "project_id": session.project_id,
-            "agent_id": target.agent_id,
-            "generation": target.generation,
-            "session_id": session.id,
-        }
-        if trace_id is not None:
-            correlation["trace_id"] = trace_id
-        (facade or get_logging_facade()).info_event(
-            "runtime_input.persisted",
-            "completed",
-            detail={"attempt": 0},
-            **correlation,
-        )
-        return ProjectMessageReadSchema.model_validate(record)
-
-    @staticmethod
     async def list_messages(db: AsyncSession, session_id: str) -> list[ProjectMessageReadSchema]:
         """Read conversation history; session input returns messages even when the project is missing."""
         await ProjectSessionService._load(db, session_id)
@@ -248,50 +196,6 @@ class ProjectSessionService:
             detail={"found": record is not None},
         )
         return record
-
-    @staticmethod
-    async def list_messages_after(
-        db: AsyncSession,
-        session_id: str,
-        *,
-        after_message_id: str | None,
-    ) -> list[ProjectMessageReadSchema]:
-        """Read only messages newer than the persisted summary anchor."""
-        await ProjectSessionService._load(db, session_id)
-        statement = select(ProjectMessageRecord).where(
-            ProjectMessageRecord.session_id == session_id
-        )
-        if after_message_id:
-            anchor = (
-                await db.execute(
-                    select(ProjectMessageRecord).where(
-                        ProjectMessageRecord.session_id == session_id,
-                        ProjectMessageRecord.id == after_message_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if anchor is not None:
-                statement = statement.where(
-                    or_(
-                        ProjectMessageRecord.created_at > anchor.created_at,
-                        and_(
-                            ProjectMessageRecord.created_at == anchor.created_at,
-                            ProjectMessageRecord.id > anchor.id,
-                        ),
-                    )
-                )
-        records = (
-            await db.execute(
-                statement.order_by(ProjectMessageRecord.created_at, ProjectMessageRecord.id)
-            )
-        ).scalars().all()
-        get_logging_facade().info_event(
-            "session_memory_delta.read",
-            "completed",
-            session_id=session_id,
-            detail={"after_message_id": after_message_id, "message_count": len(records)},
-        )
-        return [ProjectMessageReadSchema.model_validate(record) for record in records]
 
     @staticmethod
     async def update_memory_checkpoint(

@@ -1,0 +1,24 @@
+{
+  "batch_id": "BATCH-TOOLS-005-010",
+  "blockers": [
+    {
+      "action": "request explicit authorization for exact full commands",
+      "category": "full-scope-authorization",
+      "code": "CROSS_DOMAIN_RISK",
+      "fixable": false,
+      "reasons": [
+        "high-risk-change:security"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "c2cb652126031dd456060b5407e6a87dd043cd79671074d35e87b374dd5f1cac",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "1e3df1ca05e20a24080b951f793deec2dda0378742fac36296e5fafd103918c0",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "8ff00000e0b66fa6d294ca45d35d99ae3aeae71a1eced08291070b210f7fc511",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-TOOLS-005-010/c2cb652126031dd456060b5407e6a87dd043cd79671074d35e87b374dd5f1cac.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

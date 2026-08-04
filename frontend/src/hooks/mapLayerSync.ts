@@ -12,7 +12,7 @@ export const MAP_LAYER_QUERY_KEYS = [
   'project-map-boundaries',
   'project-map-module-candidates',
   'project-map-module-interface-candidates',
-  'project-map-interface-mocks',
+  'project-map-interface-contracts',
   'project-map-arbitration',
 ] as const;
 

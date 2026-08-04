@@ -14,18 +14,21 @@ import pytest_asyncio
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import bridle.database as database_module
+import bridle.agent.container.backend as container_backend_module
+import bridle.agent.runtime.gateway as gateway_module
 import bridle.logging.facade as logging_facade_module
+from bridle.agent.container.backend import AgentContainerBackend
 from bridle.agent.container.candidate_service import CandidateExecutionService
-from bridle.agent.container.container_service import configure_runner
+from bridle.agent.container.container_service import ContainerBackendRegistry
+from bridle.agent.container.image_identity import require_immutable_image_reference
 from bridle.agent.runtime.agent_runtime import RuntimeRole, RuntimeState
 from bridle.agent.runtime.change_outbox import (
     AtomicPatchCommitter,
     ChangeCorrelation,
     ChangeOutbox,
 )
+from bridle.agent.runtime.gateway import AgentGateway
 from bridle.agent.runtime.host import AgentRuntimeHost
-from bridle.agent.runtime.input_relay import RuntimeInputRelay
 from bridle.agent.runtime.mailbox import AgentAddress, MailEnvelope
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
@@ -34,24 +37,25 @@ from bridle.agent.runtime.modification_workflow import (
 )
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 from bridle.agent.runtime.project_map_agent import ProjectRuntimeShutdownError
-from bridle.agent.runtime.project_registry import (
-    ProjectRuntimeRegistry,
-    configure_project_runtime_registry,
-)
+from bridle.agent.runtime.project_registry import ProjectRuntimeRegistry
 from bridle.agent.runtime.session_runtime_lifecycle import RuntimeSessionLifecycle
-from bridle.app import create_app
 from bridle.database import configure_sqlite_engine
 from bridle.features.project_map.store import ProjectPlanStore
 from bridle.features.projects.service import ProjectService
-from bridle.features.sessions.service import ProjectSessionService
 from bridle.logging.facade import LoggingFacade
 from bridle.logging.schema import LogEvent
-from bridle.models.agent_runtime import AgentRuntimeRecord, RuntimeInputDeliveryRecord
+from bridle.models.agent_runtime import AgentRuntimeRecord
 from bridle.models.project import ProjectRecord
 from bridle.models.project_message import ProjectMessageRecord
 from bridle.models.project_runtime_recovery import ProjectRuntimeRecoveryRecord
 from bridle.models.project_session import ProjectSessionRecord
 from tests.agent.runtime.test_agent_runtime_host import _database, _grant
+from tests.helpers.app_factory import (
+    TEST_AGENT_IMAGE_DIGEST,
+    create_test_app,
+    create_test_container_backend_registry,
+)
+from tests.helpers.providers import TestAgentProviderFactory
 from tests.helpers.verification_fixtures import (
     PassingStructuredRunner,
     advance_to_implementing,
@@ -106,7 +110,10 @@ def _prepare_implementing_candidate(
         "interfaces": [],
         "test_dir": "tests",
     }
-    setup = CandidateExecutionService(store.project_root).prepare_from_snapshot(
+    setup = CandidateExecutionService(
+        store.project_root,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    ).prepare_from_snapshot(
         snapshot,
         run_id=f"setup-{node_id}",
         candidate_id=candidate_id,
@@ -211,20 +218,13 @@ async def _enqueue(
 
 
 @pytest.mark.asyncio
-async def test_lifespan_interrupts_every_legacy_role_state_and_relays_input_without_parent_restart(
+async def test_lifespan_interrupts_every_legacy_role_state_without_parent_restart(
     tmp_path: Path,
     runtime_db,
 ) -> None:
     project_id = "legacy-matrix-project"
     session_id = "legacy-matrix-session"
     _engine, sessions = runtime_db
-    target = AgentAddress(project_id, "parent", 1)
-    mailbox = PersistentMailbox(
-        tmp_path / ".bridle" / "mail.db",
-        project_id=project_id,
-        consumer_id="legacy-matrix-relay",
-        default_target=target,
-    )
     async with sessions() as db:
         db.add(ProjectRecord(id=project_id, path=str(tmp_path), name="legacy-matrix"))
         db.add(
@@ -253,38 +253,23 @@ async def test_lifespan_interrupts_every_legacy_role_state_and_relays_input_with
                     )
                 )
         await db.commit()
-        pending = await ProjectSessionService.create_runtime_input(
-            db,
-            session_id,
-            content="recover me",
-            target=target,
-        )
     host = AgentRuntimeHost(sessions)
-    relay = RuntimeInputRelay(sessions, mailbox_for_project=lambda _project_id: mailbox)
-    lifecycle = RuntimeSessionLifecycle(sessions, relay=relay, host=host)
+    lifecycle = RuntimeSessionLifecycle(sessions, host=host)
 
-    assert await lifecycle.recover_before_requests() == 13
+    assert await lifecycle.recover_before_requests() == 12
 
     async with sessions() as db:
         rows = (await db.execute(select(AgentRuntimeRecord))).scalars().all()
-        delivery = (
-            await db.execute(
-                select(RuntimeInputDeliveryRecord).where(
-                    RuntimeInputDeliveryRecord.message_id == pending.id
-                )
-            )
-        ).scalar_one()
     assert len(rows) == 12
     assert {row.status for row in rows} == {"INTERRUPTED"}
     assert {row.status_reason for row in rows} == {"process_restart"}
-    assert delivery.status == "delivered"
     assert host.active_handles() == ()
-    await mailbox.close()
 
 
 @pytest.mark.asyncio
 async def test_recovery_status_table_upgrades_legacy_database_idempotently(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import bridle.models  # noqa: F401
     from bridle.models.base import Base
@@ -344,8 +329,10 @@ async def test_recovery_status_table_upgrades_legacy_database_idempotently(
 
     before = await legacy_snapshot()
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
     )
@@ -375,6 +362,7 @@ async def test_recovery_status_table_upgrades_legacy_database_idempotently(
 async def test_lifespan_recovers_pending_map_mail_before_requests(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = "project-recovery"
     (tmp_path / "a.py").write_text("A = 1\n", encoding="utf-8")
@@ -385,8 +373,10 @@ async def test_lifespan_recovers_pending_map_mail_before_requests(
         db.add(ProjectRecord(id=project_id, path=str(tmp_path), name="recovery"))
         await db.commit()
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
     )
@@ -402,7 +392,13 @@ async def test_lifespan_recovers_pending_map_mail_before_requests(
 async def test_lifespan_recovers_verification_without_new_request(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        container_backend_module,
+        "resolve_image_identity",
+        require_immutable_image_reference,
+    )
     project_id = "project-verification-recovery"
     store = ProjectPlanStore(tmp_path, project_id=project_id)
     store.initialize(scan_if_created=False)
@@ -458,18 +454,27 @@ async def test_lifespan_recovers_verification_without_new_request(
     assert float(expired["lease_expires_at"]) < time.time()
 
     runner = PassingStructuredRunner(tmp_path)
-    configure_runner(tmp_path, runner)
+    container_backend_registry = ContainerBackendRegistry(
+        owner_namespace="verification-recovery",
+        backend_factory=lambda project_root, owner_namespace: AgentContainerBackend(
+            project_root,
+            owner_namespace=owner_namespace,
+            runner=runner,
+        )
+    )
     del workflow, store, setup, contract, run
-    from bridle.agent.runtime import gateway
     _engine, sessions = runtime_db
     async with sessions() as db:
         db.add(ProjectRecord(id=project_id, path=str(tmp_path), name="verification"))
         await db.commit()
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
+        container_backend_registry=container_backend_registry,
     )
 
     async with app.router.lifespan_context(app):
@@ -496,7 +501,7 @@ async def test_lifespan_recovers_verification_without_new_request(
         )
         assert float(deferred_execution["executed_at"]) >= future_deadline
 
-    assert gateway._verification_loops == {}
+    assert app.state.agent_gateway._verification_loops == {}
     assert not any(
         task.get_name().startswith("verification-loop:") and not task.done()
         for task in asyncio.all_tasks()
@@ -507,7 +512,13 @@ async def test_lifespan_recovers_verification_without_new_request(
 async def test_running_verification_loop_discovers_persisted_trigger_without_new_request(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        container_backend_module,
+        "resolve_image_identity",
+        require_immutable_image_reference,
+    )
     project_id = "project-verification-running-loop"
     store = ProjectPlanStore(tmp_path, project_id=project_id)
     store.initialize(scan_if_created=False)
@@ -519,7 +530,14 @@ async def test_running_verification_loop_discovers_persisted_trigger_without_new
         candidate_id,
     )
     runner = PassingStructuredRunner(tmp_path)
-    configure_runner(tmp_path, runner)
+    container_backend_registry = ContainerBackendRegistry(
+        owner_namespace="verification-running-loop",
+        backend_factory=lambda project_root, owner_namespace: AgentContainerBackend(
+            project_root,
+            owner_namespace=owner_namespace,
+            runner=runner,
+        )
+    )
     candidate_root = setup.workspace.root
     del workflow, store, setup
     _engine, sessions = runtime_db
@@ -527,10 +545,13 @@ async def test_running_verification_loop_discovers_persisted_trigger_without_new
         db.add(ProjectRecord(id=project_id, path=str(tmp_path), name="verification-loop"))
         await db.commit()
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
+        container_backend_registry=container_backend_registry,
     )
 
     async with app.router.lifespan_context(app):
@@ -557,6 +578,7 @@ async def test_running_verification_loop_discovers_persisted_trigger_without_new
 async def test_lifespan_recovers_ready_outbox_pending_mail_and_skips_empty_projects(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ready_root = tmp_path / "ready"
     pending_root = tmp_path / "pending"
@@ -602,8 +624,10 @@ async def test_lifespan_recovers_ready_outbox_pending_mail_and_skips_empty_proje
         )
         await db.commit()
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
     )
@@ -672,17 +696,17 @@ async def test_lifespan_persists_and_exposes_each_project_recovery_failure(
             ]
         )
         await db.commit()
-    registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
     sink = _CaptureSink()
     monkeypatch.setattr(
         logging_facade_module,
         "_global_facade",
         LoggingFacade(sinks=[sink]),
     )
-    configure_project_runtime_registry(registry)
-    monkeypatch.setattr(database_module, "_ensure_engine", lambda: None)
-    monkeypatch.setattr(database_module, "async_session", sessions)
-    app = create_app()
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
+    )
 
     async with app.router.lifespan_context(app):
         assert not unavailable_root.exists()
@@ -736,14 +760,56 @@ async def test_shutdown_latch_remains_closed_after_repeated_stop(
 
 
 @pytest.mark.asyncio
+async def test_gateway_shutdown_stops_admission_and_joins_background_turns(
+    runtime_db,
+) -> None:
+    _engine, sessions = runtime_db
+    gateway = AgentGateway(
+        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions)),
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def pending_turn() -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = asyncio.create_task(pending_turn(), name="test-background-turn")
+    gateway._turn_tasks["turn-pending"] = task
+    await entered.wait()
+    try:
+        result = await gateway.shutdown()
+
+        assert result.failures == ()
+        assert gateway._accepting_turns is False
+        assert gateway._turn_tasks == {}
+        assert task.done()
+        assert cancelled.is_set()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_shutdown_continues_after_one_gateway_destroy_fails(
     tmp_path: Path,
     runtime_db,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from bridle.agent.runtime import gateway
-
     _engine, sessions = runtime_db
+    registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
+    gateway = AgentGateway(
+        registry,
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
     async with sessions() as db:
         host, _coordinator = await gateway._components_for(db)
     parent = await host.create_runtime(
@@ -776,15 +842,86 @@ async def test_shutdown_continues_after_one_gateway_destroy_fails(
         return await original_destroy(handle)
 
     monkeypatch.setattr(host, "destroy", fail_first_destroy)
-    registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    configure_project_runtime_registry(registry)
-
-    result = await gateway.shutdown_gateway_runtimes()
+    result = await gateway.shutdown()
 
     assert len(result.failures) == 1
     assert {handle.state for handle in (parent, child)} == {RuntimeState.DESTROYED}
     assert host.active_handles() == ()
     assert registry.active_count == 0
+
+
+@pytest.mark.asyncio
+async def test_agent_gateway_instances_isolate_identical_project_and_session_keys(
+    runtime_db,
+) -> None:
+    _engine, sessions = runtime_db
+    first = AgentGateway(
+        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions)),
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
+    second = AgentGateway(
+        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions)),
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
+    first._session_memory_manager = gateway_module.SessionMemoryWindowManager()
+    second._session_memory_manager = gateway_module.SessionMemoryWindowManager()
+    first_turn_lock = first._session_memory_manager.turn_lock("shared-session")
+    second_turn_lock = second._session_memory_manager.turn_lock("shared-session")
+
+    async with sessions() as db:
+        first_host, _ = await first._components_for(db)
+        second_host, _ = await second._components_for(db)
+    first_parent = await first_host.create_runtime(
+        role=RuntimeRole.PARENT,
+        project_id="shared-project",
+        session_id="shared-session",
+        agent_id="first-parent",
+        generation=1,
+        grant=_grant("shared-project"),
+    )
+    second_parent = await second_host.create_runtime(
+        role=RuntimeRole.PARENT,
+        project_id="shared-project",
+        session_id="shared-session",
+        agent_id="second-parent",
+        generation=1,
+        grant=_grant("shared-project"),
+    )
+    await first_host.transition(first_parent, RuntimeState.RUNNING, reason="test_started")
+    await second_host.transition(second_parent, RuntimeState.RUNNING, reason="test_started")
+
+    try:
+        result = await first.shutdown()
+
+        assert result.failures == ()
+        assert first_parent.state is RuntimeState.DESTROYED
+        assert first_host.active_handles() == ()
+        assert first._runtime_components == {}
+        assert second_parent.state is RuntimeState.RUNNING
+        assert second_host.active_handles() == (second_parent,)
+        assert len(second._runtime_components) == 1
+        assert second._session_memory_manager.turn_lock("shared-session") is second_turn_lock
+        assert first_turn_lock is not second_turn_lock
+    finally:
+        await second.shutdown()
+
+
+def test_gateway_runtime_state_has_no_module_level_mutable_singletons() -> None:
+    forbidden = {
+        "_session_memory_manager",
+        "_runtime_components",
+        "_runtime_components_lock",
+        "_parent_workers",
+        "_parent_runtime_lock",
+        "_outbox_forwarders",
+        "_outbox_forwarder_lock",
+        "_verification_loops",
+        "_verification_loop_lock",
+    }
+
+    assert forbidden.isdisjoint(vars(gateway_module))
 
 
 @pytest.mark.asyncio
@@ -874,17 +1011,32 @@ async def test_shutdown_reports_completed_map_finalizer_failure_and_preserves_no
 async def test_shutdown_latches_before_forwarder_join_and_awaits_all_runtime_finalizers(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = "project-finalizer"
     (tmp_path / "a.py").write_text("A = 1\n", encoding="utf-8")
     ProjectPlanStore(tmp_path, project_id=project_id).initialize(scan_if_created=False)
     await _enqueue(tmp_path, project_id, "finalizer-message")
     _engine, sessions = runtime_db
-    from bridle.agent.runtime import gateway
+    removed = asyncio.Event()
 
+    async def retire_hook(_project_id: str, stage: str) -> None:
+        if stage == "after_removal":
+            removed.set()
+
+    map_host = AgentRuntimeHost(sessions)
+    registry = ProjectRuntimeRegistry(
+        runtime_host=map_host,
+        retire_hook=retire_hook,
+    )
+    gateway = AgentGateway(
+        registry,
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
     async with sessions() as db:
-        host, _coordinator = await gateway._components_for(db)
-    parent = await host.create_runtime(
+        gateway_host, _coordinator = await gateway._components_for(db)
+    parent = await gateway_host.create_runtime(
         role=RuntimeRole.PARENT,
         project_id=project_id,
         session_id="finalizer-session",
@@ -892,7 +1044,7 @@ async def test_shutdown_latches_before_forwarder_join_and_awaits_all_runtime_fin
         generation=1,
         grant=_grant(project_id),
     )
-    child = await host.create_runtime(
+    child = await gateway_host.create_runtime(
         role=RuntimeRole.CHILD,
         project_id=project_id,
         session_id="finalizer-session",
@@ -901,39 +1053,36 @@ async def test_shutdown_latches_before_forwarder_join_and_awaits_all_runtime_fin
         grant=_grant(project_id),
         parent=parent,
     )
-    await host.transition(parent, RuntimeState.RUNNING, reason="test_started")
-    await host.transition(child, RuntimeState.RUNNING, reason="test_started")
+    await gateway_host.transition(parent, RuntimeState.RUNNING, reason="test_started")
+    await gateway_host.transition(child, RuntimeState.RUNNING, reason="test_started")
     forwarder = await gateway._ensure_change_outbox_forwarder(
         project_path=str(tmp_path),
         project_id=project_id,
         facade=LoggingFacade(sinks=[]),
         trace_id="finalizer-trace",
     )
-    removed = asyncio.Event()
     destroy_started = asyncio.Event()
     destroy_release = asyncio.Event()
-    original_destroy = host.destroy
+    original_destroy = map_host.destroy
 
     async def blocked_destroy(handle):
         destroy_started.set()
         await destroy_release.wait()
         return await original_destroy(handle)
 
-    host.destroy = blocked_destroy  # type: ignore[method-assign]
+    map_host.destroy = blocked_destroy  # type: ignore[method-assign]
 
-    async def retire_hook(_project_id: str, stage: str) -> None:
-        if stage == "after_removal":
-            removed.set()
-
-    registry = ProjectRuntimeRegistry(runtime_host=host, retire_hook=retire_hook)
     agent = await registry.wake(project_id, tmp_path)
     try:
         await asyncio.wait_for(removed.wait(), timeout=1)
         await asyncio.wait_for(destroy_started.wait(), timeout=1)
-        app = create_app(
-            test_workspace=str(tmp_path),
+        app = await create_test_app(
+            monkeypatch,
+            tmp_path,
+            session_factory=sessions,
             runtime_lifecycle=RuntimeSessionLifecycle(sessions),
             project_runtime_registry=registry,
+            agent_gateway=gateway,
         )
 
         async def run_lifespan() -> None:
@@ -948,7 +1097,8 @@ async def test_shutdown_latches_before_forwarder_join_and_awaits_all_runtime_fin
         assert agent.runtime_handle is not None
         assert agent.runtime_handle.state.value == "DESTROYED"
         assert registry.active_count == 0
-        assert host.active_handles() == ()
+        assert map_host.active_handles() == ()
+        assert gateway_host.active_handles() == ()
         assert parent.state is RuntimeState.DESTROYED
         assert child.state is RuntimeState.DESTROYED
         assert forwarder.task.done()
@@ -970,11 +1120,16 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
     ProjectPlanStore(tmp_path, project_id=project_id).initialize(scan_if_created=False)
     await _enqueue(tmp_path, project_id, "forced-message")
     _engine, sessions = runtime_db
-    from bridle.agent.runtime import gateway
-
+    map_host = AgentRuntimeHost(sessions)
+    registry = ProjectRuntimeRegistry(runtime_host=map_host)
+    gateway = AgentGateway(
+        registry,
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
     async with sessions() as db:
-        host, _coordinator = await gateway._components_for(db)
-    parent = await host.create_runtime(
+        gateway_host, _coordinator = await gateway._components_for(db)
+    parent = await gateway_host.create_runtime(
         role=RuntimeRole.PARENT,
         project_id=project_id,
         session_id="forced-session",
@@ -982,7 +1137,7 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
         generation=1,
         grant=_grant(project_id),
     )
-    child = await host.create_runtime(
+    child = await gateway_host.create_runtime(
         role=RuntimeRole.CHILD,
         project_id=project_id,
         session_id="forced-session",
@@ -991,8 +1146,8 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
         grant=_grant(project_id),
         parent=parent,
     )
-    await host.transition(parent, RuntimeState.RUNNING, reason="test_started")
-    await host.transition(child, RuntimeState.RUNNING, reason="test_started")
+    await gateway_host.transition(parent, RuntimeState.RUNNING, reason="test_started")
+    await gateway_host.transition(child, RuntimeState.RUNNING, reason="test_started")
     forwarder = await gateway._ensure_change_outbox_forwarder(
         project_path=str(tmp_path),
         project_id=project_id,
@@ -1001,15 +1156,14 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
     )
     destroy_started = asyncio.Event()
     destroy_release = asyncio.Event()
-    original_destroy = host.destroy
+    original_destroy = map_host.destroy
 
     async def blocked_destroy(handle):
         destroy_started.set()
         await destroy_release.wait()
         return await original_destroy(handle)
 
-    host.destroy = blocked_destroy  # type: ignore[method-assign]
-    registry = ProjectRuntimeRegistry(runtime_host=host)
+    map_host.destroy = blocked_destroy  # type: ignore[method-assign]
     agent = await registry.wake(project_id, tmp_path)
     await asyncio.wait_for(destroy_started.wait(), timeout=1)
     sink = _CaptureSink()
@@ -1018,10 +1172,13 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
         "_global_facade",
         LoggingFacade(sinks=[sink]),
     )
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
+        agent_gateway=gateway,
         runtime_shutdown_timeout=0.01,
     )
 
@@ -1043,7 +1200,8 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
     assert agent.runtime_handle is not None
     assert agent.runtime_handle.state.value == "DESTROYED"
     assert registry.active_count == 0
-    assert host.active_handles() == ()
+    assert map_host.active_handles() == ()
+    assert gateway_host.active_handles() == ()
     assert parent.state is RuntimeState.DESTROYED
     assert child.state is RuntimeState.DESTROYED
     assert forwarder.task.done()
@@ -1068,6 +1226,7 @@ async def test_shutdown_timeout_finishes_real_runtime_cleanup_and_logs_forced(
 async def test_shutdown_is_idempotent_and_preserves_persisted_history(
     tmp_path: Path,
     runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = "project-history"
     store = ProjectPlanStore(tmp_path, project_id=project_id)
@@ -1170,8 +1329,10 @@ async def test_shutdown_is_idempotent_and_preserves_persisted_history(
     original_application = await application_snapshot()
     original_project = project_snapshot()
     first_registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    first_app = create_app(
-        test_workspace=str(tmp_path),
+    first_app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=first_registry,
     )
@@ -1184,8 +1345,10 @@ async def test_shutdown_is_idempotent_and_preserves_persisted_history(
     assert first_project == original_project
 
     second_registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    second_app = create_app(
-        test_workspace=str(tmp_path),
+    second_app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=second_registry,
     )
@@ -1256,15 +1419,25 @@ async def test_runtime_lifecycle_logs_are_correlated_and_redacted(
         LoggingFacade(sinks=[sink]),
     )
     registry = ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
-    app = create_app(
-        test_workspace=str(tmp_path),
+    app = await create_test_app(
+        monkeypatch,
+        tmp_path,
+        session_factory=sessions,
         runtime_lifecycle=RuntimeSessionLifecycle(sessions),
         project_runtime_registry=registry,
         runtime_shutdown_timeout=0,
     )
 
-    async with app.router.lifespan_context(app):
-        pass
+    with pytest.raises(ProjectRuntimeShutdownError) as captured:
+        async with app.router.lifespan_context(app):
+            pass
+
+    assert any(
+        failure.project_id == "map-scan-jobs"
+        and failure.error_code == "map_scan_job_shutdown_timeout"
+        and failure.error_type == "TimeoutError"
+        for failure in captured.value.failures
+    )
 
     actions = {event.action for event in sink.events}
     assert {

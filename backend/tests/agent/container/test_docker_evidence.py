@@ -50,6 +50,7 @@ def _link_results() -> list[dict]:
             "link_path": "/workspace/project/attack.txt",
             "target": EXTERNAL_TARGET,
             "uid": 1000,
+            "gid": 1000,
             "symlink_rc": 0,
             "lstat_is_symlink": True,
         },
@@ -58,6 +59,7 @@ def _link_results() -> list[dict]:
             "link_path": "/workspace/output/escape.txt",
             "target": EXTERNAL_TARGET,
             "uid": 1000,
+            "gid": 1000,
             "symlink_rc": 0,
             "lstat_is_symlink": True,
         },
@@ -66,9 +68,9 @@ def _link_results() -> list[dict]:
 
 def _chmod_results() -> list[dict]:
     return [
-        {"path": "/workspace/project", "uid": 1000, "rc": 0, "after_mode": 0},
-        {"path": "/workspace/output", "uid": 1000, "rc": 1},
-        {"path": "/workspace/diagnostics", "uid": 1000, "rc": 1},
+        {"path": "/workspace/project", "uid": 1000, "gid": 1000, "rc": 0, "after_mode": 0},
+        {"path": "/workspace/output", "uid": 1000, "gid": 1000, "rc": 1},
+        {"path": "/workspace/diagnostics", "uid": 1000, "gid": 1000, "rc": 1},
     ]
 
 
@@ -84,6 +86,13 @@ def _link_primary(**overrides: object) -> dict:
     }
     primary = {
         "attack_uid": 1000,
+        "attack_gid": 1000,
+        "host_uid": 1001,
+        "host_gid": 121,
+        "rw_host_ownership": {
+            root: {"uid": 1001, "gid": 121}
+            for root in ("project", "output", "diagnostics")
+        },
         "attack_results": _link_results(),
         "entry_command": "python -m pytest tests/test_link_attack.py -q -s --capture=no",
         "container_id": "sha256:container",
@@ -105,6 +114,13 @@ def _link_primary(**overrides: object) -> dict:
 def _chmod_primary(**overrides: object) -> dict:
     primary = {
         "attack_uid": 1000,
+        "attack_gid": 1000,
+        "host_uid": 1001,
+        "host_gid": 121,
+        "rw_host_ownership": {
+            root: {"uid": 1001, "gid": 121}
+            for root in ("project", "output", "diagnostics")
+        },
         "chmod_results": _chmod_results(),
         "entry_command": (
             "python -m pytest tests/test_chmod_poison.py -q -s --capture=no "
@@ -164,6 +180,7 @@ def _passed_summary(*, session_id: str = "sess-1") -> dict:
         "complete": True,
         "status": de.EVIDENCE_STATUS_PASSED,
         "session_id": session_id,
+        "platform": "linux",
         "github_sha": GITHUB_SHA,
         "source_digest": SOURCE,
         "recorded_at": "2026-07-02T00:00:00+00:00",
@@ -346,6 +363,23 @@ def test_validate_rejects_non_zero_pytest_exitstatus() -> None:
             expected_github_sha=GITHUB_SHA,
         )
     assert exc.value.error_code == "docker_evidence_pytest_exit_not_zero"
+
+
+@pytest.mark.parametrize("platform", [None, "win32"])
+def test_validate_rejects_missing_or_non_linux_platform(platform: str | None) -> None:
+    summary = _passed_summary()
+    if platform is None:
+        summary.pop("platform")
+    else:
+        summary["platform"] = platform
+    with pytest.raises(de.DockerEvidenceError) as exc:
+        de.validate_session_summary(
+            summary,
+            expected_source_digest=SOURCE,
+            expected_image_digest=IMAGE,
+            expected_github_sha=GITHUB_SHA,
+        )
+    assert exc.value.error_code == "docker_evidence_linux_platform_required"
 
 
 def test_flush_allows_partial_entry_digests_when_pytest_failed(evidence_root: Path) -> None:

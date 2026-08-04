@@ -1,7 +1,7 @@
 """Tests for proposal tests_to_run allowlist resolution."""
 from __future__ import annotations
 
-from bridle.agent.runtime.schemas import AgentProposalSchema
+from bridle.agent.runtime.schemas import ExecutingProposalSchema
 from bridle.agent.tools.proposal_test_validator import (
     resolve_allowed_test_commands,
     validate_proposal_tests_to_run,
@@ -30,10 +30,14 @@ class TestResolveAllowedTestCommands:
 
 class TestValidateProposalTestsToRun:
     def test_rejects_command_when_allowlist_empty(self) -> None:
-        proposal = AgentProposalSchema(
+        proposal = ExecutingProposalSchema(
+            role="executing",
+            terminal_status="completed",
+            reason="",
             summary="s",
             file_patches=[],
             tests_to_run=["echo ok"],
+            evidence_refs=[],
         )
         errors = validate_proposal_tests_to_run(
             proposal,
@@ -43,10 +47,14 @@ class TestValidateProposalTestsToRun:
         assert errors
 
     def test_rejects_policy_violation_in_allowlist(self) -> None:
-        proposal = AgentProposalSchema(
+        proposal = ExecutingProposalSchema(
+            role="executing",
+            terminal_status="completed",
+            reason="",
             summary="s",
             file_patches=[],
             tests_to_run=["npm install foo"],
+            evidence_refs=[],
         )
         errors = validate_proposal_tests_to_run(
             proposal,

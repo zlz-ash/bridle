@@ -18,9 +18,9 @@ _WALL_SECONDS_PER_MINUTE = 12.0  # = 0.2 * 60 (LLM wall budget vs human estimate
 def budget_for_node_minutes(estimated_minutes: int | None) -> dict[str, float]:
     """Compute the exceptional wall-clock watchdog for a plan node.
 
-    Returns a dict mutable by callers (e.g. AgentProviderFactory.create) without
-    affecting subsequent calls. Always returns positive ints/floats within
-    documented bounds.
+    Returns a dict mutable by callers (e.g. BoundAgentProviderFactory.create)
+    without affecting subsequent calls. Always returns positive ints/floats
+    within documented bounds.
     """
     est = max(int(estimated_minutes or _DEFAULT_ESTIMATED_MINUTES), 1)
     max_wall_seconds = min(

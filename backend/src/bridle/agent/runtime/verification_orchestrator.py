@@ -19,6 +19,7 @@ from bridle.agent.container.candidate_contract import (
     persist_result,
     snapshot_directory_hashes,
 )
+from bridle.agent.container.container_service import ContainerBackendRegistry
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
     ModificationState,
@@ -185,8 +186,13 @@ def _load_candidate_request(
 class CandidateVerificationExecutor:
     """Rebuild the existing candidate test backend from its durable workspace manifest."""
 
-    def __init__(self, store: ProjectPlanStore) -> None:
+    def __init__(
+        self,
+        store: ProjectPlanStore,
+        container_backend_registry: ContainerBackendRegistry,
+    ) -> None:
         self._store = store
+        self._container_backend_registry = container_backend_registry
 
     async def execute(
         self,
@@ -194,8 +200,7 @@ class CandidateVerificationExecutor:
         run: dict[str, Any],
         contract: FrozenTestContract,
     ) -> VerificationResult:
-        from bridle.agent.container.container_service import get_shared_container_backend
-        from bridle.agent.container.test_backend import ModuleContainerTestBackend
+        from bridle.agent.container.test_backend import ContainerProjectTestBackend
         from bridle.agent.safety.sandbox_policy import SandboxPolicy
 
         candidate_id = str(run.get("candidate_id") or "")
@@ -226,8 +231,8 @@ class CandidateVerificationExecutor:
             command_timeout_seconds=request.timeout_seconds,
             network_allowed=request.network_allowed,
         )
-        backend = ModuleContainerTestBackend(
-            get_shared_container_backend(self._store.project_root),
+        backend = ContainerProjectTestBackend(
+            self._container_backend_registry.for_project(self._store.project_root),
             candidate_request=request,
             candidate_root=str(request.candidate_root),
             module_root=str(request.candidate_root.parent.parent),

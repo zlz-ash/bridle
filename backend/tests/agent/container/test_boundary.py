@@ -47,7 +47,7 @@ class TestBoundaryFingerprint:
         )
         assert first != second
 
-    def test_test_dir_and_mock_version_affect_fingerprint(self) -> None:
+    def test_test_dir_and_contract_version_affect_fingerprint(self) -> None:
         without_dir = compute_boundary_fingerprint(
             module_id="mod-a",
             implementation_entities=[_entity("e1", "src/a.py")],
@@ -64,7 +64,7 @@ class TestBoundaryFingerprint:
             readonly_files=[],
             test_dir="pkg/spec",
         )
-        with_mock = compute_boundary_fingerprint(
+        with_contract = compute_boundary_fingerprint(
             module_id="mod-a",
             implementation_entities=[_entity("e1", "src/a.py")],
             test_entities=[],
@@ -73,11 +73,11 @@ class TestBoundaryFingerprint:
                     "interface_id": "iface-1",
                     "from_module": "a",
                     "to_module": "b",
-                    "mock_hash": "mock-v1",
+                    "contract_hash": "contract-v1",
                 }
             ],
             readonly_files=[],
             test_dir=None,
         )
         assert without_dir != with_dir
-        assert without_dir != with_mock
+        assert without_dir != with_contract

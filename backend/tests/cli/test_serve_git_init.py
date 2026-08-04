@@ -1,8 +1,6 @@
 """Tests for bridle serve --no-auto-git-init flag and default behavior."""
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -27,37 +25,30 @@ def runner() -> CliRunner:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_serve_side_effects() -> Iterator[None]:
-    import bridle.config as cfg
-
-    os.environ.pop("BRIDLE_WORKSPACE", None)
-    cfg._global_config = None
-    yield
-    os.environ.pop("BRIDLE_WORKSPACE", None)
-    cfg._global_config = None
+def _isolate_workspace_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BRIDLE_WORKSPACE", raising=False)
 
 
 @contextmanager
 def _serve_context(git_svc: MagicMock | None = None):
     """Patches to short-circuit serve before uvicorn / DB actually run."""
     svc = git_svc if git_svc is not None else MagicMock()
+    resources = MagicMock()
+    resources.engine = MagicMock()
+    resources.engine.dispose = AsyncMock()
     with (
         patch("bridle.features.workspace.git_initializer.GitWorkspaceInitializer", return_value=svc),
         patch("uvicorn.run"),
-        patch("asyncio.run", side_effect=lambda coro: None),
         patch("bridle.cli._load_env_files", return_value=[]),
-        patch("bridle.config.set_workspace"),
         patch("bridle.models", create=True),
-        patch("bridle.database._ensure_engine"),
-        patch("bridle.database._engine") as eng_patch,
+        patch("bridle.cli.create_database_resources", return_value=resources),
     ):
         conn = MagicMock()
-        eng_patch.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
-        eng_patch.begin.return_value.__aexit__ = AsyncMock(return_value=False)
-        try:
-            yield svc
-        finally:
-            os.environ.pop("BRIDLE_WORKSPACE", None)
+        conn.exec_driver_sql = AsyncMock()
+        conn.run_sync = AsyncMock()
+        resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+        resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+        yield svc
 
 
 class TestServeGitInitCli:
@@ -74,18 +65,21 @@ class TestServeGitInitCli:
     def test_no_auto_git_init_skips_initializer(
         self, runner: CliRunner, workspace: Path
     ) -> None:
+        resources = MagicMock()
+        resources.engine = MagicMock()
+        resources.engine.dispose = AsyncMock()
+        conn = MagicMock()
+        conn.exec_driver_sql = AsyncMock()
+        conn.run_sync = AsyncMock()
+        resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+        resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
         with (
             patch("bridle.features.workspace.git_initializer.GitWorkspaceInitializer") as InitCls,
             patch("uvicorn.run"),
-            patch("asyncio.run", side_effect=lambda coro: None),
             patch("bridle.cli._load_env_files", return_value=[]),
-            patch("bridle.config.set_workspace"),
             patch("bridle.models", create=True),
-            patch("bridle.database._ensure_engine"),
-            patch("bridle.database._engine") as eng_patch,
+            patch("bridle.cli.create_database_resources", return_value=resources),
         ):
-            eng_patch.begin.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-            eng_patch.begin.return_value.__aexit__ = AsyncMock(return_value=False)
             runner.invoke(
                 app,
                 ["serve", "--workspace", str(workspace), "--no-auto-git-init"],
@@ -103,7 +97,6 @@ class TestServeGitInitCli:
             patch("bridle.features.workspace.git_initializer.GitWorkspaceInitializer", return_value=svc),
             patch("uvicorn.run") as uvicorn_run,
             patch("bridle.cli._load_env_files", return_value=[]),
-            patch("bridle.config.set_workspace"),
         ):
             result = runner.invoke(
                 app,

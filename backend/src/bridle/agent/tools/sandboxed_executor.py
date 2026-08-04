@@ -1,11 +1,7 @@
 """Container-bound model tools for one agent run."""
 from __future__ import annotations
 
-import json
-import os
 import time
-import urllib.parse
-import urllib.request
 from typing import Any
 
 from bridle.agent.safety.sandbox_policy import SandboxPolicy
@@ -19,6 +15,12 @@ class SandboxedToolExecutor:
     def __init__(self, policy: SandboxPolicy, *, test_backend: Any | None = None) -> None:
         self.policy = policy
         self._test_backend = test_backend
+
+    def authorization_boundary(self) -> dict[str, Any] | None:
+        boundary_factory = getattr(self._test_backend, "authorization_boundary", None)
+        if not callable(boundary_factory):
+            return None
+        return boundary_factory()
 
     async def run_command(
         self,
@@ -48,105 +50,12 @@ class SandboxedToolExecutor:
             self._report_blocked_impl(reason, evidence),
         )
 
-    async def web_search(
-        self,
-        query: str,
-        *,
-        allowed_domains: list[str] | None = None,
-        max_results: int = 5,
-    ) -> dict[str, Any]:
-        return await self._tool_call(
-            "web_search",
-            {
-                "query_len": len(query),
-                "domain_count": len(allowed_domains) if allowed_domains else 0,
-                "max_results": max_results,
-            },
-            self._web_search_impl(
-                query,
-                allowed_domains=allowed_domains,
-                max_results=max_results,
-            ),
-        )
-
     async def _report_blocked_impl(
         self,
         reason: str,
         evidence: dict | None,
     ) -> dict[str, Any]:
         return _completed({"reason": reason, "evidence": evidence or {}})
-
-    async def _web_search_impl(
-        self,
-        query: str,
-        *,
-        allowed_domains: list[str] | None = None,
-        max_results: int = 5,
-    ) -> dict[str, Any]:
-        if not self.policy.network_allowed:
-            return _failed("NetworkDisabled", ["Network access is disabled in sandbox policy"])
-        capped = min(max(1, max_results), 10)
-        proxy_url = os.environ.get(
-            "HTTPS_PROXY",
-            os.environ.get("HTTP_PROXY", "http://127.0.0.1:7890"),
-        )
-        try:
-            encoded_query = urllib.parse.quote_plus(query)
-            url = (
-                "https://api.duckduckgo.com/"
-                f"?q={encoded_query}&format=json&no_redirect=1"
-            )
-            proxy_handler = urllib.request.ProxyHandler(
-                {"https": proxy_url, "http": proxy_url}
-            )
-            opener = urllib.request.build_opener(proxy_handler)
-            request = urllib.request.Request(
-                url,
-                headers={"User-Agent": "BridleAgent/1.0"},
-            )
-            with opener.open(request, timeout=15) as response:
-                body = response.read().decode("utf-8", errors="replace")
-            data = json.loads(body)
-        except Exception as exc:
-            return _failed(
-                "WebSearchError",
-                [f"Search request failed: {type(exc).__name__}"],
-            )
-        results: list[dict[str, Any]] = []
-        for item in data.get("RelatedTopics", []):
-            if len(results) >= capped:
-                break
-            if not isinstance(item, dict):
-                continue
-            title = str(item.get("Text", ""))[:200]
-            url_value = str(item.get("FirstURL", ""))
-            if not url_value:
-                continue
-            domain = urllib.parse.urlparse(url_value).netloc
-            if allowed_domains and domain not in allowed_domains:
-                continue
-            results.append(
-                {
-                    "title": title,
-                    "url": url_value,
-                    "snippet": title[:150],
-                    "domain": domain,
-                }
-            )
-        abstract = str(data.get("Abstract", ""))
-        abstract_url = str(data.get("AbstractURL", ""))
-        if abstract and abstract_url and len(results) < capped:
-            domain = urllib.parse.urlparse(abstract_url).netloc
-            if not allowed_domains or domain in allowed_domains:
-                results.append(
-                    {
-                        "title": abstract[:200],
-                        "url": abstract_url,
-                        "snippet": abstract[:150],
-                        "domain": domain,
-                    }
-                )
-        return _completed({"search_results": results, "result_count": len(results)})
 
     async def _tool_call(
         self,
@@ -250,7 +159,3 @@ class SandboxedToolExecutor:
 
 def _completed(payload: dict) -> dict[str, Any]:
     return {"status": "completed", **payload}
-
-
-def _failed(error_code: str, errors: list[str]) -> dict[str, Any]:
-    return {"status": "failed", "error_code": error_code, "errors": errors}

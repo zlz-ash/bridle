@@ -18,6 +18,7 @@ on:
       - "frontend/package-lock.json"
       - "scripts/verify_module_ci_gates.py"
       - ".ai-dev/ci/contracts/map-container-test-contract.json"
+      - ".ai-dev/ci/tests/test_verify_module_ci_gates.py"
       - ".github/workflows/project-map.yml"
   pull_request:
     paths:
@@ -36,6 +37,7 @@ on:
       - "frontend/package-lock.json"
       - "scripts/verify_module_ci_gates.py"
       - ".ai-dev/ci/contracts/map-container-test-contract.json"
+      - ".ai-dev/ci/tests/test_verify_module_ci_gates.py"
       - ".github/workflows/project-map.yml"
 
 permissions:

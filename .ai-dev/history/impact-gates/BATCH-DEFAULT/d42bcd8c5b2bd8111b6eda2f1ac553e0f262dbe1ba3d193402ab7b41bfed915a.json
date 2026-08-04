@@ -1,0 +1,125 @@
+{
+  "batch_id": "BATCH-DEFAULT",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/agent/container/candidate_contract.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/entrypoint.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/pytest_result_plugin.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/red_classification.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/test_backend.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/test_command_compiler.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/gateway.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/modification_workflow.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/verification_orchestrator.py",
+        "untraced-changed-file:backend/src/bridle/agent/tools/registry.py",
+        "untraced-changed-file:backend/src/bridle/agent/tools/sandboxed_executor.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/modify_loop_service.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/service.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/store.py",
+        "untraced-changed-file:backend/tests/agent/container/test_candidate_contract.py",
+        "untraced-changed-file:backend/tests/agent/container/test_entrypoint.py",
+        "untraced-changed-file:backend/tests/agent/container/test_test_backend.py",
+        "untraced-changed-file:backend/tests/agent/runtime/test_runtime_e2e.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_access_request_flow.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_agent_tool_registry.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_executor.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_sandboxed_tool_executor.py",
+        "untraced-changed-file:backend/tests/features/project_map/test_modify_loop.py",
+        "untraced-changed-file:backend/tests/helpers/modification_workflow.py",
+        "untraced-changed-file:backend/tests/unit/agent/container/test_red_classification.py",
+        "untraced-changed-file:backend/tests/unit/agent/container/test_test_contract.py",
+        "untraced-changed-file:backend/tests/unit/agent/runtime/test_verification_orchestrator.py",
+        "untraced-changed-file:backend/tests/unit/agent/test_modification_workflow.py",
+        "untraced-changed-file:plan.md"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "d42bcd8c5b2bd8111b6eda2f1ac553e0f262dbe1ba3d193402ab7b41bfed915a",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "f8ee1f56332c0fb9c11444e7907c5f17da085018d8015731c79a88f4b46a298a",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "e356ee1abd57dccb90dc1d10e1d2227588a7213b0ec730759b1b4d11d0ae4368",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-DEFAULT/d42bcd8c5b2bd8111b6eda2f1ac553e0f262dbe1ba3d193402ab7b41bfed915a.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/agent/container/candidate_contract.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/entrypoint.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/pytest_result_plugin.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/red_classification.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/test_backend.py",
+        "untraced-changed-file:backend/src/bridle/agent/container/test_command_compiler.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/gateway.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/modification_workflow.py",
+        "untraced-changed-file:backend/src/bridle/agent/runtime/verification_orchestrator.py",
+        "untraced-changed-file:backend/src/bridle/agent/tools/registry.py",
+        "untraced-changed-file:backend/src/bridle/agent/tools/sandboxed_executor.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/modify_loop_service.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/service.py",
+        "untraced-changed-file:backend/src/bridle/features/project_map/store.py",
+        "untraced-changed-file:backend/tests/agent/container/test_candidate_contract.py",
+        "untraced-changed-file:backend/tests/agent/container/test_entrypoint.py",
+        "untraced-changed-file:backend/tests/agent/container/test_test_backend.py",
+        "untraced-changed-file:backend/tests/agent/runtime/test_runtime_e2e.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_access_request_flow.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_agent_tool_registry.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_executor.py",
+        "untraced-changed-file:backend/tests/agent/tools/test_sandboxed_tool_executor.py",
+        "untraced-changed-file:backend/tests/features/project_map/test_modify_loop.py",
+        "untraced-changed-file:backend/tests/helpers/modification_workflow.py",
+        "untraced-changed-file:backend/tests/unit/agent/container/test_red_classification.py",
+        "untraced-changed-file:backend/tests/unit/agent/container/test_test_contract.py",
+        "untraced-changed-file:backend/tests/unit/agent/runtime/test_verification_orchestrator.py",
+        "untraced-changed-file:backend/tests/unit/agent/test_modification_workflow.py",
+        "untraced-changed-file:plan.md"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

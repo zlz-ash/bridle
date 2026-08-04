@@ -23,7 +23,11 @@ from bridle.agent.runtime.verification_orchestrator import (
     VerificationOrchestrator,
     VerificationResult,
 )
-from bridle.features.project_map.store import ProjectPlanStore
+from bridle.features.project_map.store import SCHEMA_VERSION, ProjectPlanStore
+from tests.helpers.app_factory import (
+    TEST_AGENT_IMAGE_DIGEST,
+    create_test_container_backend_registry,
+)
 from tests.helpers.modification_workflow import freeze_test_contract_for_workflow
 
 
@@ -178,7 +182,10 @@ async def test_submitted_automatically_runs_final_verification_without_model_too
     test_file = store.project_root / "tests" / "test_final.py"
     test_file.parent.mkdir(parents=True, exist_ok=True)
     test_file.write_text("def test_final():\n    assert True\n", encoding="utf-8")
-    setup = CandidateExecutionService(store.project_root).prepare_from_snapshot(
+    setup = CandidateExecutionService(
+        store.project_root,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    ).prepare_from_snapshot(
         {
             "module_id": "module-final",
             "node_id": "node-final",
@@ -435,9 +442,12 @@ async def test_authoritative_summary_and_logs_enforce_minimal_evidence_boundary(
     test_file.parent.mkdir(parents=True, exist_ok=True)
     test_file.write_text("def test_minimal():\n    assert True\n", encoding="utf-8")
     command = "python -m pytest tests/test_minimal.py -q"
-    setup = CandidateExecutionService(store.project_root).prepare_from_snapshot(
+    setup = CandidateExecutionService(
+        store.project_root,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    ).prepare_from_snapshot(
         {
-            "module_id": "module-minimal-evidence",
+            "module_id": "m-min",
             "node_id": "node-minimal-evidence",
             "implementation_entities": [
                 {"entity_id": "impl-minimal", "path": "src/minimal.py"}
@@ -450,7 +460,7 @@ async def test_authoritative_summary_and_logs_enforce_minimal_evidence_boundary(
             "test_dir": "tests",
         },
         run_id="setup-minimal-evidence",
-        candidate_id="candidate-minimal-evidence",
+        candidate_id="c-min",
         base_map_seq=1,
     )
     workflow = ModificationWorkflow(store)
@@ -587,7 +597,10 @@ async def test_candidate_executor_expires_mismatched_frozen_identity(
     test_file = store.project_root / "tests" / "test_module.py"
     test_file.parent.mkdir(parents=True)
     test_file.write_text("def test_value():\n    assert True\n", encoding="utf-8")
-    setup = CandidateExecutionService(store.project_root).prepare_from_snapshot(
+    setup = CandidateExecutionService(
+        store.project_root,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    ).prepare_from_snapshot(
         {
             "module_id": "mod-stale-candidate",
             "node_id": "node-stale-candidate",
@@ -606,7 +619,10 @@ async def test_candidate_executor_expires_mismatched_frozen_identity(
         base_map_seq=contract.map_seq + 1,
     )
 
-    result = await CandidateVerificationExecutor(store).execute(
+    result = await CandidateVerificationExecutor(
+        store,
+        create_test_container_backend_registry(),
+    ).execute(
         run={
             "run_id": "verify-stale-candidate",
             "node_id": "node-stale-candidate",
@@ -650,7 +666,7 @@ def test_existing_schema_five_database_is_migrated_in_place(tmp_path) -> None:
         table = connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'verification_runs'"
         ).fetchone()
-    assert schema_version == ("8",)
+    assert schema_version == (SCHEMA_VERSION,)
     assert table == ("verification_runs",)
 
 

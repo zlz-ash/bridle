@@ -31,7 +31,7 @@ def _safe_slug(value: str) -> str:
 
 
 class SemanticSynthesisService:
-    """Build module candidates, evidence bundles, and interface mock artifacts."""
+    """Build module candidates, evidence bundles, and interface contract artifacts."""
 
     def __init__(self, project_root: str | Path) -> None:
         self.project_root = Path(project_root).resolve()
@@ -71,7 +71,7 @@ class SemanticSynthesisService:
         candidate_by_module = {item["module_id"]: item for item in candidates}
         candidate_files = self._candidate_files(candidates, groups, file_hashes, evidence_id)
         module_edges = self._module_edges(run_id, relations, entity_by_id, candidate_by_module, evidence_id)
-        interface_candidates, mock_artifacts = self._interface_candidates(
+        interface_candidates, contract_artifacts = self._interface_candidates(
             run_id,
             module_edges,
             candidate_by_module,
@@ -89,7 +89,7 @@ class SemanticSynthesisService:
             "module_candidate_files": candidate_files,
             "module_edges": module_edges,
             "module_interface_candidates": interface_candidates,
-            "interface_mock_artifacts": mock_artifacts,
+            "interface_contract_artifacts": contract_artifacts,
         }
 
     def _evidence_payload(
@@ -323,8 +323,8 @@ class SemanticSynthesisService:
             target_module = str(edge["target_module"])
             symbol = f"{target_module}_boundary"
             candidate_id = _stable_id("ifacecand", source_module, target_module, symbol)
-            mock_rel = (
-                ".bridle/semantic-map/mocks/"
+            contract_rel = (
+                ".bridle/semantic-map/contracts/"
                 f"{_safe_slug(source_module)}__to__{_safe_slug(target_module)}__{_safe_slug(symbol)}.json"
             )
             signature = {
@@ -356,7 +356,7 @@ class SemanticSynthesisService:
                 "evidence": {"relations": relations},
                 "status": "candidate",
             }
-            mock_hash = self._write_mock_artifact(mock_rel, payload)
+            contract_hash = self._write_contract_artifact(contract_rel, payload)
             candidates.append(
                 {
                     "id": candidate_id,
@@ -368,8 +368,8 @@ class SemanticSynthesisService:
                     "symbol": symbol,
                     "signature": signature,
                     "evidence": evidence,
-                    "mock_file_path": mock_rel,
-                    "mock_hash": mock_hash,
+                    "contract_file_path": contract_rel,
+                    "contract_hash": contract_hash,
                     "confidence": 0.66,
                     "status": "candidate",
                     "created_at": now,
@@ -377,13 +377,13 @@ class SemanticSynthesisService:
             )
             artifacts.append(
                 {
-                    "id": _stable_id("mock", candidate_id, mock_hash),
+                    "id": _stable_id("contract", candidate_id, contract_hash),
                     "interface_candidate_id": candidate_id,
-                    "file_path": mock_rel,
-                    "file_hash": mock_hash,
+                    "file_path": contract_rel,
+                    "file_hash": contract_hash,
                     "status": "generated",
                     "payload": {
-                        "mock": payload,
+                        "contract": payload,
                         "artifact_metadata": {
                             "run_id": run_id,
                             "evidence": evidence,
@@ -394,7 +394,7 @@ class SemanticSynthesisService:
             )
         return candidates, artifacts
 
-    def _write_mock_artifact(self, rel_path: str, payload: dict[str, Any]) -> str:
+    def _write_contract_artifact(self, rel_path: str, payload: dict[str, Any]) -> str:
         target = self.project_root.joinpath(*rel_path.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
         body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"

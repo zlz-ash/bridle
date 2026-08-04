@@ -1,6 +1,7 @@
 """HTTP contracts for local plan patches and progressive map reads."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,16 @@ def _node(node_id: str, *, parent_id: str | None = None, order: int = 0) -> dict
 async def _open_and_rescan(client, root: Path) -> dict:
     """Open storage then explicitly build a ready Map for tests that require indexed data."""
     project = (await client.post("/api/v1/projects/open", json={"path": str(root)})).json()
-    response = await client.post(f"/api/v1/projects/{project['id']}/rescan")
-    assert response.status_code == 200
-    assert response.json()["scan_status"] == "ready"
+    response = await client.post(f"/api/v1/projects/{project['id']}/scan-jobs")
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    for _ in range(300):
+        status = await client.get(f"/api/v1/projects/{project['id']}/scan-jobs/{job_id}")
+        if status.json()["status"] in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.01)
+    assert status.json()["status"] == "completed"
+    assert status.json()["scan_status"] == "ready"
     return project
 
 

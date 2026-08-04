@@ -20,7 +20,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from docker_resource_registry import DockerResourceRegistry
+from docker_resource_registry import DockerResourceRegistry  # noqa: E402
 
 LOGGER = logging.getLogger("bridle.trusted_harness")
 SKIP_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
@@ -410,7 +410,10 @@ def _workspace_temp_dir() -> Path:
 def read_image_metadata_via_cp(image: str, *, run_id: str | None = None) -> dict[str, Any]:
     owner = run_id or uuid.uuid4().hex[:12]
     container_name = f"bridle-metadata-{owner}"
-    create_result = _run(["docker", "create", "--name", container_name, image], timeout=60)
+    create_result = _run(
+        ["docker", "create", "--pull", "never", "--name", container_name, image],
+        timeout=60,
+    )
     if create_result.returncode != 0 or not create_result.stdout.strip():
         raise TrustedHarnessError(
             "trusted_harness_image_create_failed",

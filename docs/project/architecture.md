@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- READ_WHEN: 需要理解组件关系、关键运行链路、技术边界或变更影响时 -->
 <!-- SKIP_WHEN: 只需要功能需求、API 字段或单个测试命令时 -->
-<!-- PRIMARY_SOURCES: .ai-dev/project-docs/context-window.json, docs/project/requirements.md, docs/project/agent_runtime.md, docs/reference/adrs -->
+<!-- PRIMARY_SOURCES: docs/project/requirements.md, docs/project/agent_runtime.md, backend/src/bridle, frontend/src, .github/workflows, .ai-dev/ci/contracts/map-container-test-contract.json, docs/reference/adrs -->
 
 # 系统架构
 
@@ -92,7 +92,8 @@ flowchart LR
 |---|---|---|
 | 浏览器前端 | HTTP REST、SSE | 读取地图与会话，提交消息和刷新请求。 |
 | 本地 workspace | 文件系统、Git | 读取源码与结构，维护项目身份和工作区状态。 |
-| SQLite | SQLAlchemy async、aiosqlite | 保存 projects、project_sessions、project_messages。 |
+| 应用 SQLite | SQLAlchemy async、aiosqlite | 保存 9 张应用表：项目、会话、消息、会话记忆、Runtime、投递结果与恢复状态。 |
+| 项目 `.bridle` SQLite | 专用 Mail/Outbox/Map store | 分别保存 Mail 投递、`change_intents` 与项目地图事实。 |
 | 模型 Provider | `BRIDLE_AGENT_*` 配置的 HTTP 边界 | 可选请求与响应。 |
 | Langfuse v4 | 可选观测适配 | 发送脱敏 trace 与 span 信息。 |
 | Docker daemon | Docker CLI/API | 构建隔离镜像、执行测试、收集绑定证据。 |
@@ -141,12 +142,14 @@ flowchart LR
     Browser["Container: React 18 + Vite"]
     API["Container: FastAPI + Uvicorn"]
     Agent["Container: Agent Runtime"]
-    DB[("Container: workspace-local SQLite")]
+    AppDB[("Container: application SQLite")]
+    ProjectDB[("Container: per-project .bridle stores")]
     Files["Container: workspace files / Git"]
     Docker["External: Docker daemon"]
     Browser -->|"REST / SSE"| API
     API --> Agent
-    API --> DB
+    API --> AppDB
+    Agent --> ProjectDB
     API --> Files
     Agent --> Files
     Agent -.受控执行.-> Docker
@@ -248,7 +251,7 @@ workspace、Agent provider/model/API、Langfuse、代理与容器 runner 均通�
 
 ### 7.4 Data Access
 
-SQLite 使用 SQLAlchemy async 与 aiosqlite，保存项目身份、项目会话和消息；项目源码与 Git 状态保留在 workspace 文件系统。当前启动路径使用 metadata creation，不具备已确认的完整迁移工作流。地图索引与会话数据通过各自 service/store 访问，避免 UI 或 router 直接操作持久化细节。
+应用 SQLite 使用 SQLAlchemy async 与 aiosqlite，保存 9 张应用表；每项目 `.bridle/mail.db`、`change_outbox.db` 和 `plan.db` 由各自专用入口管理。项目源码与 Git 状态保留在 workspace 文件系统。当前启动路径使用 metadata creation/checkfirst 和 store 内部迁移，不具备通用版本化迁移工作流。UI 与 router 不能直接操作持久化细节。
 
 ## 8. Architecture Decisions (ADRs)
 
@@ -306,13 +309,13 @@ flowchart TB
 | 项目 | 当前状态 | 处理边界 |
 |---|---|---|
 | 数据库迁移 | 没有活动迁移工作流，启动使用 metadata creation。 | schema 演进前建立单独 ADR 与迁移验证，不在文档中美化现状。 |
-| 地图 CI 门禁 | Context Store 记录为尚未存在。 | 只在测试合同与 clean review 后由 CI Author 创建。 |
+| 模块 CI 运行证据 | Map 与平台无关容器 workflow、契约和契约测试已配置；本次 GitHub 运行结果尚未产生。 | 本地执行契约与模块门禁，外部 GitHub/Docker 结论只在对应 workflow 实际通过后标记 Verified。 |
 | 应用级认证 | 当前未实现。 | 保持 local-first；任何远程暴露需求先做威胁建模。 |
 | 模式审计 | [patterns_catalog.md](../architecture/patterns_catalog.md) 中模式仅为 Detected。 | 使用独立审计升级分数，不把自动发现当作决策。 |
 
 ### 10.3 Evolution Priorities
 
-先完成地图与容器 CI 的测试合同、证据和门禁，再考虑扩大部署边界。任何数据库迁移、远程访问或多 workspace 并发能力都属于新的架构决策，不能从当前 local-first 结构静默推导。
+持续维护地图与容器 CI 的稳定测试合同、脱敏证据和实际运行记录。任何数据库迁移、远程访问或多 workspace 并发能力都属于新的架构决策，不能从当前 local-first 结构静默推导。
 
 ## 11. Glossary
 

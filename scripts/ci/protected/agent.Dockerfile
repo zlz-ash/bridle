@@ -25,9 +25,10 @@ LABEL bridle.pytest_version="${PYTEST_VERSION}"
 LABEL bridle.pytest_asyncio_version="${PYTEST_ASYNCIO_VERSION}"
 LABEL bridle.base_image_digest="sha256:db8e83a44af476c636a6a753adace39ad37863b63c0afd2862db7bbafeeb3944"
 
-RUN useradd --create-home --uid 1000 bridle
+RUN groupadd --gid 1000 bridle \
+  && useradd --create-home --uid 1000 --gid 1000 bridle
 
-USER bridle
+USER 1000:1000
 WORKDIR /container
 
 CMD ["python", "-m", "bridle.agent.container.entrypoint", "--keep-alive"]

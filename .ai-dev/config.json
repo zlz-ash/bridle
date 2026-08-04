@@ -1,0 +1,6 @@
+{
+  "approval_issue_gate": false,
+  "remote_writes": false,
+  "runtime_mode": "advisory",
+  "schema_version": 2
+}

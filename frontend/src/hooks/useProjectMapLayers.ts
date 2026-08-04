@@ -6,7 +6,7 @@ import type {
   BoundaryOverview,
   CodeEntity,
   CodeRelation,
-  InterfaceMockArtifact,
+  InterfaceContractArtifact,
   ModuleCandidate,
   ModuleInterfaceCandidate,
   SemanticAnnotation,
@@ -333,9 +333,9 @@ export function useProjectMapLayers(projectId: string | null) {
     retry: false,
   });
 
-  const interfaceMocksQuery = useQuery({
-    queryKey: ['project-map-interface-mocks', projectId],
-    queryFn: () => projectMapApi.interfaceMocks(projectId!),
+  const interfaceContractsQuery = useQuery({
+    queryKey: ['project-map-interface-contracts', projectId],
+    queryFn: () => projectMapApi.interfaceContracts(projectId!),
     enabled: projectId !== null,
     retry: false,
   });
@@ -352,7 +352,7 @@ export function useProjectMapLayers(projectId: string | null) {
   const boundaries: BoundaryOverview | null = boundariesQuery.data ?? null;
   const moduleCandidates: ModuleCandidate[] = moduleCandidatesQuery.data?.items ?? [];
   const moduleInterfaceCandidates: ModuleInterfaceCandidate[] = moduleInterfaceCandidatesQuery.data?.items ?? [];
-  const interfaceMocks: InterfaceMockArtifact[] = interfaceMocksQuery.data?.items ?? [];
+  const interfaceContracts: InterfaceContractArtifact[] = interfaceContractsQuery.data?.items ?? [];
   const pendingArbitration = (arbitrationQuery.data?.items ?? []).filter((item) => item.status === 'pending');
   const activeAnnotations = (annotationsQuery.data?.items ?? []).filter((item) => item.status === 'active');
 
@@ -367,7 +367,7 @@ export function useProjectMapLayers(projectId: string | null) {
     moduleCandidates,
     confirmedModuleCandidates: moduleCandidates.filter((item) => item.status === 'confirmed'),
     moduleInterfaceCandidates,
-    interfaceMocks,
+    interfaceContracts,
     debtNodes: boundaries?.debt_nodes ?? [],
     pendingArbitration,
     scanStatus: overviewQuery.data?.scan_status ?? null,
@@ -385,7 +385,7 @@ export function useProjectMapLayers(projectId: string | null) {
     boundariesQuery,
     moduleCandidatesQuery,
     moduleInterfaceCandidatesQuery,
-    interfaceMocksQuery,
+    interfaceContractsQuery,
     arbitrationQuery,
   };
 }

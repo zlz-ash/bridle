@@ -14,11 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from bridle.config import set_workspace
 from tests._workspace_lifecycle import (
     create_workspace,
+    resolve_test_workspaces_root,
     teardown_workspace,
 )
+from tests.helpers.app_factory import configure_test_app_environment
 
 from .docker_evidence import (
     begin_docker_evidence_session,
@@ -36,9 +37,7 @@ _skipped_boundary: list[str] = []
 
 def _test_workspaces_root() -> Path:
     raw = os.environ.get("BRIDLE_TEST_WORKSPACES_ROOT", "").strip()
-    if raw:
-        return Path(raw).resolve()
-    return Path(__file__).resolve().parents[3] / ".test-workspaces"
+    return resolve_test_workspaces_root(raw)
 
 
 TEST_WORKSPACES_ROOT = _test_workspaces_root()
@@ -47,7 +46,10 @@ logger = logging.getLogger("bridle.test")
 
 
 @pytest.fixture
-def test_workspace(request: pytest.FixtureRequest) -> Path:
+def test_workspace(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
     """Workspace fixture for docker integration tests.
 
     confcutdir excludes ``backend/tests/conftest.py``, so this fixture
@@ -57,7 +59,7 @@ def test_workspace(request: pytest.FixtureRequest) -> Path:
     """
     test_name = request.node.name
     ws, identity = create_workspace(test_name, TEST_WORKSPACES_ROOT, with_git=True)
-    set_workspace(ws)
+    configure_test_app_environment(monkeypatch, ws)
     logger.debug("container test workspace created: %s", ws)
     yield ws
     cleanup_error = teardown_workspace(ws, identity)

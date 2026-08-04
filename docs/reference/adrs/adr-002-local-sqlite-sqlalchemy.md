@@ -1,65 +1,52 @@
-<!-- SCOPE: 采用工作区本地 SQLite、SQLAlchemy async 与 aiosqlite 的持久化决策记录。 -->
-<!-- DOC_KIND: record -->
+# ADR-002：本地 SQLite、SQLAlchemy async 与职责隔离 store
+
+<!-- DOC_KIND: decision -->
 <!-- DOC_ROLE: canonical -->
-<!-- READ_WHEN: 修改数据库引擎、ORM、工作区持久化或 schema 生命周期前阅读。 -->
-<!-- SKIP_WHEN: 只需要三张表的当前概览时跳过。 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json -->
+<!-- PRIMARY_SOURCES: backend/src/bridle/models, backend/src/bridle/database.py, backend/src/bridle/agent/runtime/project_storage.py, backend/src/bridle/agent/runtime/change_outbox.py, backend/src/bridle/features/project_map/store.py -->
 
-# ADR-002: 本地 SQLite 与 SQLAlchemy async
-
-## Quick Navigation
-
-| Field | Value |
-|---|---|
-| Status | Accepted |
-| Date | 2026-07-11 |
-| Decision | 工作区本地 SQLite、SQLAlchemy async ≥2.0、aiosqlite ≥0.20。 |
-| Related | [Reference Hub](../README.md)、[数据库结构](../../project/database_schema.md)、[架构](../../project/architecture.md)、[运行手册](../../project/runbook.md) |
-
-## Agent Entry
-
-| Signal | Guidance |
-|---|---|
-| Read When | 数据位置、数据库并发模型、ORM 或迁移语义可能变化。 |
-| Preserve | 工作区本地持久化与 async 数据访问。 |
-| Do Not Infer | 未核验的字段、索引、级联、备份或迁移命令。 |
+**状态：** Accepted
+**最后更新：** 2026-07-19
 
 ## Context
 
-Bridle 以单一本地工作区为运行边界，需要保存稳定项目身份、项目会话和会话消息，同时避免引入远程数据库服务作为本地使用前提。
+Bridle 是 local-first workspace runtime，需要在不依赖远程数据库的情况下保存应用会话和每项目运行事实。同时，Mail lease、文件提交 intent 与项目地图具有不同的一致性、恢复和并发语义，不能用一个通用状态表或平行 schema 混合管理。
 
 ## Decision
 
-使用工作区本地 SQLite 保存 `projects`、`project_sessions` 与 `project_messages`，通过 SQLAlchemy async 和 aiosqlite 访问。启动采用当前 metadata creation 语义；项目目前没有活动的版本化迁移工作流。
-
-## Rationale
-
-| Reason | Project fit |
-|---|---|
-| 本地优先 | 数据与所选工作区绑定，不要求独立数据库服务。 |
-| 异步一致性 | 与 FastAPI 后端的异步运行模型一致。 |
-| 明确的持久化边界 | 三张表覆盖项目、会话与消息的核心本地状态。 |
-
-## Alternatives
-
-| Alternative | Trade-off |
-|---|---|
-| PostgreSQL 服务 | 更适合多用户和集中部署，但会增加服务、凭据和运维前提。 |
-| 同步 ORM | 模型更简单，但会与当前异步后端链路形成两套并发语义。 |
-| 直接使用 sqlite3 | 依赖更少，但关系映射和数据访问约束需要手工维护。 |
+1. 使用 workspace 应用 SQLite + SQLAlchemy async/aiosqlite 保存 9 张应用表：项目、会话、消息、会话记忆、Runtime、输入投递、输入结果、子结果回执和项目恢复降级。
+2. 每项目 `.bridle` 下保持三个职责隔离 SQLite：
+   - `mail.db`：`PersistentMailbox` 与专用 Mail schema；
+   - `change_outbox.db`：`ChangeOutbox` 的唯一 `change_intents` schema；
+   - `plan.db`：`ProjectPlanStore` 的 Map/执行/验证事实。
+3. 每个 store 只能由其生产入口创建、迁移和恢复，不保留跨 store 聚合初始化器、双写或平行旧表。
+4. 应用启动继续使用 `Base.metadata.create_all/checkfirst`；Mail 和 Map 只执行各自已测试的内部迁移。Alembic 依赖不等于活动迁移链。
 
 ## Consequences
 
-| Positive | Cost / obligation |
+### Positive
+
+- 本地部署简单，workspace/project 数据边界明确。
+- Mail、Outbox、Map 可分别实现事务、fencing、幂等和恢复。
+- 删除旧 `change_outbox_entries` 后，正式提交只有一个 Outbox schema 事实源。
+
+### Negative
+
+- 多个 SQLite 需要明确关闭顺序和跨库最终一致性设计。
+- 当前缺少通用 schema version、升级、回滚、备份与恢复流程。
+- 未来不兼容列变更不能依赖 `create_all` 自动完成。
+
+## Rejected Alternatives
+
+| 方案 | 原因 |
 |---|---|
-| 本地启动无需数据库服务。 | 多工作区、共享访问和生产扩展不能被默认假定。 |
-| ORM 与异步 API 使用一致链路。 | 必须管理异步会话与事务生命周期。 |
-| metadata creation 能建立当前结构。 | 它不是历史 schema 升级、数据转换或回滚链。 |
+| 单个通用 SQLite 保存全部状态 | 混淆应用会话、Mail transport、Outbox commit 与 Map 业务事务。 |
+| 在 `project_storage.py` 保留第二套 Outbox schema | 会与生产 `ChangeOutbox._SCHEMA` 漂移，违反单一事实源。 |
+| 仅因依赖已安装就宣称 Alembic 已启用 | 仓库没有 migration environment、版本脚本或升级/回滚测试。 |
+| 当前改用远程数据库 | 增加部署和网络依赖，且没有已确认需求。 |
 
-## Maintenance
+## Verification
 
-**Last Updated:** 2026-07-11
-
-**Update Triggers:** 数据库引擎、ORM、三表职责、工作区绑定或迁移机制变化。
-
-**Verification：** 对照 Context Store 的 `DATABASE_TYPE`、`SCHEMA_OVERVIEW` 与数据库技术栈；本轮未运行数据库迁移或测试。
+- 表与字段对照 [database_schema.md](../../project/database_schema.md) 和当前模型/store 源码。
+- 运行 Runtime/Mail/Outbox/Map 定向测试。
+- 文本检查仓库中不存在 `change_outbox_entries`、旧 Outbox schema 或生产调用的聚合初始化器。
+- 引入正式迁移链时必须更新本 ADR，并提供升级、回滚和故障恢复测试。

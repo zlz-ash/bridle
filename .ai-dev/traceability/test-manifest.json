@@ -1,0 +1,133 @@
+{
+  "schema_version": 2,
+  "tests": [
+    {
+      "test_id": "test:backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "source_path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "covers": ["REQ-TOOL-004", "AC-TOOL-004"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/runtime/test_verification_orchestrator.py",
+      "source_path": "backend/tests/unit/agent/runtime/test_verification_orchestrator.py",
+      "covers": ["REQ-TOOL-004", "AC-TOOL-004"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/container/test_test_backend.py",
+      "source_path": "backend/tests/agent/container/test_test_backend.py",
+      "covers": ["REQ-TOOL-004", "AC-TOOL-004"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/container/test_workspace.py",
+      "source_path": "backend/tests/agent/container/test_workspace.py",
+      "covers": ["REQ-TOOL-004", "AC-TOOL-004"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/container/test_candidate_submission.py",
+      "source_path": "backend/tests/unit/agent/container/test_candidate_submission.py",
+      "covers": ["REQ-TOOL-005", "AC-TOOL-005"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/container/test_container_command_boundary.py",
+      "source_path": "backend/tests/unit/agent/container/test_container_command_boundary.py",
+      "covers": ["REQ-TOOL-006", "AC-TOOL-006"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/container/test_verification_evidence.py",
+      "source_path": "backend/tests/unit/agent/container/test_verification_evidence.py",
+      "covers": ["REQ-TOOL-007", "AC-TOOL-007"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/runtime/test_verification_recovery_and_observability.py",
+      "source_path": "backend/tests/unit/agent/runtime/test_verification_recovery_and_observability.py",
+      "covers": ["REQ-TOOL-008", "AC-TOOL-008"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/test_cli_agent_commands.py",
+      "source_path": "backend/tests/unit/test_cli_agent_commands.py",
+      "covers": ["REQ-TOOL-009", "AC-TOOL-009"]
+    },
+    {
+      "test_id": "test:backend/tests/integration/agent/test_cli_service_parity.py",
+      "source_path": "backend/tests/integration/agent/test_cli_service_parity.py",
+      "covers": ["REQ-TOOL-009", "AC-TOOL-009"]
+    },
+    {
+      "test_id": "test:backend/tests/unit/agent/runtime/test_node_workflow_wait_signal.py",
+      "source_path": "backend/tests/unit/agent/runtime/test_node_workflow_wait_signal.py",
+      "covers": ["REQ-TOOL-010", "AC-TOOL-010"]
+    },
+    {
+      "test_id": "test:backend/tests/integration/agent/test_async_node_execution.py",
+      "source_path": "backend/tests/integration/agent/test_async_node_execution.py",
+      "covers": ["REQ-TOOL-010", "AC-TOOL-010"]
+    },
+    {
+      "test_id": "test:backend/tests/integration/agent/test_tdd_candidate_lifecycle.py",
+      "source_path": "backend/tests/integration/agent/test_tdd_candidate_lifecycle.py",
+      "covers": [
+        "REQ-TOOL-005", "AC-TOOL-005",
+        "REQ-TOOL-006", "AC-TOOL-006",
+        "REQ-TOOL-007", "AC-TOOL-007",
+        "REQ-TOOL-008", "AC-TOOL-008",
+        "REQ-TOOL-009", "AC-TOOL-009",
+        "REQ-TOOL-010", "AC-TOOL-010"
+      ]
+    },
+    {
+      "test_id": "test:backend/tests/agent/runtime/test_dynamic_session_memory.py",
+      "source_path": "backend/tests/agent/runtime/test_dynamic_session_memory.py",
+      "covers": ["REQ-CTX-001", "REQ-CTX-002", "NFR-PERF-001", "OPS-OBS-001", "SEC-LOCAL-001"]
+    },
+    {
+      "test_id": "test:backend/tests/features/sessions/test_session_memory_checkpoint.py",
+      "source_path": "backend/tests/features/sessions/test_session_memory_checkpoint.py",
+      "covers": ["REQ-CTX-001", "REQ-CTX-002"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/memory/test_short_term_memory.py",
+      "source_path": "backend/tests/agent/memory/test_short_term_memory.py",
+      "covers": ["REQ-CTX-003", "NFR-PERF-001", "OPS-OBS-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/tools/test_tool_result_receipts.py",
+      "source_path": "backend/tests/agent/tools/test_tool_result_receipts.py",
+      "covers": ["REQ-TOOL-001", "OPS-OBS-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/providers/test_deepseek_agent_provider.py",
+      "source_path": "backend/tests/agent/providers/test_deepseek_agent_provider.py",
+      "covers": ["REQ-TERM-001", "OPS-OBS-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/providers/test_agent_provider_factory.py",
+      "source_path": "backend/tests/agent/providers/test_agent_provider_factory.py",
+      "covers": ["REQ-TERM-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/providers/test_fake_agent_provider.py",
+      "source_path": "backend/tests/agent/providers/test_fake_agent_provider.py",
+      "covers": ["REQ-CTX-003"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/context/test_context_template.py",
+      "source_path": "backend/tests/agent/context/test_context_template.py",
+      "covers": ["REQ-CLEAN-001"]
+    },
+    {
+      "test_id": "command:pipeline-commands.json",
+      "source_path": "pipeline-commands.json",
+      "covers": [
+        "REQ-TOOL-004", "AC-TOOL-004",
+        "REQ-TOOL-005", "AC-TOOL-005",
+        "REQ-TOOL-006", "AC-TOOL-006",
+        "REQ-TOOL-007", "AC-TOOL-007",
+        "REQ-TOOL-008", "AC-TOOL-008",
+        "REQ-TOOL-009", "AC-TOOL-009",
+        "REQ-TOOL-010", "AC-TOOL-010",
+        "REQ-CTX-001", "REQ-CTX-002", "REQ-CTX-003",
+        "REQ-TOOL-001", "REQ-TERM-001", "REQ-CLEAN-001",
+        "NFR-PERF-001", "OPS-OBS-001", "SEC-LOCAL-001"
+      ]
+    }
+  ]
+}

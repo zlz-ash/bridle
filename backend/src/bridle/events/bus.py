@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,28 +29,11 @@ class Event(BaseModel):
 
 
 class EventBus:
-    _instance: EventBus | None = None
-
     def __init__(self) -> None:
         self._seq = 0
         self._ring: deque[Event] = deque(maxlen=RING_BUFFER_SIZE)
         self._subscribers: set[asyncio.Queue[Event | None]] = set()
         self._lock = asyncio.Lock()
-
-    @classmethod
-    def instance(cls) -> EventBus:
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
-
-    @classmethod
-    def _reset_instance(cls) -> None:
-        """Replace the process-wide singleton (app startup and isolated tests)."""
-        cls._instance = cls()
-
-    @classmethod
-    def reset_for_tests(cls) -> None:
-        cls._reset_instance()
 
     def subscriber_count(self) -> int:
         return len(self._subscribers)
@@ -117,15 +101,17 @@ class EventBus:
     async def unsubscribe(self, queue: asyncio.Queue[Event | None]) -> None:
         async with self._lock:
             self._subscribers.discard(queue)
-        try:
+        with suppress(asyncio.QueueFull):
             queue.put_nowait(None)
-        except asyncio.QueueFull:
-            pass
 
 
-def publish_event_safe(event_type: str, payload: dict[str, Any]) -> None:
+def publish_event_safe(
+    event_bus: EventBus,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
     try:
-        EventBus.instance().publish(event_type, payload)
+        event_bus.publish(event_type, payload)
     except Exception as exc:
         logger.warning(
             "event_publish_failed",

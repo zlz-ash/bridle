@@ -1,6 +1,6 @@
 """Shared test fixtures — workspace-anchored, no C-drive temp leakage.
 
-All test paths are derived from backend/.test-workspaces/<test-name>/.
+All test paths are derived from .ai-dev-runtime/pytest/workspaces/<test-name>/.
 Default tests use SQLite :memory: to avoid file I/O issues.
 Only restart-recovery tests use file-based SQLite under the test workspace.
 
@@ -23,14 +23,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 import bridle.models  # noqa: F401 — register all ORM tables
-from bridle.config import set_workspace
+from bridle.config import WorkspaceConfig
 from bridle.models.base import Base
 from tests._workspace_lifecycle import (
+    DEFAULT_TEST_WORKSPACES_ROOT,
     create_workspace,
     teardown_workspace,
 )
+from tests.helpers.app_factory import (
+    configure_test_app_environment,
+    create_test_app,
+)
 
-TEST_WORKSPACES_ROOT = Path(__file__).resolve().parent.parent / ".test-workspaces"
+TEST_WORKSPACES_ROOT = DEFAULT_TEST_WORKSPACES_ROOT
 
 logger = logging.getLogger("bridle.test")
 
@@ -43,23 +48,15 @@ def event_loop():
     loop.close()
 
 
-@pytest.fixture(autouse=True)
-def _reset_global_workspace() -> None:
-    """Reset global workspace state before every test function."""
-    import bridle.config as _cfg
-
-    _cfg._global_config = None
-    from bridle.agent.runtime.project_registry import reset_project_runtime_registry_for_tests
-
-    reset_project_runtime_registry_for_tests()
-
-
 @pytest.fixture
-def test_workspace(request) -> Path:
+def test_workspace(
+    request,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
     """Provide a unique workspace directory for each test function.
 
-    Located under backend/.test-workspaces/<sanitized-test-name>/. Calls
-    set_workspace() so that get_config() returns paths anchored here.
+    Located under .ai-dev-runtime/pytest/workspaces/<sanitized-test-name>/. Exposes
+    explicit workspace/provider environment to zero-argument app factories.
     Sets up a minimal git repo for tests that exercise git-aware workspace
     code. Teardown verifies identity, restores the ACL baseline and deletes
     the directory; cleanup failure fails the test with a diagnostic while
@@ -78,7 +75,7 @@ def test_workspace(request) -> Path:
         TEST_WORKSPACES_ROOT,
         with_git=not needs_custom_git,
     )
-    set_workspace(ws)
+    configure_test_app_environment(monkeypatch, ws)
     logger.debug("Test workspace created: %s", ws)
     yield ws
     cleanup_error = teardown_workspace(ws, identity)
@@ -116,14 +113,7 @@ async def db(test_workspace: Path) -> AsyncGenerator[AsyncSession, None]:
         engine, class_=AsyncSession, expire_on_commit=False
     )
     async with session_factory() as session:
-        from bridle.api.deps import set_test_db
-
-        set_test_db(session)
         yield session
-
-    from bridle.api.deps import clear_test_db
-
-    clear_test_db()
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
@@ -139,9 +129,7 @@ def recovery_db_path(test_workspace: Path) -> Path:
     The database file lives under the workspace runtime directory.
     Only use this for tests that need data to persist across sessions.
     """
-    from bridle.config import get_config
-
-    config = get_config()
+    config = WorkspaceConfig(test_workspace)
     config.runtime_dir.mkdir(parents=True, exist_ok=True)
     return config.runtime_dir / f"recovery-{uuid4().hex}.sqlite3"
 
@@ -154,18 +142,28 @@ def _stub_complexity_negotiation_llm(monkeypatch: pytest.MonkeyPatch, request: p
 
 @pytest_asyncio.fixture
 async def client(
-    db: AsyncSession, test_workspace: Path
+    db: AsyncSession,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[AsyncClient, None]:
     """Provide an httpx AsyncClient wired to the FastAPI test app."""
-    from bridle.agent.container.container_service import reset_for_tests
-    from bridle.agent.container.runner import FakeContainerRunner
-    from bridle.app import create_app
+    from bridle.agent.container.backend import AgentContainerBackend
+    from bridle.agent.container.container_service import ContainerBackendRegistry
+    from tests.helpers.container_runner import FakeContainerRunner
 
-    reset_for_tests()
-    app = create_app(
-        test_db=db,
-        test_workspace=str(test_workspace),
-        container_runner=FakeContainerRunner(workspace_root=test_workspace),
+    container_backends = ContainerBackendRegistry(
+        owner_namespace="pytest-client",
+        backend_factory=lambda project_root, owner_namespace: AgentContainerBackend(
+            project_root,
+            owner_namespace=owner_namespace,
+            runner=FakeContainerRunner(workspace_root=project_root),
+        )
+    )
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace,
+        db=db,
+        container_backend_registry=container_backends,
     )
     transport = ASGITransport(app=app)
     async with app.router.lifespan_context(app), AsyncClient(
@@ -185,16 +183,20 @@ def _pick_live_port() -> int:
 
 @pytest_asyncio.fixture
 async def live_client(
-    db: AsyncSession, test_workspace: Path
+    db: AsyncSession,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[AsyncClient, None]:
     """HTTP client backed by a real uvicorn server (required for SSE tests)."""
     import asyncio
 
     import uvicorn
 
-    from bridle.app import create_app
-
-    app = create_app(test_db=db, test_workspace=str(test_workspace))
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace,
+        db=db,
+    )
     port = _pick_live_port()
     config = uvicorn.Config(
         app,

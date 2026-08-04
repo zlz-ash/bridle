@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 from bridle.agent.runtime.agent_runtime import RuntimeRole, RuntimeState
 from bridle.agent.runtime.authorization import (
@@ -14,30 +15,27 @@ from bridle.agent.runtime.authorization import (
     AgentRole,
 )
 from bridle.agent.runtime.host import AgentRuntimeHost
-from bridle.agent.runtime.input_relay import RuntimeInputRelay
-from bridle.agent.runtime.mailbox import AgentAddress, MailEnvelope
+from bridle.agent.runtime.mailbox import AgentAddress
 from bridle.agent.runtime.parent_child_runtime import ParentChildRuntimeCoordinator
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 from bridle.agent.runtime.session_runtime_lifecycle import RuntimeSessionLifecycle
 from bridle.database import configure_sqlite_engine
-from bridle.features.sessions.service import ProjectSessionService
+from bridle.features.sessions.turn_service import ProjectTurnService
 from bridle.logging.facade import LoggingFacade
 from bridle.logging.schema import LogEvent
-from bridle.models.agent_runtime import AgentRuntimeRecord, RuntimeInputDeliveryRecord
+from bridle.models.agent_runtime import AgentRuntimeRecord
 from bridle.models.project import ProjectRecord
 from bridle.models.project_message import ProjectMessageRecord
 from bridle.models.project_session import ProjectSessionRecord
+from tests.helpers.turns import create_queued_turn
 
 
 class CapturingSink:
     def __init__(self) -> None:
         self.events: list[LogEvent] = []
-        self.runtime_input_delivered = asyncio.Event()
 
     def emit(self, event: LogEvent) -> None:
         self.events.append(event)
-        if event.action == "runtime_input.delivered":
-            self.runtime_input_delivered.set()
 
 
 async def _database(root: Path):
@@ -45,7 +43,7 @@ async def _database(root: Path):
     from bridle.models.base import Base
 
     engine = configure_sqlite_engine(
-        create_async_engine(f"sqlite+aiosqlite:///{(root / 'application.db').as_posix()}")
+        create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
     )
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -78,125 +76,6 @@ def _grant(project_id: str):
         tool_grants=(),
         skill_grants=(),
     )
-
-
-@pytest.mark.asyncio
-async def test_mail_full_busy_stays_pending_and_lifespan_recovers_before_requests(
-    tmp_path: Path,
-) -> None:
-    engine, sessions = await _database(tmp_path)
-    target = AgentAddress("project-1", "parent", 1)
-    mailbox = PersistentMailbox(
-        tmp_path / ".bridle" / "mail.db",
-        project_id="project-1",
-        consumer_id="lifecycle",
-        capacity=1,
-        default_target=target,
-    )
-    mailbox.enqueue(
-        MailEnvelope(
-            message_id="holder",
-            message_type="test",
-            source=AgentAddress("project-1", "source", 1),
-            target=target,
-            payload={},
-        )
-    )
-    async with sessions() as db:
-        message = await ProjectSessionService.create_runtime_input(
-            db, "session-1", content="pending", target=target
-        )
-    relay = RuntimeInputRelay(sessions, mailbox_for_project=lambda _id: mailbox)
-    assert await relay.relay_pending() == 0
-    async with sessions() as db:
-        delivery = (
-            await db.execute(
-                select(RuntimeInputDeliveryRecord).where(
-                    RuntimeInputDeliveryRecord.message_id == message.id
-                )
-            )
-        ).scalar_one()
-        assert delivery.status == "pending"
-
-    claimed = mailbox.claim(target)
-    assert claimed.lease_token is not None
-    mailbox.ack("holder", claimed.lease_token, target=target)
-    lifecycle = RuntimeSessionLifecycle(sessions, relay=relay)
-    admitted = asyncio.Event()
-    await lifecycle.recover_before_requests()
-    admitted.set()
-    assert admitted.is_set()
-    async with sessions() as db:
-        delivery = (
-            await db.execute(
-                select(RuntimeInputDeliveryRecord).where(
-                    RuntimeInputDeliveryRecord.message_id == message.id
-                )
-            )
-        ).scalar_one()
-        assert delivery.status == "delivered"
-    await mailbox.close()
-    await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_lifespan_retries_pending_input_after_startup_backpressure(
-    tmp_path: Path,
-) -> None:
-    from bridle.app import create_app
-
-    engine, sessions = await _database(tmp_path)
-    target = AgentAddress("project-1", "parent", 1)
-    sink = CapturingSink()
-    facade = LoggingFacade(sinks=[sink])
-    mailbox = PersistentMailbox(
-        tmp_path / ".bridle" / "mail.db",
-        project_id="project-1",
-        consumer_id="lifespan-retry",
-        capacity=1,
-        default_target=target,
-    )
-    mailbox.enqueue(
-        MailEnvelope(
-            message_id="holder",
-            message_type="test",
-            source=AgentAddress("project-1", "source", 1),
-            target=target,
-            payload={},
-        )
-    )
-    async with sessions() as db:
-        message = await ProjectSessionService.create_runtime_input(
-            db, "session-1", content="pending", target=target
-        )
-    relay = RuntimeInputRelay(
-        sessions,
-        mailbox_for_project=lambda _id: mailbox,
-        facade=facade,
-    )
-    lifecycle = RuntimeSessionLifecycle(
-        sessions,
-        relay=relay,
-        facade=facade,
-        retry_interval_seconds=0.01,
-    )
-    app = create_app(test_workspace=str(tmp_path), runtime_lifecycle=lifecycle)
-    async with app.router.lifespan_context(app):
-        claimed = mailbox.claim(target)
-        assert claimed.lease_token is not None
-        mailbox.ack("holder", claimed.lease_token, target=target)
-        await asyncio.wait_for(sink.runtime_input_delivered.wait(), timeout=1)
-        async with sessions() as db:
-            delivery = (
-                await db.execute(
-                    select(RuntimeInputDeliveryRecord).where(
-                        RuntimeInputDeliveryRecord.message_id == message.id
-                    )
-                )
-            ).scalar_one()
-            assert delivery.status == "delivered"
-    await mailbox.close()
-    await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -312,7 +191,7 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
         trace_id="trace-coordination",
     )
     async with sessions() as db:
-        message = await ProjectSessionService.create_runtime_input(
+        message = await create_queued_turn(
             db,
             "session-1",
             content="private input",
@@ -320,13 +199,12 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
             facade=facade,
             trace_id="trace-coordination",
         )
-    relay = RuntimeInputRelay(
-        sessions,
-        mailbox_for_project=lambda _id: mailbox,
-        facade=facade,
-        trace_id="trace-coordination",
-    )
-    assert await relay.relay_pending() == 1
+        await ProjectTurnService.transition(
+            db,
+            message.id,
+            "running",
+            attempt=1,
+        )
     coordinator = ParentChildRuntimeCoordinator(
         sessions,
         mailbox_for_project=lambda _id: mailbox,
@@ -341,7 +219,8 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
         destroyed += 1
 
     assert await coordinator.deliver_child_result(
-        message_id="child-result-log",
+        attempt_id="attempt-log",
+        result_message_id="child-result-log",
         source=AgentAddress("project-1", "child", 2),
         target=target,
         payload={"status": "completed"},
@@ -353,7 +232,7 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
     await lifecycle.close_session("session-1")
 
     events = {event.action: event for event in sink.events}
-    persisted = events["runtime_input.persisted"]
+    persisted = events["turn.submitted"]
     assert (
         persisted.trace_id,
         persisted.message_id,
@@ -369,27 +248,24 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
         "parent",
         1,
         "session-1",
-        {"attempt": 0},
+        {
+            "turn_id": message.id,
+            "version": 1,
+            "from": None,
+            "to": "queued",
+            "attempt": 0,
+            "provider_state": "not_started",
+        },
     )
     assert events["app.runtime_recovery_started"].detail == {"attempt": 1}
     assert events["app.runtime_recovery_completed"].detail == {
         "interrupted": 0,
-        "relayed": 0,
         "attempt": 1,
     }
     closed = events["runtime_session.closed"]
     assert closed.project_id == "project-1"
     assert closed.session_id == "session-1"
     assert closed.detail == {"attempt": 1}
-    relayed = events["runtime_input.delivered"]
-    assert (
-        relayed.trace_id,
-        relayed.message_id,
-        relayed.project_id,
-        relayed.agent_id,
-        relayed.generation,
-        relayed.detail["attempt"],
-    ) == ("trace-coordination", message.id, "project-1", "parent", 1, 1)
     handled = events["runtime_parent.input_handled"]
     assert (
         handled.trace_id,
@@ -406,8 +282,19 @@ async def test_runtime_coordination_logs_have_correlation_fields(tmp_path: Path)
         child.project_id,
         child.agent_id,
         child.generation,
-        child.detail["attempt"],
-    ) == ("trace-coordination", "child-result-log", "project-1", "child", 2, 1)
+        child.detail["attempt_id"],
+        child.detail["result_message_id"],
+        child.detail["mail_attempt"],
+    ) == (
+        "trace-coordination",
+        "child-result-log",
+        "project-1",
+        "child",
+        2,
+        "attempt-log",
+        "child-result-log",
+        1,
+    )
     assert "private input" not in str(sink.events)
     await mailbox.close()
     await engine.dispose()

@@ -1,32 +1,97 @@
 """Project selection and registry API."""
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bridle.api.deps import get_db
-from bridle.features.projects.schemas import ProjectListSchema, ProjectOpenSchema
+from bridle.api.deps import get_db, get_map_scan_job_coordinator
+from bridle.features.projects.scan_jobs import MapScanJobCoordinator
+from bridle.features.projects.schemas import MapScanJobSchema, ProjectListSchema, ProjectOpenSchema
 from bridle.features.projects.service import ProjectService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
 @router.get("")
-async def list_projects(db: AsyncSession = Depends(get_db)) -> dict:
+async def list_projects(db: Annotated[AsyncSession, Depends(get_db)]) -> dict:
     """List project history; DB dependency input exits as a projects envelope."""
     projects = await ProjectService.list_projects(db)
     return ProjectListSchema(projects=projects).model_dump(mode="json")
 
 
 @router.post("/open")
-async def open_project(data: ProjectOpenSchema, db: AsyncSession = Depends(get_db)) -> dict:
+async def open_project(
+    data: ProjectOpenSchema,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
     """Open a selected directory; request path input exits as registered project/map state."""
     project = await ProjectService.open_project(db, data.path)
     return project.model_dump(mode="json")
 
 
-@router.post("/{project_id}/rescan")
-async def rescan_project(project_id: str, db: AsyncSession = Depends(get_db)) -> dict:
-    """Rescan a selected project; project ID input exits as refreshed code-map state."""
-    return await ProjectService.rescan_project(db, project_id)
+@router.post("/{project_id}/scan-jobs", status_code=202)
+async def start_map_scan_job(
+    project_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    coordinator: Annotated[MapScanJobCoordinator, Depends(get_map_scan_job_coordinator)],
+) -> dict:
+    """Persist and schedule one explicit user-triggered project-map scan."""
+    root, durable_project_id = await ProjectService.get_scan_target(db, project_id)
+    job = await coordinator.start(root, durable_project_id)
+    return MapScanJobSchema.model_validate(job).model_dump(mode="json")
+
+
+@router.get("/{project_id}/scan-jobs/latest")
+async def get_latest_map_scan_job(
+    project_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    coordinator: Annotated[MapScanJobCoordinator, Depends(get_map_scan_job_coordinator)],
+) -> dict | None:
+    """Read the latest durable scan job, or null when the user has never started one."""
+    root, durable_project_id = await ProjectService.get_scan_target(db, project_id)
+    job = await coordinator.latest(root, durable_project_id)
+    if job is None:
+        return None
+    return MapScanJobSchema.model_validate(job).model_dump(mode="json")
+
+
+@router.get("/{project_id}/scan-jobs/{job_id}")
+async def get_map_scan_job(
+    project_id: str,
+    job_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    coordinator: Annotated[MapScanJobCoordinator, Depends(get_map_scan_job_coordinator)],
+) -> dict:
+    """Read one authoritative scan job without changing execution state."""
+    root, durable_project_id = await ProjectService.get_scan_target(db, project_id)
+    job = await coordinator.status(root, durable_project_id, job_id)
+    return MapScanJobSchema.model_validate(job).model_dump(mode="json")
+
+
+@router.post("/{project_id}/scan-jobs/{job_id}/cancel")
+async def cancel_map_scan_job(
+    project_id: str,
+    job_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    coordinator: Annotated[MapScanJobCoordinator, Depends(get_map_scan_job_coordinator)],
+) -> dict:
+    """Persist a cancellation request and notify the owning local worker."""
+    root, durable_project_id = await ProjectService.get_scan_target(db, project_id)
+    job = await coordinator.cancel(root, durable_project_id, job_id)
+    return MapScanJobSchema.model_validate(job).model_dump(mode="json")
+
+
+@router.post("/{project_id}/scan-jobs/{job_id}/retry", status_code=202)
+async def retry_map_scan_job(
+    project_id: str,
+    job_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    coordinator: Annotated[MapScanJobCoordinator, Depends(get_map_scan_job_coordinator)],
+) -> dict:
+    """Create and schedule a new attempt linked to one retryable terminal job."""
+    root, durable_project_id = await ProjectService.get_scan_target(db, project_id)
+    job = await coordinator.retry(root, durable_project_id, job_id)
+    return MapScanJobSchema.model_validate(job).model_dump(mode="json")
 

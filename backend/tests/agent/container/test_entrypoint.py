@@ -181,6 +181,34 @@ class TestContainerEntrypoint:
         assert manifest["results"][0]["stdout"] == "partial output"
         assert manifest["results"][0]["timed_out"] is True
 
+    def test_run_argv_does_not_apply_host_shell_adapters(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        captured: list[list[str]] = []
+        command = ["bash", "-lc", "python -c \"print('ok')\""]
+
+        def fake_run(argv, **kwargs):
+            captured.append(list(argv))
+            return subprocess.CompletedProcess(
+                args=argv,
+                returncode=0,
+                stdout="ok\n",
+                stderr="",
+            )
+
+        monkeypatch.setattr(entrypoint.subprocess, "run", fake_run)
+        result = entrypoint._run_argv(
+            command,
+            cwd=tmp_path,
+            timeout_seconds=5,
+        )
+
+        assert captured == [command]
+        assert result["argv"] == command
+        assert "execution_adapter" not in result
+
     def test_out_of_scope_change_detected(self, tmp_path) -> None:
         module_root = tmp_path / "module"
         module_root.mkdir()

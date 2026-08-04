@@ -1,19 +1,334 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Flow } from '../components/Flow';
 import { Header, type HeaderSession, type HeaderStats } from '../components/surfaces/Header';
 import { ConversationCard } from '../components/surfaces/ConversationCard';
 import { InputBar } from '../components/surfaces/InputBar';
 import { RightInspector, type InspectorTab } from '../components/surfaces/RightInspector';
 import { WorkspaceSwitcher, type WorkspaceEntry } from '../components/WorkspaceSwitcher';
-import { Button } from '../components/ds';
+import { Badge, Button } from '../components/ds';
+import { Toast } from '../components/ds/Toast';
 import { computeLayout } from './computeLayout';
 import { computeSemanticLayout } from './computeSemanticLayout';
+import { toTurnSubmissionFailure } from './turnSubmissionFailure';
 import { useProgressivePlanMap, useProjectRuntime } from '../hooks/useProjectRuntime';
 import { useProjectMapLayers } from '../hooks/useProjectMapLayers';
+import { useProjectScanJob } from '../hooks/useProjectScanJob';
+import { useSystemHealth } from '../hooks/useSystemHealth';
 import { projectMapApi } from '../api/endpoints';
-import type { NodeRead, PlanMapNode } from '../api/types';
+import type {
+  MapScanJob,
+  MapScanStatus,
+  NodeRead,
+  PlanMapNode,
+  ProjectSession,
+  Turn,
+  TurnStatus,
+} from '../api/types';
 
 const INSPECTOR_W_KEY = 'bridle.inspector.w';
+
+const TURN_STATUS_LABELS: Record<TurnStatus, { label: string; detail: string }> = {
+  queued: { label: '已排队', detail: '请求已接受，正在等待处理。' },
+  running: { label: '处理中', detail: 'Bridle 正在处理这个请求。' },
+  retrying: { label: '正在重试', detail: '服务正在安全地重试本次处理。' },
+  waiting_child: { label: '等待子任务', detail: '正在等待子任务返回结果。' },
+  completed: { label: '已完成', detail: '本次处理已经完成。' },
+  blocked: { label: '已阻塞', detail: '需要调整请求或项目状态后重试。' },
+  failed: { label: '处理失败', detail: '本次处理未能完成，可以稍后重试。' },
+  interrupted: { label: '已中断', detail: '服务恢复时无法安全续接，请重新发起。' },
+  cancelled: { label: '已取消', detail: '本次处理已取消。' },
+};
+
+const RETRYABLE_TURN_STATUSES = new Set<TurnStatus>(['blocked', 'failed', 'interrupted', 'cancelled']);
+const ACTIVE_TURN_STATUSES = new Set<TurnStatus>(['queued', 'running', 'retrying', 'waiting_child']);
+
+type ScanPresentation = {
+  label: string;
+  detail: string;
+  tone: 'idle' | 'running' | 'completed' | 'failed';
+  alert: boolean;
+};
+
+function scanPresentation(
+  job: MapScanJob | null,
+  projectScanStatus: MapScanStatus,
+  loading: boolean,
+  loadFailed: boolean,
+): ScanPresentation {
+  if (projectScanStatus === 'stale' && job?.status === 'completed') {
+    return {
+      label: '项目地图需要重新扫描',
+      detail: '项目内容已经变化，请重新开始扫描。',
+      tone: 'idle',
+      alert: false,
+    };
+  }
+  if (job === null) {
+    if (loading) {
+      return {
+        label: '正在读取扫描状态',
+        detail: '正在恢复这个项目上次保存的扫描记录。',
+        tone: 'running',
+        alert: false,
+      };
+    }
+    if (loadFailed) {
+      return {
+        label: '无法读取扫描状态',
+        detail: '暂时无法确认项目是否已扫描，请稍后重试。',
+        tone: 'failed',
+        alert: true,
+      };
+    }
+    if (projectScanStatus === 'stale') {
+      return {
+        label: '项目地图需要重新扫描',
+        detail: '项目内容已经变化，请重新开始扫描。',
+        tone: 'idle',
+        alert: false,
+      };
+    }
+    return {
+      label: '尚未扫描',
+      detail: '打开项目不会自动扫描，请手动开始扫描。',
+      tone: 'idle',
+      alert: false,
+    };
+  }
+
+  if (job.status === 'queued') {
+    return {
+      label: '扫描已排队',
+      detail: '任务已经保存，正在等待开始。',
+      tone: 'running',
+      alert: false,
+    };
+  }
+  if (job.status === 'running') {
+    return {
+      label: job.recovery_reason ? '正在恢复扫描' : '正在扫描',
+      detail: `正在处理项目文件，已发现 ${job.entity_count} 个实体。`,
+      tone: 'running',
+      alert: false,
+    };
+  }
+  if (job.status === 'cancelling') {
+    return {
+      label: '正在取消扫描',
+      detail: '取消请求已经保存，正在安全停止任务。',
+      tone: 'running',
+      alert: false,
+    };
+  }
+  if (job.status === 'failed') {
+    return {
+      label: '扫描失败',
+      detail: '本次扫描未能完成，可以重新扫描。',
+      tone: 'failed',
+      alert: true,
+    };
+  }
+  if (job.status === 'cancelled') {
+    return {
+      label: '扫描已取消',
+      detail: '本次扫描已停止，可以重新扫描。',
+      tone: 'idle',
+      alert: false,
+    };
+  }
+  if (job.status === 'interrupted') {
+    return {
+      label: '扫描因服务重启中断',
+      detail: '服务恢复后无法安全续接，请重新扫描。',
+      tone: 'failed',
+      alert: true,
+    };
+  }
+  if (job.scan_status === 'needs_arbitration') {
+    return {
+      label: '扫描完成，等待确认',
+      detail: '请先处理地图中的待确认项，再开始聊天。',
+      tone: 'idle',
+      alert: false,
+    };
+  }
+  if (job.scan_status === 'ready' && job.entity_count === 0) {
+    return {
+      label: '扫描完成，项目为空',
+      detail: '没有发现可索引的代码实体，仍可创建对话。',
+      tone: 'completed',
+      alert: false,
+    };
+  }
+  if (job.scan_status === 'ready') {
+    return {
+      label: '扫描完成，可以聊天',
+      detail: `已索引 ${job.entity_count} 个实体。`,
+      tone: 'completed',
+      alert: false,
+    };
+  }
+  return {
+    label: '扫描已完成',
+    detail: '项目地图已经保存。',
+    tone: 'completed',
+    alert: false,
+  };
+}
+
+type ScanStatusNoticeProps = {
+  job: MapScanJob | null;
+  projectScanStatus: MapScanStatus;
+  loading: boolean;
+  loadFailed: boolean;
+  starting: boolean;
+  cancelling: boolean;
+  retrying: boolean;
+  reloading: boolean;
+  operationFailed: boolean;
+  onReload: () => void;
+  onStart: () => void;
+  onCancel: () => void;
+  onRetry: () => void;
+};
+
+/** Show the persisted scan lifecycle separately from conversation turns. */
+function ScanStatusNotice({
+  job,
+  projectScanStatus,
+  loading,
+  loadFailed,
+  starting,
+  cancelling,
+  retrying,
+  reloading,
+  operationFailed,
+  onReload,
+  onStart,
+  onCancel,
+  onRetry,
+}: ScanStatusNoticeProps) {
+  const presentation = scanPresentation(job, projectScanStatus, loading, loadFailed);
+  const canStart = !loading && !loadFailed && (
+    job === null || (projectScanStatus === 'stale' && job.status === 'completed')
+  );
+  const canReload = loadFailed;
+  const canCancel = job?.status === 'queued' || job?.status === 'running' || job?.status === 'cancelling';
+  const canRetry = job !== null
+    && (job.status === 'failed' || job.status === 'cancelled' || job.status === 'interrupted')
+    && job.retryable;
+  const accent = presentation.tone === 'failed'
+    ? 'var(--accent-copper)'
+    : presentation.tone === 'completed'
+      ? 'var(--accent-sage)'
+      : presentation.tone === 'running'
+        ? 'var(--accent-amber)'
+        : 'var(--border-subtle)';
+  return (
+    <div
+      data-testid="scan-status"
+      role={presentation.alert ? 'alert' : 'status'}
+      aria-live={presentation.alert ? 'assertive' : 'polite'}
+      aria-atomic="true"
+      style={{
+        position: 'absolute', top: 18, left: 18, zIndex: 23,
+        minWidth: 300, maxWidth: 440, padding: '11px 13px', borderRadius: 10,
+        background: 'var(--surface-elevated)', border: `1px solid ${accent}`,
+        boxShadow: 'var(--shadow-lg)', display: 'flex', alignItems: 'center', gap: 12,
+      }}
+    >
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <strong>{presentation.label}</strong>
+        <div style={{ color: 'var(--text-cream-3)', fontSize: 12 }}>{presentation.detail}</div>
+        {operationFailed ? (
+          <div style={{ color: 'var(--accent-copper)', fontSize: 12 }}>扫描操作未完成，请重试。</div>
+        ) : null}
+      </div>
+      {canReload ? (
+        <Button size="sm" variant="primary" disabled={reloading} onClick={onReload}>
+          {reloading ? '正在读取' : '重新读取'}
+        </Button>
+      ) : null}
+      {canStart ? (
+        <Button size="sm" variant="primary" disabled={starting} onClick={onStart}>
+          {starting ? '正在启动' : '开始扫描'}
+        </Button>
+      ) : null}
+      {canCancel ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={cancelling || job?.status === 'cancelling'}
+          onClick={onCancel}
+        >
+          {cancelling || job?.status === 'cancelling' ? '正在取消' : '取消扫描'}
+        </Button>
+      ) : null}
+      {canRetry ? (
+        <Button size="sm" variant="primary" disabled={retrying} onClick={onRetry}>
+          {retrying ? '正在重新扫描' : '重新扫描'}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function sanitizedTurnDetail(turn: Turn): string {
+  if (turn.status !== 'failed') return TURN_STATUS_LABELS[turn.status].detail;
+  if (turn.error_code === 'snapshot_mismatch' || turn.error_code === 'map_revision_changed') {
+    return '项目状态已经变化，请查看最新地图后重新发起。';
+  }
+  if (turn.error_code === 'invalid_schema') return '服务返回了无效结果，请重新发起。';
+  if (turn.error_code === 'upstream_timeout') return '服务响应超时，请稍后重试。';
+  if (turn.error_code === 'upstream_provider_error' || turn.error_code === 'provider_unavailable') {
+    return '服务暂时不可用，请稍后重试。';
+  }
+  return TURN_STATUS_LABELS.failed.detail;
+}
+
+type TurnStatusNoticeProps = {
+  turn: Turn;
+  cancelling: boolean;
+  retrying: boolean;
+  onCancel: () => void;
+  onRetry: () => void;
+};
+
+/** Render only stable status/error facts; raw backend summaries never enter visible UI. */
+function TurnStatusNotice({ turn, cancelling, retrying, onCancel, onRetry }: TurnStatusNoticeProps) {
+  const presentation = TURN_STATUS_LABELS[turn.status];
+  const canCancel = ACTIVE_TURN_STATUSES.has(turn.status);
+  const canRetry = RETRYABLE_TURN_STATUSES.has(turn.status);
+  return (
+    <div
+      role={turn.status === 'failed' || turn.status === 'interrupted' ? 'alert' : 'status'}
+      aria-live={turn.status === 'failed' || turn.status === 'interrupted' ? 'assertive' : 'polite'}
+      aria-atomic="true"
+      data-turn-status={turn.status}
+      style={{
+        position: 'absolute', left: '50%', bottom: 92, transform: 'translateX(-50%)',
+        zIndex: 24, minWidth: 300, maxWidth: 560, padding: '10px 14px', borderRadius: 10,
+        background: 'var(--surface-elevated)', border: '1px solid var(--border-subtle)',
+        boxShadow: 'var(--shadow-lg)', display: 'flex', alignItems: 'center', gap: 12,
+      }}
+    >
+      <div style={{ flex: 1 }}>
+        <strong>{presentation.label}</strong>
+        <div style={{ color: 'var(--text-cream-3)', fontSize: 12 }}>{sanitizedTurnDetail(turn)}</div>
+      </div>
+      {canCancel ? (
+        <Button size="sm" variant="ghost" disabled={cancelling} onClick={onCancel}>
+          {cancelling ? '正在取消' : '取消'}
+        </Button>
+      ) : null}
+      {canRetry ? (
+        <Button size="sm" variant="primary" disabled={retrying} onClick={onRetry}>
+          {retrying ? '正在重试' : '重试'}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
 
 /** Read the saved drawer width; no input exits as a bounded pixel width. */
 function loadInspectorWidth(): number {
@@ -50,6 +365,8 @@ function toInspectorNode(node: PlanMapNode, projectId: string): NodeRead {
 /** Render the project shell; runtime hook inputs exit as project-scoped map and chat UI. */
 export function ProjectAppShell() {
   const runtime = useProjectRuntime();
+  const systemHealth = useSystemHealth();
+  const scan = useProjectScanJob(runtime.activeProject?.id ?? null);
   const planMap = useProgressivePlanMap(runtime.activeProject?.id ?? null);
   const mapLayers = useProjectMapLayers(runtime.activeProject?.id ?? null);
   const [mapView, setMapView] = useState<'plan' | 'semantic'>('plan');
@@ -62,6 +379,11 @@ export function ProjectAppShell() {
   const [inspectorW, setInspectorW] = useState(loadInspectorWidth);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [draft, setDraft] = useState('');
+  const draftRef = useRef(draft);
+  const activeSessionIdRef = useRef(runtime.activeSession?.id ?? null);
+  const submissionRef = useRef(0);
+  draftRef.current = draft;
+  activeSessionIdRef.current = runtime.activeSession?.id ?? null;
 
   useEffect(() => {
     localStorage.setItem(INSPECTOR_W_KEY, String(Math.round(inspectorW)));
@@ -163,17 +485,35 @@ export function ProjectAppShell() {
       setTab('Node Info');
     }
   };
-  /** Submit one persisted message; text input exits after the composer clears. */
-  const handleSend = (text: string) => {
-    setDraft('');
+  /** Submit one persisted turn; text input exits only after the matching 202 acceptance. */
+  const handleSend = async (text: string) => {
+    const submission = ++submissionRef.current;
+    const sessionId = runtime.activeSession?.id ?? null;
+    const submittedDraft = draftRef.current;
     const nodeId = runtime.activeSession?.role === 'executing' ? selected ?? undefined : undefined;
-    void runtime.sendMessage(text, nodeId);
+    try {
+      await runtime.submitTurn(text, nodeId);
+      if (
+        submissionRef.current === submission
+        && activeSessionIdRef.current === sessionId
+        && draftRef.current === submittedDraft
+      ) {
+        draftRef.current = '';
+        setDraft('');
+      }
+    } catch {
+      // submitError is the single sanitized UI source; a rejected POST keeps the draft here.
+    }
   };
   /** Change roles only from a user action; target input exits after explicit confirmation. */
-  const requestRoleChange = (target: 'planning' | 'executing') => {
+  const requestRoleChange = (target: ProjectSession['role']) => {
     const prompt = target === 'executing'
       ? 'Enter execution mode? The agent may modify project source files.'
-      : 'Return to planning mode? Source editing will be disabled.';
+      : target === 'mapping'
+        ? 'Enter mapping mode? Source editing will remain disabled.'
+      : target === 'sidecar'
+        ? 'Enter sidecar mode? Source editing will remain disabled.'
+        : 'Return to planning mode? Source editing will be disabled.';
     if (window.confirm(prompt)) void runtime.changeRole(target, true);
   };
 
@@ -207,7 +547,12 @@ export function ProjectAppShell() {
           显示更多节点
         </Button>
       ) : null}
-      <Button size="sm" variant="ghost" onClick={() => void runtime.createSession()}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={!scan.isReady || !runtime.activeProject.can_chat || runtime.createSessionMutation.isPending}
+        onClick={() => void runtime.createSession()}
+      >
         New conversation
       </Button>
       {runtime.sessions.map((session) => (
@@ -230,20 +575,80 @@ export function ProjectAppShell() {
           {runtime.activeSession.role === 'planning' ? 'Enter execution' : 'Return to planning'}
         </Button>
       ) : null}
+      {runtime.activeSession && runtime.activeSession.role !== 'mapping' ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={runtime.roleMutation.isPending || !runtime.activeSession.available}
+          onClick={() => requestRoleChange('mapping')}
+        >
+          Enter mapping
+        </Button>
+      ) : null}
+      {runtime.activeSession && runtime.activeSession.role !== 'sidecar' ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={runtime.roleMutation.isPending || !runtime.activeSession.available}
+          onClick={() => requestRoleChange('sidecar')}
+        >
+          Enter sidecar
+        </Button>
+      ) : null}
       {runtime.activeSession?.readonly_reason ? (
         <span style={{ color: 'var(--accent-copper)', fontSize: 12 }}>{runtime.activeSession.readonly_reason}</span>
       ) : null}
     </div>
   ) : null;
+  const submitFailure = runtime.submitError
+    ? toTurnSubmissionFailure(runtime.submitError)
+    : null;
+  const retryText = submitFailure?.retryable === undefined
+    ? '重试信息不可用'
+    : submitFailure.retryable
+      ? '可重试'
+      : '不可重试';
+  const attemptsText = submitFailure?.attempts === undefined
+    ? null
+    : `已尝试 ${submitFailure.attempts} 次`;
+  const observability = systemHealth.data?.observability;
+  const observabilityPresentation = systemHealth.isError
+    ? { label: '本地追踪已降级', tone: 'failed' as const }
+    : observability?.mode === 'off'
+      ? { label: '可观测性已关闭', tone: 'idle' as const }
+      : observability?.status === 'ready'
+        ? { label: '本地追踪正常', tone: 'completed' as const }
+        : observability
+          ? {
+              label: observability.pending_count > 0
+                ? `本地追踪已降级（待发送 ${observability.pending_count}）`
+                : '本地追踪已降级',
+              tone: 'failed' as const,
+            }
+          : null;
 
   const noProject = runtime.activeProject === null;
   const noSession = runtime.activeProject !== null && runtime.activeSession === null;
   const conversationVisible = historyOpen || noProject || noSession;
+  const scanChatReady = scan.isReady && runtime.activeProject?.can_chat === true;
+  const currentScanPresentation = runtime.activeProject
+    ? scanPresentation(
+        scan.job,
+        runtime.activeProject.scan_status,
+        scan.latestQuery.isLoading,
+        scan.latestQuery.isError,
+      )
+    : null;
+  const scanMapAvailable = scan.job?.status === 'completed';
   const inputReason = noProject
     ? 'Open a project to chat'
-    : noSession
+    : !scanChatReady
+      ? currentScanPresentation?.detail ?? '请先完成项目扫描'
+      : noSession
       ? 'Start a new conversation to chat'
-      : runtime.chatDisabledReason
+      : runtime.activeTurn
+        ? TURN_STATUS_LABELS[runtime.activeTurn.status].detail
+        : runtime.chatDisabledReason
         ?? runtime.activeSession?.readonly_reason
         ?? (runtime.activeSession?.role === 'executing' && !selected
           ? 'Select a plan node before executing'
@@ -264,6 +669,17 @@ export function ProjectAppShell() {
               onSwitch={runtime.selectProject}
               onCreate={({ path }) => { void runtime.openProject(path); }}
             />
+            {observabilityPresentation ? (
+              <Badge
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                tone={observabilityPresentation.tone}
+                dot
+              >
+                {observabilityPresentation.label}
+              </Badge>
+            ) : null}
           </div>
         )}
         onZoomIn={() => setZoom((value) => Math.min(2, value + 0.1))}
@@ -274,8 +690,29 @@ export function ProjectAppShell() {
       <div className="bridle-body">
         <div className={'bridle-canvas-zone' + (conversationVisible ? ' flow--overlay' : '')}>
           <div className="bridle-dot-grid" />
+          {runtime.activeProject ? (
+            <ScanStatusNotice
+              job={scan.job}
+              projectScanStatus={runtime.activeProject.scan_status}
+              loading={scan.latestQuery.isLoading}
+              loadFailed={scan.latestQuery.isError}
+              starting={scan.startMutation.isPending}
+              cancelling={scan.cancelMutation.isPending}
+              retrying={scan.retryMutation.isPending}
+              reloading={scan.latestQuery.isFetching}
+              operationFailed={
+                scan.startMutation.isError || scan.cancelMutation.isError || scan.retryMutation.isError
+              }
+              onReload={() => { void scan.reload().catch(() => undefined); }}
+              onStart={() => { void scan.start().catch(() => undefined); }}
+              onCancel={() => { void scan.cancel().catch(() => undefined); }}
+              onRetry={() => { void scan.retry().catch(() => undefined); }}
+            />
+          ) : null}
           {noProject ? (
             <div className="bridle-canvas-empty">Open a project to begin</div>
+          ) : !scanMapAvailable ? (
+            <div className="bridle-canvas-empty">扫描完成后将在这里显示项目地图</div>
           ) : planMap.overviewQuery.isLoading && mapView === 'plan' ? (
             <div className="bridle-canvas-empty">Loading project map…</div>
           ) : mapLayers.entitiesQuery.isLoading && mapView === 'semantic' ? (
@@ -317,24 +754,60 @@ export function ProjectAppShell() {
                 content: message.content,
                 createdAt: message.created_at,
               }))}
-              streaming={runtime.sendMutation.isPending}
+              streaming={runtime.isSubmitting || runtime.activeTurn !== null}
               actionBar={actionBar}
               onCollapse={noProject || noSession ? undefined : () => setHistoryOpen(false)}
             />
           ) : null}
 
+          {runtime.latestTurn ? (
+            <TurnStatusNotice
+              turn={runtime.latestTurn}
+              cancelling={runtime.cancelMutation.isPending}
+              retrying={runtime.isSubmitting}
+              onCancel={() => { void runtime.cancelTurn(runtime.latestTurn!.turn_id).catch(() => undefined); }}
+              onRetry={() => { void runtime.retryTurn(runtime.latestTurn!).catch(() => undefined); }}
+            />
+          ) : null}
+
+          {submitFailure ? (
+            <div
+              style={{
+                position: 'absolute',
+                left: '50%',
+                bottom: runtime.latestTurn ? 178 : 92,
+                transform: 'translateX(-50%)',
+                zIndex: 25,
+              }}
+            >
+              <Toast
+                tone="failed"
+                role="alert"
+                aria-live="assertive"
+                aria-atomic="true"
+                title="请求提交失败"
+              >
+                <div>{submitFailure.summary}</div>
+                <div>{attemptsText ? `${retryText} · ${attemptsText}` : retryText}</div>
+              </Toast>
+            </div>
+          ) : null}
+
           <InputBar
             draft={draft}
-            onDraft={setDraft}
+            onDraft={(next) => {
+              draftRef.current = next;
+              setDraft(next);
+            }}
             onSend={handleSend}
             onToggleHistory={() => setHistoryOpen((open) => !open)}
             historyExpanded={conversationVisible}
-            disabled={runtime.chatDisabled || runtime.sendMutation.isPending || Boolean(inputReason)}
+            disabled={!scanChatReady || runtime.chatDisabled || runtime.isSubmitting || runtime.activeTurn !== null || Boolean(inputReason)}
             disabledReason={inputReason}
             placeholder={runtime.activeSession?.role === 'executing'
               ? 'Ask Bridle to execute the next plan node.'
               : 'Refine the project plan.'}
-            autoFocus={!runtime.chatDisabled}
+            autoFocus={scanChatReady && !runtime.chatDisabled}
           />
         </div>
 

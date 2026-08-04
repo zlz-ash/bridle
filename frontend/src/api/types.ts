@@ -58,12 +58,51 @@ export interface ChatMessage {
   created_at: string;
 }
 
+export type MapScanStatus =
+  | 'not_scanned'
+  | 'scanning_structure'
+  | 'structure_ready'
+  | 'semantic_scanning'
+  | 'needs_arbitration'
+  | 'ready'
+  | 'failed'
+  | 'stale';
+
+export type MapScanJobStatus =
+  | 'queued'
+  | 'running'
+  | 'cancelling'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export interface MapScanJob {
+  job_id: string;
+  project_id: string;
+  status: MapScanJobStatus;
+  phase: string;
+  attempt: number;
+  retry_of_job_id: string | null;
+  cancel_requested_at: string | null;
+  progress: Record<string, unknown>;
+  scan_status: MapScanStatus;
+  entity_count: number;
+  error_code: string | null;
+  recovery_reason: string | null;
+  retryable: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
 export interface ProjectRead {
   id: string;
   path: string;
   name: string;
   available: boolean;
-  scan_status: string;
+  scan_status: MapScanStatus;
   can_chat: boolean;
   can_edit_plan: boolean;
   readiness_reason: string | null;
@@ -75,10 +114,64 @@ export interface ProjectSession {
   project_id: string;
   project_path: string;
   title: string;
-  role: 'planning' | 'executing';
+  role: 'planning' | 'executing' | 'mapping' | 'sidecar';
   status: string;
   available: boolean;
   readonly_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type TurnStatus =
+  | 'queued'
+  | 'running'
+  | 'retrying'
+  | 'waiting_child'
+  | 'completed'
+  | 'blocked'
+  | 'failed'
+  | 'interrupted'
+  | 'cancelled';
+
+export const TERMINAL_TURN_STATUSES: ReadonlySet<TurnStatus> = new Set([
+  'completed',
+  'blocked',
+  'failed',
+  'interrupted',
+  'cancelled',
+]);
+
+export interface TurnSubmit {
+  content: string;
+  node_id?: string;
+  idempotency_key: string;
+}
+
+/** Stable public snapshot; execution context and provider payloads never enter the browser. */
+export interface Turn {
+  turn_id: string;
+  session_id: string;
+  project_id: string;
+  user_message_id: string;
+  status: TurnStatus;
+  attempt: number;
+  version: number;
+  snapshot_hash: string;
+  role: ProjectSession['role'];
+  node_id: string | null;
+  candidate_id: string | null;
+  map_revision: string | null;
+  provider_request_state: string;
+  result_message_id: string | null;
+  error_code: string | null;
+  error_summary: string | null;
+  retryable: boolean;
+  cancel_requested_at: string | null;
+  queued_at: string;
+  started_at: string | null;
+  provider_started_at: string | null;
+  waiting_child_at: string | null;
+  finished_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -97,7 +190,7 @@ export interface PlanMapNode {
 
 export interface PlanMapOverview {
   project_id: string;
-  scan_status: string;
+  scan_status: MapScanStatus;
   can_chat: boolean;
   can_edit_plan: boolean;
   readiness_reason: string | null;
@@ -242,8 +335,8 @@ export interface ModuleInterfaceCandidate {
   symbol: string;
   signature: Record<string, unknown>;
   evidence: Record<string, unknown>;
-  mock_file_path: string;
-  mock_hash: string;
+  contract_file_path: string;
+  contract_hash: string;
   confidence: number;
   status: 'candidate' | 'confirmed' | 'rejected' | 'stale';
   created_at: string;
@@ -254,7 +347,7 @@ export interface ModuleInterfaceCandidatePage {
   items: ModuleInterfaceCandidate[];
 }
 
-export interface InterfaceMockArtifact {
+export interface InterfaceContractArtifact {
   id: string;
   interface_candidate_id: string;
   file_path: string;
@@ -264,8 +357,8 @@ export interface InterfaceMockArtifact {
   created_at: string;
 }
 
-export interface InterfaceMockArtifactPage {
-  items: InterfaceMockArtifact[];
+export interface InterfaceContractArtifactPage {
+  items: InterfaceContractArtifact[];
 }
 
 export interface MapArbitrationPage {

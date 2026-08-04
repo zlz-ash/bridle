@@ -42,6 +42,26 @@ async def test_concurrent_wake_returns_one_generation(
 
 
 @pytest.mark.asyncio
+async def test_registry_instances_keep_project_state_isolated(
+    test_workspace: Path,
+    db: AsyncSession,
+) -> None:
+    first = _registry(db)
+    second = _registry(db)
+
+    await asyncio.gather(
+        first.wake("project-a", _project(test_workspace, "project-a")),
+        second.wake("project-b", _project(test_workspace, "project-b")),
+    )
+
+    assert first.active_project_ids == ("project-a",)
+    assert second.active_project_ids == ("project-b",)
+    assert first.generation("project-b") == 0
+    assert second.generation("project-a") == 0
+    await asyncio.gather(first.stop_all(), second.stop_all())
+
+
+@pytest.mark.asyncio
 async def test_project_identity_conflict_fails_closed(
     test_workspace: Path,
     db: AsyncSession,

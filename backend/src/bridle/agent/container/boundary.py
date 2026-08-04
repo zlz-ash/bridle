@@ -32,7 +32,7 @@ def compute_boundary_fingerprint(
                     item.get("interface_id", ""),
                     item.get("from_module", ""),
                     item.get("to_module", ""),
-                    item.get("mock_hash", item.get("entity_version", "")),
+                    item.get("contract_hash", item.get("entity_version", "")),
                 )
                 for item in interfaces
             ],

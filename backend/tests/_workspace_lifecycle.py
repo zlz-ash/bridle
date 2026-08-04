@@ -36,6 +36,11 @@ from uuid import uuid4
 
 logger = logging.getLogger("bridle.test")
 
+TEST_RUNTIME_ROOT = (
+    Path(__file__).resolve().parents[2] / ".ai-dev-runtime" / "pytest"
+).resolve()
+DEFAULT_TEST_WORKSPACES_ROOT = (TEST_RUNTIME_ROOT / "workspaces").resolve()
+
 _IS_WINDOWS = os.name == "nt"
 # Inheritable Full Access for Everyone. Matches the original SDDL used by
 # backend/tests/conftest.py before this refactor.
@@ -47,6 +52,16 @@ _POSIX_BASELINE_MODE = 0o755
 # Dirs created during *this* session. Only these are eligible for teardown.
 # Historical dirs from previous runs (16k+) are deliberately NOT touched.
 _CREATED_THIS_SESSION: set[Path] = set()
+
+
+def resolve_test_workspaces_root(raw: str | None = None) -> Path:
+    """Resolve an optional override without allowing it outside the trusted runtime root."""
+    resolved = Path(raw).resolve() if raw and raw.strip() else DEFAULT_TEST_WORKSPACES_ROOT
+    try:
+        resolved.relative_to(TEST_RUNTIME_ROOT)
+    except ValueError as exc:
+        raise ValueError("test_workspaces_root_outside_ai_dev_runtime") from exc
+    return resolved
 
 
 class _SecurityAttributes(ctypes.Structure):

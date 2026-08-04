@@ -1,72 +1,52 @@
-"""Observability facade — business modules must use this entry point."""
+"""Business-facing durable observability facade."""
 from __future__ import annotations
 
-import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
 
 from bridle.observability.config import ObservabilityConfig
-from bridle.observability.context import current_obs_context, obs_context_scope
+from bridle.observability.context import (
+    active_observability_facade_scope,
+    current_active_langfuse_trace,
+    current_active_observability_facade,
+    current_obs_context,
+    obs_context_scope,
+    set_active_langfuse_trace,
+)
 from bridle.observability.langfuse_adapter import LangfuseObservabilityAdapter
-from bridle.observability.noop_adapter import NoopObservabilityAdapter, NoopSpanHandle, NoopTraceHandle
-from bridle.observability.schema import GenerationRecord, ObservabilityContext, ToolCallRecord
-
-logger = logging.getLogger("bridle.observability")
+from bridle.observability.noop_adapter import (
+    NoopObservabilityAdapter,
+    NoopSpanHandle,
+    NoopTraceHandle,
+)
+from bridle.observability.schema import (
+    DeliveryResult,
+    GenerationRecord,
+    ObservabilityContext,
+    ObservabilityStatus,
+    ToolCallRecord,
+    TraceVerificationResult,
+)
 
 _global_facade: ObservabilityFacade | None = None
 
 
-def _build_adapter(config: ObservabilityConfig) -> NoopObservabilityAdapter | LangfuseObservabilityAdapter:
-    if not config.enabled or config.provider == "noop":
+def _build_adapter(
+    config: ObservabilityConfig | Any,
+) -> NoopObservabilityAdapter | LangfuseObservabilityAdapter:
+    mode = str(getattr(config, "mode", "off"))
+    if mode == "off":
         return NoopObservabilityAdapter()
-    if config.provider == "langfuse":
-        installed_version = "unknown"
-        try:
-            import langfuse as langfuse_module
-
-            installed_version = str(getattr(langfuse_module, "__version__", "unknown"))
-        except Exception:
-            pass
-        try:
-            adapter = LangfuseObservabilityAdapter(config)
-        except RuntimeError as exc:
-            logger.warning(
-                "observability_langfuse_init_failed",
-                extra={
-                    "detail": {
-                        "provider": "langfuse",
-                        "installed_version": installed_version,
-                        "reason": str(exc),
-                    },
-                },
-            )
-            return NoopObservabilityAdapter()
-        except Exception:
-            logger.exception(
-                "observability_langfuse_init_failed",
-                extra={"detail": {"provider": "langfuse", "installed_version": installed_version}},
-            )
-            return NoopObservabilityAdapter()
-
-        logger.info(
-            "observability_langfuse_ready",
-            extra={
-                "detail": {
-                    "provider": "langfuse",
-                    "host": config.langfuse_host,
-                    "installed_version": installed_version,
-                },
-            },
-        )
-        return adapter
-    logger.warning("observability_unknown_provider", extra={"detail": {"provider": config.provider}})
-    return NoopObservabilityAdapter()
+    if mode == "local_langfuse":
+        return LangfuseObservabilityAdapter(config)
+    raise ValueError(f"unsupported observability mode: {mode}")
 
 
 class ObservabilityFacade:
     def __init__(
         self,
-        config: ObservabilityConfig,
+        config: ObservabilityConfig | Any,
         *,
         adapter: NoopObservabilityAdapter | LangfuseObservabilityAdapter | None = None,
     ) -> None:
@@ -82,30 +62,19 @@ class ObservabilityFacade:
 
     @contextmanager
     def bind_context(self, ctx: ObservabilityContext) -> Iterator[None]:
-        with obs_context_scope(ctx):
+        with obs_context_scope(ctx), active_observability_facade_scope(self):
             yield
+
+    def status(self) -> ObservabilityStatus:
+        return self._adapter.status()
 
     def start_trace(self, name: str, **metadata: Any) -> NoopTraceHandle | Any:
         merged = {**self.current_context().to_metadata(), **metadata}
-        try:
-            return self._adapter.start_trace(name, **merged)
-        except Exception:
-            logger.exception(
-                "observability_start_trace_failed",
-                extra={"detail": {"name": name, "provider": "langfuse"}},
-            )
-            return NoopTraceHandle(name=name, metadata=merged)
+        return self._adapter.start_trace(name, **merged)
 
     def start_span(self, name: str, **metadata: Any) -> NoopSpanHandle | Any:
         merged = {**self.current_context().to_metadata(), **metadata}
-        try:
-            return self._adapter.start_span(name, **merged)
-        except Exception:
-            logger.exception(
-                "observability_start_span_failed",
-                extra={"detail": {"name": name, "provider": "langfuse"}},
-            )
-            return NoopSpanHandle(name=name, metadata=merged)
+        return self._adapter.start_span(name, **merged)
 
     def record_generation(
         self,
@@ -120,7 +89,7 @@ class ObservabilityFacade:
         status: str = "completed",
         error_code: str | None = None,
         prompt_lineage: Any | None = None,
-    ) -> None:
+    ) -> str | None:
         record = GenerationRecord(
             name=name,
             model=model,
@@ -133,13 +102,7 @@ class ObservabilityFacade:
             error_code=error_code,
             prompt_lineage=prompt_lineage,
         )
-        try:
-            self._adapter.record_generation(record)
-        except Exception:
-            logger.exception(
-                "observability_record_generation_failed",
-                extra={"detail": {"provider": "langfuse"}},
-            )
+        return self._adapter.record_generation(record)
 
     def record_tool_call(
         self,
@@ -151,7 +114,7 @@ class ObservabilityFacade:
         status: str = "completed",
         error_code: str | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> str | None:
         record = ToolCallRecord(
             tool_name=tool_name,
             input_summary=input_summary,
@@ -161,26 +124,85 @@ class ObservabilityFacade:
             error_code=error_code,
             metadata={**self.current_context().to_metadata(), **(metadata or {})},
         )
-        try:
-            self._adapter.record_tool_call(record)
-        except Exception:
-            logger.exception(
-                "observability_record_tool_call_failed",
-                extra={"detail": {"provider": "langfuse"}},
-            )
+        return self._adapter.record_tool_call(record)
 
-    def flush(self) -> None:
-        try:
-            self._adapter.flush()
-        except Exception:
-            logger.exception(
-                "observability_flush_failed",
-                extra={"detail": {"provider": "langfuse"}},
-            )
+    def record_event(
+        self,
+        name: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+        status: str = "completed",
+        error_code: str | None = None,
+    ) -> str | None:
+        merged = {**self.current_context().to_metadata(), **(metadata or {})}
+        return self._adapter.record_event(
+            name,
+            metadata=merged,
+            status=status,
+            error_code=error_code,
+        )
+
+    def record_log_event(
+        self,
+        event: Any,
+        *,
+        trace_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        status: str = "completed",
+        error_code: str | None = None,
+    ) -> str | None:
+        if isinstance(event, str):
+            name = event
+            event_trace_id = trace_id
+            event_metadata = dict(metadata or {})
+            event_status = status
+            event_error = error_code
+        else:
+            name = str(getattr(event, "action", "") or "")
+            event_trace_id = getattr(event, "trace_id", None)
+            to_dict = getattr(event, "to_dict", None)
+            event_metadata = dict(to_dict() if callable(to_dict) else {})
+            event_status = str(getattr(event, "status", status))
+            event_error = getattr(event, "error_code", error_code)
+        active = current_active_langfuse_trace()
+        active_trace_id = getattr(active, "trace_id", None)
+        if not name or event_trace_id is None or event_trace_id != active_trace_id:
+            return None
+        return self._adapter.record_event(
+            name,
+            metadata=event_metadata,
+            status=event_status,
+            error_code=event_error,
+        )
+
+    def local_observation_count(self, trace_id: str) -> int:
+        return self._adapter.local_observation_count(trace_id)
+
+    def replay_pending(self, *, fail_closed: bool = False) -> DeliveryResult:
+        return self._adapter.replay_pending(fail_closed=fail_closed)
+
+    def flush(self, *, fail_closed: bool = False) -> DeliveryResult:
+        return self._adapter.flush(fail_closed=fail_closed)
+
+    def verify_trace(
+        self,
+        trace_id: str,
+        *,
+        expected_observations: int,
+        timeout_seconds: float,
+    ) -> TraceVerificationResult:
+        return self._adapter.verify_trace(
+            trace_id,
+            expected_observations=expected_observations,
+            timeout_seconds=timeout_seconds,
+        )
 
 
 def get_observability() -> ObservabilityFacade:
     global _global_facade
+    active = current_active_observability_facade()
+    if isinstance(active, ObservabilityFacade):
+        return active
     if _global_facade is None:
         _global_facade = ObservabilityFacade(ObservabilityConfig.from_env())
     return _global_facade
@@ -189,3 +211,4 @@ def get_observability() -> ObservabilityFacade:
 def reset_observability() -> None:
     global _global_facade
     _global_facade = None
+    set_active_langfuse_trace(None)

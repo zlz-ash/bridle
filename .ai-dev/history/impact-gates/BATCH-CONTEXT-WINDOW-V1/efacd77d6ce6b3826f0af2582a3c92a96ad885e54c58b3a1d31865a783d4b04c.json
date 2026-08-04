@@ -1,0 +1,35 @@
+{
+  "batch_id": "BATCH-CONTEXT-WINDOW-V1",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:.gitignore"
+      ]
+    }
+  ],
+  "checkpoint": "3b7e4b9495962ef5adb20297058c29b36586c9d26171c213b91c376a188d58e1",
+  "gate_hash": "efacd77d6ce6b3826f0af2582a3c92a96ad885e54c58b3a1d31865a783d4b04c",
+  "head_sha": "ed3353ba08716b4a1f3c33ce3d1a2add57674110",
+  "impact_fingerprint": "ce0216faf9303296d27fc93fe4c9af074179ac25d383d93859c51774fd8e814b",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "304bd102c17bd9b0ac4d71fbdfe59bedd2a347754eb3655407ac73c6c0e6d9ec",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-CONTEXT-WINDOW-V1/efacd77d6ce6b3826f0af2582a3c92a96ad885e54c58b3a1d31865a783d4b04c.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:.gitignore"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

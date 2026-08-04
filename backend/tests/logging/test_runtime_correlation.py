@@ -13,6 +13,7 @@ from bridle.logging.stdout_sink import StdoutLogSink
 from bridle.observability.context import bind_log_context, reset_log_context
 
 RUNTIME_CORRELATION = {
+    "app_instance_id": "app-instance-1",
     "trace_id": "trace-1",
     "message_id": "message-1",
     "project_id": "project-1",
@@ -39,6 +40,7 @@ def _assert_runtime_fields(payload: dict[str, object]) -> None:
     for key, expected in RUNTIME_CORRELATION.items():
         assert payload[key] == expected
     assert isinstance(payload["generation"], int)
+    assert "app_instance_id" not in payload.get("detail", {})
 
 
 def test_log_event_and_facade_preserve_runtime_correlation_fields() -> None:

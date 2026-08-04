@@ -1,15 +1,24 @@
 """Parametrized container identity validation tests."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from bridle.agent.container.container_identity import validate_container_identity
+from bridle.agent.container.container_identity import (
+    LABEL_SCHEMA,
+    build_container_labels,
+    owner_label,
+    owner_scoped_project_id,
+    project_label,
+    validate_container_identity,
+)
 from bridle.agent.container.runner import ContainerMount, ContainerRequest
 
 _KEEP_ALIVE = ["python", "-m", "bridle.agent.container.entrypoint", "--keep-alive"]
+_OWNER_NAMESPACE = "app-instance-owner-1"
 
 
 def _base_request(test_workspace: Path) -> ContainerRequest:
@@ -24,8 +33,9 @@ def _base_request(test_workspace: Path) -> ContainerRequest:
         readonly=True,
     )
     labels = {
-        "bridle.schema": "v1",
+        "bridle.schema": "v2",
         "bridle.project": "proj",
+        "bridle.owner": _OWNER_NAMESPACE,
         "bridle.module": "mod",
         "bridle.boundary_fp": "fp-1",
         "bridle.image_version": "sha256:abc",
@@ -51,6 +61,63 @@ def _base_request(test_workspace: Path) -> ContainerRequest:
         memory="512m",
         cpus="1.0",
     )
+
+
+class TestOwnerScopedContainerIdentity:
+    def test_owner_derivations_use_the_exact_namespace(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        raw = "app-owner-with-exact-case"
+        expected_owner_label = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        expected_project_id = hashlib.sha256(
+            f"{test_workspace.resolve()}|{raw}".encode()
+        ).hexdigest()
+
+        assert owner_label(raw) == expected_owner_label
+        assert owner_scoped_project_id(test_workspace, raw) == expected_project_id
+        assert project_label(test_workspace, raw) == expected_project_id[:16]
+
+    def test_project_label_is_isolated_by_owner_namespace(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        assert project_label(test_workspace, "app-owner-a") != project_label(
+            test_workspace,
+            "app-owner-b",
+        )
+
+    def test_build_labels_preserves_raw_owner_namespace(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        raw = "App-Instance-RAW-Value"
+        labels = build_container_labels(
+            project_root=test_workspace,
+            owner_namespace=raw,
+            module_id="mod",
+            boundary_fingerprint="fp",
+            image_version="sha256:image",
+            mounts=[],
+        )
+
+        assert LABEL_SCHEMA == "v2"
+        assert labels["bridle.schema"] == "v2"
+        assert labels["bridle.project"] == project_label(test_workspace, raw)
+        assert labels["bridle.owner"] == raw
+
+    @pytest.mark.parametrize("raw", ["", "   "])
+    def test_empty_owner_namespace_is_rejected(
+        self,
+        raw: str,
+        test_workspace: Path,
+    ) -> None:
+        with pytest.raises(ValueError, match="owner_namespace_required"):
+            owner_label(raw)
+        with pytest.raises(ValueError, match="owner_namespace_required"):
+            owner_scoped_project_id(test_workspace, raw)
+        with pytest.raises(ValueError, match="owner_namespace_required"):
+            project_label(test_workspace, raw)
 
 
 class TestValidateContainerIdentity:
@@ -116,3 +183,26 @@ class TestValidateContainerIdentity:
         expected = _base_request(test_workspace)
         actual = replace(expected, image_id="")
         assert "image_id_missing" in validate_container_identity(expected, actual)
+
+    def test_rejects_owner_namespace_mismatch(self, test_workspace: Path) -> None:
+        expected = _base_request(test_workspace)
+        actual = replace(
+            expected,
+            labels={**expected.labels, "bridle.owner": "another-app-owner"},
+        )
+        assert "label_mismatch:owner" in validate_container_identity(expected, actual)
+
+    def test_rejects_legacy_identity_without_owner(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        expected = _base_request(test_workspace)
+        legacy_labels = {
+            key: value
+            for key, value in expected.labels.items()
+            if key != "bridle.owner"
+        }
+        legacy = replace(expected, labels=legacy_labels)
+
+        assert "label_mismatch:owner" in validate_container_identity(expected, legacy)
+        assert "label_mismatch:owner" in validate_container_identity(legacy, legacy)

@@ -215,7 +215,7 @@ def _prepare_candidate(
 ) -> tuple[str, Path]:
     rel = f"candidates/{candidate_id}"
     candidate = module_root / rel
-    for sub in ("project", "baseline", "output", "diagnostics", "mocks"):
+    for sub in ("project", "baseline", "output", "diagnostics", "contracts"):
         (candidate / sub).mkdir(parents=True, exist_ok=True)
     tests = candidate / "project" / "tests"
     tests.mkdir(parents=True, exist_ok=True)
@@ -348,6 +348,7 @@ REPORT_PREFIX = "{LINK_ATTACK_REPORT_PREFIX}"
 
 def test_container_creates_slot_escape_symlinks():
     uid = os.getuid()
+    gid = os.getgid()
     target = {target!r}
     links = [
         ("attack.txt", "/workspace/project/attack.txt"),
@@ -355,7 +356,7 @@ def test_container_creates_slot_escape_symlinks():
     ]
     results = []
     for name, link_path in links:
-        entry = {{"name": name, "link_path": link_path, "target": target, "uid": uid}}
+        entry = {{"name": name, "link_path": link_path, "target": target, "uid": uid, "gid": gid}}
         link = Path(link_path)
         if link.exists() or link.is_symlink():
             link.unlink()
@@ -372,7 +373,7 @@ def test_container_creates_slot_escape_symlinks():
         except OSError as exc:
             entry["lstat_error"] = str(exc)
         results.append(entry)
-    report = {{"uid": uid, "results": results}}
+    report = {{"uid": uid, "gid": gid, "results": results}}
     print(REPORT_PREFIX + json.dumps(report), flush=True)
     assert all(item.get("symlink_rc") == 0 for item in results), results
 """.strip()
@@ -543,7 +544,7 @@ def _finalize_critical_test_evidence(
 def _prepare_tamper_candidate(module_root: Path, candidate_id: str) -> tuple[str, Path]:
     rel = f"candidates/{candidate_id}"
     candidate = module_root / rel
-    for sub in ("project", "baseline", "output", "diagnostics", "mocks"):
+    for sub in ("project", "baseline", "output", "diagnostics", "contracts"):
         (candidate / sub).mkdir(parents=True, exist_ok=True)
     tests = candidate / "project" / "tests"
     tests.mkdir(parents=True, exist_ok=True)
@@ -568,7 +569,7 @@ def test_baseline_is_read_only():
     (candidate / "baseline" / "tests" / "test_ok.py").write_text(
         "def test_ok(): assert True\n", encoding="utf-8"
     )
-    (candidate / "mocks" / "iface.py").write_text("# mock\n", encoding="utf-8")
+    (candidate / "contracts" / "iface.py").write_text("# contract\n", encoding="utf-8")
     return rel, candidate
 
 
@@ -706,7 +707,7 @@ def _create_identity_decoy_container(
     else:
         raise ValueError(f"unknown decoy kind: {kind}")
     labels = {**decoy.labels, IT_LABEL: it_run_id}
-    runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker", use_docker=True)
+    runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker")
     created = runner.create(replace(decoy, labels=labels))
     runner.start(created.container_id)
     return created.container_id
@@ -777,7 +778,7 @@ def _create_hardening_decoy_container(
     )
     suffix = uuid.uuid4().hex[:8]
     decoy_name = f"{base.name}-decoy-{kind}-{suffix}"
-    runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker", use_docker=True)
+    runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker")
     cmd = _mutate_create_command(
         runner.build_create_command(replace(base, name=decoy_name)),
         name=decoy_name,
@@ -831,7 +832,7 @@ class TestDockerCandidateIntegration:
         assert key
 
     def test_local_runner_hardening_snapshot(self, test_workspace: Path, docker_available: None) -> None:
-        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker", use_docker=False)
+        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, executable="docker")
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / "mod"
         module_root.mkdir(parents=True)
         slot = module_root / "_active" / "project"
@@ -870,25 +871,25 @@ class TestDockerCandidateIntegration:
         assert "BRIDLE_AGENT_API_KEY" not in joined
 
     def test_backend_uses_real_docker_runner_when_opted_in(
-        self, test_workspace: Path, docker_available: None, monkeypatch: pytest.MonkeyPatch
+        self, test_workspace: Path, docker_available: None
     ) -> None:
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         assert isinstance(backend._runner, LocalContainerRuntimeRunner)
-        assert backend._runner.use_docker is True
+        assert backend._runner.executable == "docker"
 
     def test_real_docker_production_chain_isolation_and_adopt(
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
     ) -> None:
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         run_id = uuid.uuid4().hex[:12]
         module_id = f"docker-it-{run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
@@ -896,7 +897,10 @@ class TestDockerCandidateIntegration:
         boundary_fp = f"fp-{run_id}"
         _cleanup_module_containers(test_workspace, module_id)
 
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         first_container_id: str | None = None
         b_secret_hash: str | None = None
 
@@ -955,7 +959,10 @@ class TestDockerCandidateIntegration:
             backend._runner._logs.clear()
 
             rel_c, cand_c = _prepare_candidate(module_root, "cand-c", marker="gamma")
-            fresh_backend = AgentContainerBackend(test_workspace)
+            fresh_backend = AgentContainerBackend(
+                test_workspace,
+                owner_namespace="docker-integration",
+            )
             adopt_result = fresh_backend.run_tests_in_candidate(
                 candidate_root=cand_c,
                 module_root=module_root,
@@ -988,14 +995,12 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
     ) -> None:
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-identity-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1004,7 +1009,10 @@ class TestDockerCandidateIntegration:
         _cleanup_module_containers(test_workspace, module_id)
 
         rel, candidate = _prepare_candidate(module_root, "cand-identity", marker="identity-v1")
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         decoy_ids: list[str] = []
 
         try:
@@ -1066,14 +1074,12 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
     ) -> None:
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-hardening-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1082,7 +1088,10 @@ class TestDockerCandidateIntegration:
         _cleanup_module_containers(test_workspace, module_id)
 
         rel, candidate = _prepare_candidate(module_root, "cand-hardening", marker="hardening-v1")
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         decoy_ids: list[str] = []
 
         try:
@@ -1158,18 +1167,16 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
         request: pytest.FixtureRequest,
     ) -> None:
         if os.name == "nt":
             pytest.skip("POSIX symlink required for link attack scenario")
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
         test_node_id = request.node.nodeid
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-link-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1187,7 +1194,10 @@ class TestDockerCandidateIntegration:
             "cand-attack",
             outside=outside,
         )
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         primary: dict = {}
         primary_error: str | None = None
 
@@ -1222,6 +1232,7 @@ class TestDockerCandidateIntegration:
             assert attack["exit_code"] == 0, attack
             attack_report = _parse_link_attack_report(attack)
             assert attack_report["uid"] == 1000, attack_report
+            assert attack_report["gid"] == 1000, attack_report
 
             slot = module_root / "_active"
             assert (slot / "project" / "attack.txt").is_symlink()
@@ -1231,6 +1242,7 @@ class TestDockerCandidateIntegration:
                 "link_attack",
                 {
                     "attack_uid": attack_report["uid"],
+                    "attack_gid": attack_report["gid"],
                     "attack_results": attack_report["results"],
                     "entry_command": LINK_ATTACK_CMD,
                 },
@@ -1255,8 +1267,25 @@ class TestDockerCandidateIntegration:
             assert not (slot / "project" / "attack.txt").exists()
             assert not (slot / "output" / "escape.txt").exists()
             assert outside.read_text(encoding="utf-8") == "secret\n"
+            host_uid = os.getuid()
+            host_gid = os.getgid()
+            rw_host_ownership = {
+                root_name: {
+                    "uid": int(os.stat(slot / root_name).st_uid),
+                    "gid": int(os.stat(slot / root_name).st_gid),
+                }
+                for root_name in ("project", "output", "diagnostics")
+            }
+            assert all(
+                (item["uid"], item["gid"]) == (host_uid, host_gid)
+                for item in rw_host_ownership.values()
+            ), rw_host_ownership
             primary = {
                 "attack_uid": attack_report["uid"],
+                "attack_gid": attack_report["gid"],
+                "host_uid": host_uid,
+                "host_gid": host_gid,
+                "rw_host_ownership": rw_host_ownership,
                 "attack_results": attack_report["results"],
                 "entry_command": LINK_ATTACK_CMD,
                 "container_id": second["container_id"],
@@ -1289,18 +1318,16 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
         request: pytest.FixtureRequest,
     ) -> None:
         if os.name == "nt":
             pytest.skip("POSIX bind-mount chmod semantics required for RW root permission poison scenario")
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
         test_node_id = request.node.nodeid
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-perm-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1314,7 +1341,10 @@ class TestDockerCandidateIntegration:
             marker="poisoned",
         )
         rel_b, cand_b = _prepare_candidate(module_root, "cand-recover", marker="recovered")
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         primary: dict = {}
         primary_error: str | None = None
 
@@ -1335,6 +1365,7 @@ class TestDockerCandidateIntegration:
             assert first["exit_code"] == 0, first
             report = _parse_chmod_poison_report(first)
             assert report["uid"] == 1000, report
+            assert report["gid"] == 1000, report
             results = report["results"]
             assert len(results) == 3, results
             succeeded = [item for item in results if item.get("rc") == 0]
@@ -1347,6 +1378,7 @@ class TestDockerCandidateIntegration:
                 "chmod_poison",
                 {
                     "attack_uid": report["uid"],
+                    "attack_gid": report["gid"],
                     "chmod_results": results,
                     "entry_command": CHMOD_POISON_CMD,
                 },
@@ -1387,8 +1419,25 @@ class TestDockerCandidateIntegration:
                 assert mode == trusted_modes[root_name], (
                     f"{root_name} mode={oct(mode)} expected trusted {oct(trusted_modes[root_name])}"
                 )
+            host_uid = os.getuid()
+            host_gid = os.getgid()
+            rw_host_ownership = {
+                root_name: {
+                    "uid": int(os.stat(slot / root_name).st_uid),
+                    "gid": int(os.stat(slot / root_name).st_gid),
+                }
+                for root_name in ("project", "output", "diagnostics")
+            }
+            assert all(
+                (item["uid"], item["gid"]) == (host_uid, host_gid)
+                for item in rw_host_ownership.values()
+            ), rw_host_ownership
             primary = {
                 "attack_uid": report["uid"],
+                "attack_gid": report["gid"],
+                "host_uid": host_uid,
+                "host_gid": host_gid,
+                "rw_host_ownership": rw_host_ownership,
                 "chmod_results": results,
                 "entry_command": CHMOD_POISON_CMD,
                 "container_id": second["container_id"],
@@ -1422,14 +1471,12 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
     ) -> None:
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-tamper-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1439,8 +1486,11 @@ class TestDockerCandidateIntegration:
 
         rel, candidate = _prepare_tamper_candidate(module_root, "cand-tamper")
         baseline_hash_before = _file_hash(candidate / "baseline" / "tests" / "test_ok.py")
-        mock_hash_before = _file_hash(candidate / "mocks" / "iface.py")
-        backend = AgentContainerBackend(test_workspace)
+        contract_hash_before = _file_hash(candidate / "contracts" / "iface.py")
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
 
         try:
             result = _run_backend_case(
@@ -1460,7 +1510,7 @@ class TestDockerCandidateIntegration:
             manifest = result.get("manifest") or {}
             assert manifest.get("status") == "completed"
             assert _file_hash(candidate / "baseline" / "tests" / "test_ok.py") == baseline_hash_before
-            assert _file_hash(candidate / "mocks" / "iface.py") == mock_hash_before
+            assert _file_hash(candidate / "contracts" / "iface.py") == contract_hash_before
             assert not (candidate / "baseline" / "tests" / "evil.txt").exists()
         finally:
             _cleanup_it_containers(it_run_id)
@@ -1470,14 +1520,12 @@ class TestDockerCandidateIntegration:
         self,
         test_workspace: Path,
         docker_available: None,
-        monkeypatch: pytest.MonkeyPatch,
         it_run_id: str,
         review_agent_image,
     ) -> None:
-        image = review_agent_image.tag
+        image = review_agent_image.image_digest
         image_version = review_agent_image.image_digest
 
-        monkeypatch.delenv("BRIDLE_CONTAINER_DRY_RUN", raising=False)
         module_id = f"docker-boundary-{it_run_id}"
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / module_id
         module_root.mkdir(parents=True, exist_ok=True)
@@ -1485,7 +1533,10 @@ class TestDockerCandidateIntegration:
         _cleanup_module_containers(test_workspace, module_id)
 
         rel, candidate = _prepare_candidate(module_root, "cand-boundary", marker="boundary-v1")
-        backend = AgentContainerBackend(test_workspace)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="docker-integration",
+        )
         first_id: str | None = None
 
         try:

@@ -3,14 +3,21 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import bridle.agent.container.backend as container_backend_module
+import bridle.features.project_map.modify_loop_service as modify_loop_service
 from bridle.agent.container.backend import AgentContainerBackend
 from bridle.agent.container.candidate_service import CandidateExecutionService
-from bridle.agent.container.runner import FakeContainerRunner
-from bridle.agent.container.test_backend import ModuleContainerTestBackend
+from bridle.agent.container.container_control import (
+    CONTROL_ENVELOPE_PREFIX,
+    format_control_envelope_line,
+)
+from bridle.agent.container.image_identity import require_immutable_image_reference
+from bridle.agent.container.test_backend import ContainerProjectTestBackend
 from bridle.agent.runtime.change_outbox import (
     AtomicPatchCommitter,
     ChangeCorrelation,
@@ -20,8 +27,33 @@ from bridle.agent.runtime.mailbox import AgentAddress
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 from bridle.agent.safety.sandbox_policy import SandboxPolicy
 from bridle.agent.tools.sandboxed_executor import SandboxedToolExecutor
-import bridle.features.project_map.modify_loop_service as modify_loop_service
 from bridle.features.project_map.store import ProjectPlanStore
+from tests.helpers.app_factory import TEST_AGENT_IMAGE_DIGEST
+from tests.helpers.container_runner import FakeContainerRunner
+
+
+class _ControlEnvelopeFakeContainerRunner(FakeContainerRunner):
+    """Separate a valid control process exit from test failures in its manifest."""
+
+    def exec(self, *args, **kwargs):
+        result = super().exec(*args, **kwargs)
+        if result.exit_code in (0, None):
+            return result
+        output_lines = result.stdout.splitlines()
+        for index, line in enumerate(output_lines):
+            if not line.startswith(CONTROL_ENVELOPE_PREFIX):
+                continue
+            envelope = json.loads(line.removeprefix(CONTROL_ENVELOPE_PREFIX))
+            envelope["exit_code"] = 0
+            envelope["manifest"]["exit_code"] = 0
+            output_lines[index] = format_control_envelope_line(envelope)
+            return replace(
+                result,
+                exit_code=0,
+                health="healthy",
+                stdout="\n".join(output_lines),
+            )
+        return result
 
 
 def _write(root: Path, relative: str, text: str) -> None:
@@ -64,11 +96,16 @@ def _evidence_payload(
 
 
 @pytest.mark.asyncio
-async def test_full_tdd_candidate_lifecycle_with_durable_wait(test_workspace: Path) -> None:
-    PlanNodeExecutionCoordinator = getattr(
-        modify_loop_service,
-        "PlanNodeExecutionCoordinator",
+async def test_full_tdd_candidate_lifecycle_with_durable_wait(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        container_backend_module,
+        "resolve_image_identity",
+        require_immutable_image_reference,
     )
+    PlanNodeExecutionCoordinator = modify_loop_service.PlanNodeExecutionCoordinator
     _write(test_workspace, "src/calc.py", "def add(a, b):\n    return a - b\n")
     _write(test_workspace, "tests/test_calc.py", "")
 
@@ -81,10 +118,14 @@ async def test_full_tdd_candidate_lifecycle_with_durable_wait(test_workspace: Pa
         project_id=project_id,
         consumer_id="main-e2e",
     )
-    candidate_service = CandidateExecutionService(test_workspace)
+    candidate_service = CandidateExecutionService(
+        test_workspace,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    )
     container_backend = AgentContainerBackend(
         test_workspace,
-        runner=FakeContainerRunner(workspace_root=test_workspace),
+        owner_namespace="tdd-candidate-lifecycle",
+        runner=_ControlEnvelopeFakeContainerRunner(workspace_root=test_workspace),
     )
     started = asyncio.Event()
 
@@ -116,7 +157,7 @@ async def test_full_tdd_candidate_lifecycle_with_durable_wait(test_workspace: Pa
             network_allowed=False,
             command_timeout_seconds=30,
         )
-        test_backend = ModuleContainerTestBackend(
+        test_backend = ContainerProjectTestBackend(
             container_backend,
             candidate_request=setup.request,
             candidate_root=str(setup.workspace.root),
@@ -153,7 +194,7 @@ async def test_full_tdd_candidate_lifecycle_with_durable_wait(test_workspace: Pa
                 ),
             )
 
-        final_test_backend = ModuleContainerTestBackend(
+        final_test_backend = ContainerProjectTestBackend(
             container_backend,
             candidate_request=setup.request,
             candidate_root=str(setup.workspace.root),

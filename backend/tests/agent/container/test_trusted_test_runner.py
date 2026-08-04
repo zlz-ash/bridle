@@ -233,6 +233,42 @@ def test_container_conftest_provides_test_workspace_with_worker_confcutdir() -> 
     assert confcutdir.name == "container"
     assert confcutdir.parent.name == "agent"
     assert any("test_docker_integration.py" in arg for arg in args)
+    basetemp = next(arg for arg in args if arg.startswith("--basetemp="))
+    basetemp_path = Path(basetemp.partition("=")[2]).resolve()
+    assert basetemp_path.is_relative_to(REPO_ROOT / ".ai-dev-runtime" / "pytest")
+
+
+def test_candidate_worker_overwrites_untrusted_test_workspace_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate_worker = trusted_runner._load_module(
+        "bridle_candidate_worker_runtime_root",
+        REPO_ROOT / "scripts/ci/candidate_worker.py",
+    )
+    monkeypatch.setenv("BRIDLE_TEST_WORKSPACES_ROOT", str(REPO_ROOT.parent / "escape"))
+
+    runtime_root = candidate_worker.configure_test_runtime_environment(
+        candidate_root=REPO_ROOT,
+        trusted_config=REPO_ROOT / "backend/pyproject.toml",
+    )
+
+    expected_base = (REPO_ROOT / ".ai-dev-runtime" / "pytest").resolve()
+    assert runtime_root.is_relative_to(expected_base)
+    assert Path(os.environ["BRIDLE_TEST_WORKSPACES_ROOT"]) == runtime_root / "workspaces"
+
+
+def test_candidate_worker_rejects_requested_basetemp_override() -> None:
+    candidate_worker = trusted_runner._load_module(
+        "bridle_candidate_worker_basetemp_override",
+        REPO_ROOT / "scripts/ci/candidate_worker.py",
+    )
+
+    with pytest.raises(RuntimeError, match="candidate_worker_basetemp_override_forbidden"):
+        candidate_worker.pytest_arguments(
+            candidate_root=REPO_ROOT,
+            trusted_config=REPO_ROOT / "backend/pyproject.toml",
+            extra_args=("--basetemp=C:/escape",),
+        )
 
 
 def test_pytest_arguments_disable_capture_for_docker_gate(monkeypatch: pytest.MonkeyPatch) -> None:

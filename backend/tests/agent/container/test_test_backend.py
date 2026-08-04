@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from bridle.agent.container.backend import AgentContainerError
 from bridle.agent.container.candidate_contract import (
     CandidateExecutionRequest,
     FrozenTestContract,
@@ -19,13 +20,13 @@ from bridle.agent.container.candidate_contract import (
 from bridle.agent.container.candidate_contract import (
     TestFileSnapshot as FileSnapshot,
 )
-from bridle.agent.container.test_backend import ModuleContainerTestBackend
-from bridle.agent.container.test_command_compiler import TestCommandCompiler
 from bridle.agent.container.red_classification import (
     RedClassification,
     RedClassificationResult,
     event_for_red_classification,
 )
+from bridle.agent.container.test_backend import ContainerProjectTestBackend
+from bridle.agent.container.test_command_compiler import TestCommandCompiler
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
     ModificationState,
@@ -42,7 +43,7 @@ def _backend(
     map_seq: int = 3,
     test_contract: FrozenTestContract | None = None,
     red_verification: bool = False,
-) -> ModuleContainerTestBackend:
+) -> ContainerProjectTestBackend:
     approved = TestCommandCompiler.compile_commands(
         test_commands=required,
         test_entity_id=entity_id,
@@ -61,8 +62,9 @@ def _backend(
         timeout_seconds=60,
         network_allowed=False,
         module_id="mod-a",
+        boundary_fingerprint="boundary-1",
     )
-    return ModuleContainerTestBackend(
+    return ContainerProjectTestBackend(
         MagicMock(),
         candidate_request=request,
         candidate_root="/tmp/cand",
@@ -99,6 +101,113 @@ def _red_contract(command_id: str) -> FrozenTestContract:
         boundary_fingerprint="boundary-v1",
         image_version="image-v1",
     )
+
+
+def test_authorization_boundary_is_a_read_only_candidate_snapshot() -> None:
+    backend = _backend(["python -m pytest tests/test_a.py -q"])
+
+    first = backend.authorization_boundary()
+    first["write_set"].append("outside.py")
+    second = backend.authorization_boundary()
+
+    assert second == {
+        "candidate_id": "cand-1",
+        "node_id": "node-1",
+        "module_id": "mod-a",
+        "write_set": [],
+        "readonly_files": [],
+        "network_allowed": False,
+        "boundary_fingerprint": "boundary-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_command_intersects_candidate_and_policy_network_boundaries() -> None:
+    backend = _backend(["python -m pytest tests/test_a.py -q"])
+    backend._backend.run_command_in_candidate.return_value = {
+        "test_results": [
+            {
+                "exit_code": 0,
+                "duration_ms": 1,
+                "stdout": "ok",
+                "stderr": "",
+                "timed_out": False,
+            }
+        ]
+    }
+    policy = SandboxPolicy.for_run(
+        run_id="run-network-boundary",
+        node_id="node-1",
+        workspace_root=Path("."),
+        allowed_files=[],
+        node_tests=backend.required_commands,
+        network_allowed=True,
+    )
+
+    result = await backend.run_command(
+        "python -m pytest tests/test_a.py -q",
+        policy=policy,
+    )
+
+    call = backend._backend.run_command_in_candidate.call_args
+    assert call.kwargs["boundary_fingerprint"] == "boundary-1"
+    assert call.kwargs["network_allowed"] is False
+    assert result["container"]["network_allowed"] is False
+
+
+@pytest.mark.asyncio
+async def test_authoritative_tests_intersect_candidate_and_policy_network_boundaries() -> None:
+    backend = _backend(["python -m pytest tests/test_a.py -q"])
+    backend._backend.run_tests_in_candidate.return_value = {
+        "manifest": {"status": "completed"},
+        "test_results": [],
+    }
+    policy = SandboxPolicy.for_run(
+        run_id="run-authoritative-network-boundary",
+        node_id="node-1",
+        workspace_root=Path("."),
+        allowed_files=[],
+        node_tests=backend.required_commands,
+        network_allowed=True,
+    )
+
+    await backend.run_authoritative_tests(policy=policy)
+
+    call = backend._backend.run_tests_in_candidate.call_args
+    assert call.kwargs["network_allowed"] is False
+
+
+@pytest.mark.asyncio
+async def test_infrastructure_failure_has_no_synthetic_test_result() -> None:
+    backend = _backend(["python -m pytest tests/test_a.py -q"])
+    backend._backend.run_tests_in_candidate.side_effect = AgentContainerError(
+        "container_runtime_unavailable",
+        detail={
+            "operation": "create",
+            "container_id": None,
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "daemon unavailable",
+            "timed_out": False,
+        },
+        retryable=True,
+    )
+    policy = SandboxPolicy.for_run(
+        run_id="run-infra-fail",
+        node_id="node-1",
+        workspace_root=Path("."),
+        allowed_files=[],
+        node_tests=backend.required_commands,
+    )
+
+    result = await backend.run_authoritative_tests(policy=policy)
+
+    assert result["status"] == "failed"
+    assert result["error_code"] == "container_runtime_unavailable"
+    assert result["results"] == []
+    assert result["retryable"] is True
+    assert backend.evidence.executed_command_ids == []
+    assert backend.evidence.failed_command_ids == []
 
 
 @pytest.mark.asyncio

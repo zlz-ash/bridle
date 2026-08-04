@@ -45,9 +45,9 @@ def test_module_candidates_are_generated_from_structure(test_workspace: Path) ->
     iface = interfaces[0]
     assert iface["from_module"] == "core"
     assert iface["to_module"] == "svc"
-    assert iface["mock_file_path"].startswith(".bridle/semantic-map/mocks/")
-    assert (test_workspace / Path(*iface["mock_file_path"].split("/"))).is_file()
-    assert iface["mock_hash"]
+    assert iface["contract_file_path"].startswith(".bridle/semantic-map/contracts/")
+    assert (test_workspace / Path(*iface["contract_file_path"].split("/"))).is_file()
+    assert iface["contract_hash"]
 
 
 def test_only_confirmed_module_candidates_drive_execution_boundary(test_workspace: Path) -> None:
@@ -88,8 +88,8 @@ def test_confirmed_interface_candidate_publishes_mock_for_snapshot(test_workspac
     snapshot = store.module_execution_snapshot("exec-svc")
     assert snapshot.get("error_code") is None
     assert len(snapshot["interfaces"]) == 1
-    assert snapshot["interfaces"][0]["file_path"] == confirmed["mock_file_path"]
-    assert snapshot["interfaces"][0]["mock_hash"] == confirmed["mock_hash"]
+    assert snapshot["interfaces"][0]["file_path"] == confirmed["contract_file_path"]
+    assert snapshot["interfaces"][0]["contract_hash"] == confirmed["contract_hash"]
 
 
 def test_confirmed_interface_candidate_survives_semantic_refresh(test_workspace: Path) -> None:
@@ -112,9 +112,9 @@ def test_confirmed_interface_candidate_survives_semantic_refresh(test_workspace:
     after_snapshot = store.module_execution_snapshot("exec-svc")
 
     assert refreshed["status"] == "confirmed"
-    assert refreshed["mock_hash"] == confirmed["mock_hash"]
+    assert refreshed["contract_hash"] == confirmed["contract_hash"]
     assert before_snapshot["interfaces"] == after_snapshot["interfaces"]
-    assert after_snapshot["interfaces"][0]["mock_hash"] == confirmed["mock_hash"]
+    assert after_snapshot["interfaces"][0]["contract_hash"] == confirmed["contract_hash"]
 
 
 def test_rejected_interface_candidate_revokes_snapshot_interface(test_workspace: Path) -> None:
@@ -127,7 +127,7 @@ def test_rejected_interface_candidate_revokes_snapshot_interface(test_workspace:
     store.set_module_candidate_status(svc["id"], status="confirmed")
     iface = store.list_module_interface_candidates()["items"][0]
     confirmed = store.set_module_interface_candidate_status(iface["id"], status="confirmed")
-    mock_path = test_workspace / Path(*confirmed["mock_file_path"].split("/"))
+    contract_path = test_workspace / Path(*confirmed["contract_file_path"].split("/"))
     _insert_execution_node(store, "exec-svc", {"module_id": "svc", "tests": []})
 
     assert len(store.module_execution_snapshot("exec-svc")["interfaces"]) == 1
@@ -135,14 +135,16 @@ def test_rejected_interface_candidate_revokes_snapshot_interface(test_workspace:
     rejected_snapshot = store.module_execution_snapshot("exec-svc")
     assert rejected["status"] == "rejected"
     assert rejected_snapshot["interfaces"] == []
-    assert mock_path.is_file()
+    assert contract_path.is_file()
 
     store.refresh_semantic_map_candidates()
     refreshed_rejected = next(
         item for item in store.list_module_interface_candidates()["items"] if item["id"] == iface["id"]
     )
     refreshed_artifact = next(
-        item for item in store.list_interface_mock_artifacts()["items"] if item["interface_candidate_id"] == iface["id"]
+        item
+        for item in store.list_interface_contract_artifacts()["items"]
+        if item["interface_candidate_id"] == iface["id"]
     )
     assert refreshed_rejected["status"] == "rejected"
     assert refreshed_artifact["status"] == "rejected"

@@ -13,15 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from bridle.agent.runtime.agent_runtime import RuntimeRole, RuntimeState
 from bridle.agent.runtime.host import AgentRuntimeHost
 from bridle.agent.runtime.mailbox import AgentAddress, MailboxResult, MailEnvelope
-from bridle.agent.runtime.persistence import add_runtime_input_delivery
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 from bridle.agent.runtime.project_map_agent import ProjectMapAgent, ProjectMapAgentState
 from bridle.features.project_map.store import ProjectPlanStore
 from bridle.logging.facade import LoggingFacade
 from bridle.models.agent_runtime import RuntimeInputDeliveryRecord
+from bridle.models.project import ProjectRecord
+from bridle.models.project_session import ProjectSessionRecord
 from tests.agent.runtime.test_agent_runtime_host import _grant
 from tests.agent.runtime.test_change_outbox import CapturingSink
 from tests.agent.runtime.test_persistent_mailbox import MutableClock
+from tests.helpers.turns import create_queued_turn
 
 
 def _receipt_ids(store: ProjectPlanStore) -> set[str]:
@@ -318,22 +320,30 @@ async def test_map_transaction_failure_keeps_mail_and_marks_degraded(
     host, sessions = _host(db)
     parent_release = asyncio.Event()
     parent_started = asyncio.Event()
+    async with sessions() as session:
+        session.add(ProjectRecord(id=project_id, path=str(test_workspace), name="failure"))
+        session.add(
+            ProjectSessionRecord(
+                id="parent-session",
+                project_id=project_id,
+                project_path_snapshot=str(test_workspace),
+                title="parent work",
+                role="planning",
+                status="active",
+            )
+        )
+        await session.commit()
 
     async def parent_work(parent_handle) -> None:
         parent_started.set()
         await parent_release.wait()
         async with sessions() as session:
-            await add_runtime_input_delivery(
+            await create_queued_turn(
                 session,
-                message_id="parent-work-message",
-                session_message_id="parent-session-message",
-                project_id=project_id,
-                session_id="parent-session",
-                target_address=parent_handle.spec.address.to_uri(),
-                target_agent_id=parent_handle.spec.agent_id,
-                target_generation=parent_handle.spec.generation,
+                "parent-session",
+                content="parent work",
+                target=parent_handle.spec.address,
             )
-            await session.commit()
 
     parent_handle = await host.create_runtime(
         role=RuntimeRole.PARENT,
@@ -362,7 +372,7 @@ async def test_map_transaction_failure_keeps_mail_and_marks_degraded(
     async with sessions() as session:
         persisted_parent_work = await session.scalar(
             select(RuntimeInputDeliveryRecord).where(
-                RuntimeInputDeliveryRecord.message_id == "parent-work-message"
+                RuntimeInputDeliveryRecord.session_id == "parent-session"
             )
         )
     assert persisted_parent_work is not None

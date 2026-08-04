@@ -258,11 +258,15 @@ def test_mail_envelope_keeps_payload_separate_and_canonical() -> None:
 
 
 def test_mail_schema_v2_enforces_delivery_contract(test_workspace: Path) -> None:
-    from bridle.agent.runtime.project_storage import initialize_project_storage
+    from bridle.agent.runtime.project_storage import initialize_project_store
 
     project_root = test_workspace / "schema-v2"
     project_root.mkdir()
-    path = initialize_project_storage(project_root, project_id="project-1").mail_db
+    path = initialize_project_store(
+        project_root / ".bridle" / "mail.db",
+        store_kind="mail",
+        project_id="project-1",
+    )
 
     assert path.drive.upper() == "D:"
     with closing(sqlite3.connect(path)) as connection:
@@ -397,7 +401,7 @@ def test_mail_schema_v2_enforces_delivery_contract(test_workspace: Path) -> None
 
 
 def test_legacy_mail_schema_migrates_in_place_and_is_idempotent(test_workspace: Path) -> None:
-    from bridle.agent.runtime.project_storage import initialize_project_storage
+    from bridle.agent.runtime.project_storage import initialize_project_store
 
     project_root = test_workspace / "legacy-success"
     path = project_root / ".bridle" / "mail.db"
@@ -428,7 +432,7 @@ def test_legacy_mail_schema_migrates_in_place_and_is_idempotent(test_workspace: 
             "SELECT rootpage FROM sqlite_master WHERE name='mail_messages'"
         ).fetchone()[0]
 
-    initialize_project_storage(project_root, project_id="project-legacy")
+    initialize_project_store(path, store_kind="mail", project_id="project-legacy")
     with closing(sqlite3.connect(path)) as connection:
         rootpage_after = connection.execute(
             "SELECT rootpage FROM sqlite_master WHERE name='mail_messages'"
@@ -465,14 +469,14 @@ def test_legacy_mail_schema_migrates_in_place_and_is_idempotent(test_workspace: 
         )
 
     before_second_initialize = _schema_snapshot(path)
-    initialize_project_storage(project_root, project_id="project-legacy")
+    initialize_project_store(path, store_kind="mail", project_id="project-legacy")
     assert _schema_snapshot(path) == before_second_initialize
 
 
 def test_unsupported_legacy_mail_rows_leave_database_byte_identical(
     test_workspace: Path,
 ) -> None:
-    from bridle.agent.runtime.project_storage import ProjectStorageError, initialize_project_storage
+    from bridle.agent.runtime.project_storage import ProjectStorageError, initialize_project_store
 
     invalid_changes = (
         {"status": "failed"},
@@ -490,7 +494,7 @@ def test_unsupported_legacy_mail_rows_leave_database_byte_identical(
         before_snapshot = _schema_snapshot(path)
 
         with pytest.raises(ProjectStorageError, match="schema_migration_unsupported") as exc:
-            initialize_project_storage(project_root, project_id="project-legacy")
+            initialize_project_store(path, store_kind="mail", project_id="project-legacy")
 
         assert exc.value.error_code == "schema_migration_unsupported"
         assert path.read_bytes() == before_bytes
@@ -516,7 +520,7 @@ def test_unsupported_legacy_mail_rows_leave_database_byte_identical(
         before_snapshot = _schema_snapshot(path)
 
         with pytest.raises(ProjectStorageError, match="schema_migration_unsupported"):
-            initialize_project_storage(project_root, project_id="project-legacy")
+            initialize_project_store(path, store_kind="mail", project_id="project-legacy")
 
         assert path.read_bytes() == before_bytes
         assert _schema_snapshot(path) == before_snapshot

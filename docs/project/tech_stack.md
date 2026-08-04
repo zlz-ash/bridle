@@ -1,118 +1,83 @@
-<!-- SCOPE: Bridle 当前采用的运行时、框架、存储、测试与辅助技术 -->
+# 技术栈：Bridle
+
 <!-- DOC_KIND: reference -->
 <!-- DOC_ROLE: canonical -->
-<!-- READ_WHEN: 安装依赖、评估升级、排查版本兼容或选择实现入口时 -->
-<!-- SKIP_WHEN: 只需要业务需求或架构运行链路时 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json, backend/pyproject.toml, frontend/package.json -->
+<!-- PRIMARY_SOURCES: backend/pyproject.toml, frontend/package.json, backend/src/bridle/cli.py -->
 
-# 技术栈
+> **最后更新：** 2026-08-02
 
-## Quick Navigation
+## 核心技术
 
-| 类别 | 入口 |
-|---|---|
-| 后端 | [Backend Technologies](#backend-technologies) |
-| 前端 | [Frontend Technologies](#frontend-technologies) |
-| 数据库 | [Database](#database) |
-| 测试、容器与观测 | [Additional Technologies](#additional-technologies) |
-| 开发命令 | [Development Commands](#development-commands) |
-| 升级策略 | [Version and Upgrade Strategy](#version-and-upgrade-strategy) |
-
-## Agent Entry
-
-本文只记录 Context Store 已确认的技术与版本。未被 Context Store 固定的底层版本使用“随运行时提供”或“未在项目资料中固定”的中性描述，不推测精确版本。架构原因以 ADR 为准，命令以项目配置为准。
-
-## Backend Technologies
-
-| 技术 | 版本 | 用途 | 选择理由 | ADR |
-|---|---|---|---|---|
-| Python | `>=3.12` | 后端运行时 | async 生态、类型工具与项目本地 CLI 适合单 workspace 服务。 | [ADR-001](../reference/adrs/adr-001-fastapi-backend.md) |
-| FastAPI | `>=0.115` | REST API 与依赖注入边界 | Pydantic 集成和 async 路由适合按功能域组织接口。 | [ADR-001](../reference/adrs/adr-001-fastapi-backend.md) |
-| Uvicorn | `>=0.32` | ASGI server | 为 FastAPI 提供本地 loopback 服务入口。 | [ADR-001](../reference/adrs/adr-001-fastapi-backend.md) |
-| Pydantic | `>=2.10` | 请求、响应和配置校验 | 统一 schema 与结构化 validation error。 | [ADR-001](../reference/adrs/adr-001-fastapi-backend.md) |
-| Typer | `>=0.15` | `bridle` CLI | 用类型签名表达 workspace、host、port 等启动参数。 | [ADR-001](../reference/adrs/adr-001-fastapi-backend.md) |
-
-后端还使用 Rich、sse-starlette、python-dotenv、httpx、tree-sitter、tree-sitter-python 与 tree-sitter-typescript。Context Store 确认这些依赖存在，但没有固定其精确版本，因此本文不制造版本号。
-
-## Frontend Technologies
-
-| 技术 | 版本 | 用途 | 选择理由 | ADR |
-|---|---|---|---|---|
-| React | `18.3.1` | 项目地图、会话与检查器 UI | 组件组合与 hook 模型适合持续同步本地运行时状态。 | [ADR-003](../reference/adrs/adr-003-react-vite-frontend.md) |
-| TypeScript | `5.7.2` | 前端语言 | 为 API schema、地图层和 hook 状态提供静态约束。 | [ADR-003](../reference/adrs/adr-003-react-vite-frontend.md) |
-| Vite | `5.4.11` | 开发服务与构建 | 提供本地快速开发入口和 `/api` 代理。 | [ADR-003](../reference/adrs/adr-003-react-vite-frontend.md) |
-| TanStack React Query | `5.62.7` | 服务端状态 | 管理请求生命周期、缓存与失效，避免 UI 直接持有远端状态。 | [ADR-003](../reference/adrs/adr-003-react-vite-frontend.md) |
-| Vitest | `2.1.8` | jsdom 前端测试 | 与 Vite 配置和 TypeScript 模块边界一致。 | [ADR-003](../reference/adrs/adr-003-react-vite-frontend.md) |
-
-Axios、Geist Variable 与 Geist Mono Variable 也在前端依赖中；Context Store 未给出其精确版本。自定义 `brd-*` 组件系统位于 `frontend/src/components/ds`，token 位于 `frontend/src/styles/tokens`。
-
-## Database
-
-| 技术 | 版本 | 用途 | 选择理由 | ADR |
-|---|---|---|---|---|
-| SQLite | 随 Python 运行时提供，项目未单独固定 | workspace-local 数据库 | 单机、单 workspace 场景无需独立数据库服务，便于本地部署。 | [ADR-002](../reference/adrs/adr-002-local-sqlite-sqlalchemy.md) |
-| SQLAlchemy async | `>=2.0` | ORM 与异步数据访问 | 为 projects、project_sessions、project_messages 提供统一模型与会话边界。 | [ADR-002](../reference/adrs/adr-002-local-sqlite-sqlalchemy.md) |
-| aiosqlite | `>=0.20` | SQLite async driver | 使 FastAPI async 路由不需要同步数据库适配层。 | [ADR-002](../reference/adrs/adr-002-local-sqlite-sqlalchemy.md) |
-
-当前没有活动迁移工作流；启动使用 metadata creation 语义。Alembic 是后端依赖之一，但不能据此宣称迁移链已经启用。
-
-## Additional Technologies
-
-| 类别 | 技术与版本 | 用途 | 选择理由 |
-|---|---|---|---|
-| 后端测试 | pytest `>=8.0`、pytest-asyncio `>=0.25` | API、CLI、Agent、地图与容器合同测试 | 支持同步和 async 测试，并能按目录形成稳定门禁范围。 |
-| 前端测试 | Vitest `2.1.8`、Testing Library（版本未在 Context Store 固定） | hooks 与组件行为 | 从用户可观察行为验证 React 组件和同步逻辑。 |
-| 容器 | Linux runner 与 Docker（项目资料未固定 daemon 版本） | 真实镜像执行与 trusted evidence gate | 只有真实 daemon 能验证镜像身份、隔离和 evidence 链。 |
-| 可观测 | 结构化项目日志、Langfuse v4 adapter | 本地诊断与可选外部 trace | 保持业务控制面独立，同时允许审计关键阶段。 |
-| 代码分析 | tree-sitter Python/TypeScript bindings（版本未固定） | 项目地图代码实体与关系分析 | 支持多语言 AST 级索引。 |
-| 事件 | sse-starlette（版本未固定） | `/api/v1/events` server-sent events | 为浏览器提供单向实时事件通道。 |
-
-## Development Commands
-
-| 任务 | 命令 | 预期用途 |
+| 层 | 技术 | 当前约束 |
 |---|---|---|
-| 安装后端 | `python -m pip install -e backend` | 以 editable 模式安装 `bridle`。 |
-| 启动后端 | `bridle serve --workspace <path> --host 127.0.0.1 --port 8900` | 启动指定 workspace 的本地服务。 |
-| 后端测试 | `cd backend; pytest` | 运行完整后端 pytest。 |
-| 后端 lint | `cd backend; ruff check src tests` | 检查后端源码与测试。 |
-| 前端开发 | `cd frontend; npm run dev` | 启动 Vite 开发服务。 |
-| 前端构建 | `cd frontend; npm run build` | 类型检查并构建前端产物。 |
-| 前端测试 | `cd frontend; npm test -- --run` | 非 watch 模式运行 Vitest。 |
+| 后端运行时 | Python | `>=3.12` |
+| API | FastAPI / Uvicorn | `fastapi>=0.115`, `uvicorn>=0.32` |
+| Schema | Pydantic | `>=2.10` |
+| CLI | Typer / Rich | `typer>=0.15`, `rich>=13.0` |
+| 应用数据库 | SQLite / SQLAlchemy async / aiosqlite | `sqlalchemy>=2.0`, `aiosqlite>=0.20` |
+| 数据库工具 | Alembic | 依赖 `>=1.14`，但仓库没有活动迁移配置或迁移链 |
+| 事件 | sse-starlette | `>=2.1` |
+| HTTP | httpx | `>=0.28` |
+| 代码索引 | tree-sitter Python/TypeScript | `>=0.23` |
+| 观测 | 结构化日志 / Langfuse | `langfuse>=4,<5`，外部发送可选 |
+| 前端 | React / React DOM | `18.3.1` |
+| 构建 | TypeScript / Vite | `5.7.2` / `5.4.11` |
+| 服务端状态 | TanStack React Query | `5.62.7` |
+| API 客户端 | Axios | `1.7.9` |
+| 前端测试 | Vitest / Testing Library | `2.1.8` / `16.1.0` |
+| 后端测试 | pytest / pytest-asyncio | `>=8.0` / `>=0.25` |
 
-## Configuration
+前端依赖精确版本来自 `frontend/package.json`；可重复安装使用 `frontend/package-lock.json` 与 `npm ci`。后端使用声明下界，实际解析版本由安装环境决定。
 
-| 边界 | 主要变量 |
+## 开发命令
+
+| 任务 | 命令 |
+|---|---|
+| 安装后端 | `python -m pip install -e backend` |
+| 安装前端 | `cd frontend; npm ci` |
+| 启动后端 | `bridle serve --workspace <path>` |
+| 后端测试 | `cd backend; python -m pytest` |
+| 后端 lint | `cd backend; ruff check src tests` |
+| 前端开发 | `cd frontend; npm run dev` |
+| 前端构建 | `cd frontend; npm run build` |
+| 前端测试 | `cd frontend; npm test -- --run` |
+
+## CLI 命令树
+
+| 命令 | 运行边界 |
+|---|---|
+| `bridle serve` | 启动 loopback-only FastAPI 服务。 |
+| `bridle version` | 输出版本。 |
+| `bridle obs check` | 检查 Langfuse SDK/配置与观测适配。 |
+| `bridle code inspect` | 有界读取候选代码元数据。 |
+| `bridle code search` | 有界搜索候选代码。 |
+| `bridle code graph` | 读取有界代码图切片。 |
+| `bridle plan` | 通过共享 ControlService 查询计划。 |
+| `bridle agent` | 查询 Agent 工作流事件。 |
+| `bridle candidate` | 查询候选提交摘要。 |
+| `bridle verify` | 查询验证状态。 |
+
+`code/plan/agent/candidate/verify` 都要求 `--workspace/-w`，从 stdin 读取 JSON object；`--json` 输出单行机器 JSON。业务结果不是 `completed` 或输入非法时退出码为 `2`。`serve` 拒绝非 loopback 时退出码为 `3`。
+
+## 配置
+
+| 范围 | 变量 |
 |---|---|
 | Workspace | `BRIDLE_WORKSPACE` |
-| Agent | `BRIDLE_AGENT_PROVIDER`, `BRIDLE_AGENT_MODEL`, `BRIDLE_AGENT_API_KEY`, `BRIDLE_AGENT_BASE_URL`, `BRIDLE_AGENT_BETA_BASE_URL` |
+| Agent 基础配置 | `BRIDLE_AGENT_PROVIDER`, `BRIDLE_AGENT_MODEL`, `BRIDLE_AGENT_API_KEY`, `BRIDLE_AGENT_BASE_URL`, `BRIDLE_AGENT_BETA_BASE_URL` |
+| Agent 超时/工具 | `BRIDLE_AGENT_TIMEOUT_SECONDS`, `BRIDLE_DEEPSEEK_STRICT_TOOLS`, `BRIDLE_DEEPSEEK_MAX_WALL_SECONDS` |
+| Provider 熔断高级参数 | `BRIDLE_CIRCUIT_NON_RETRYABLE_MAX`, `BRIDLE_CIRCUIT_RETRYABLE_MAX`, `BRIDLE_CIRCUIT_TIMEOUT_MAX`, `BRIDLE_CIRCUIT_TEST_COMMAND_MAX` |
 | Observability | `BRIDLE_OBSERVABILITY_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` |
-| Network proxy | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` |
-| Container | `BRIDLE_CONTAINER_RUNNER`, `BRIDLE_CONTAINER_DRY_RUN` |
+| Container | `BRIDLE_CONTAINER_RUNNER`；其余 `BRIDLE_*` 容器变量多为受控内部协议，缺真实后端或不可变镜像时 fail closed |
+| Network | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` |
 
-配置文档和日志不得输出 API key、secret 或完整对话内容。本机需要网络下载或终端连接时使用项目约定的 `7890` 代理端口。
+生产 Agent provider 必须显式配置为 `deepseek` 或 `openai_compatible`；缺少 provider、类型不受支持或缺少 API key 时启动失败关闭。默认单次请求 timeout 为 120 秒，DeepSeek 整轮墙钟预算默认 300 秒。配置、日志、文档和 `.ai-dev` 均不得写入密钥值。
 
-## Version and Upgrade Strategy
+联网下载或终端外连使用本机 `http://127.0.0.1:7890` 代理；工作区位于 D 盘时，缓存、临时文件和持久化不能改写到 C 盘。
 
-| 策略 | 规则 |
-|---|---|
-| 已固定前端版本 | React、TypeScript、Vite、React Query 与 Vitest 升级时一起验证构建、hooks 和组件测试。 |
-| 后端下界 | Python、FastAPI、Uvicorn、Pydantic、Typer、SQLAlchemy、aiosqlite、pytest 与 pytest-asyncio 以声明下界为兼容基线。 |
-| 未固定依赖 | 不在文档中猜测版本；升级评估以实际依赖清单和安装解析结果为准。 |
-| 架构级升级 | 改变后端框架、数据库模型、前端框架、观测适配或容器信任边界时先更新对应 ADR。 |
-| 验证要求 | 只有实际运行构建或测试并保留记录后，才能在 [implementation_status.md](implementation_status.md) 标记 Verified。 |
+## 升级规则
 
-## Maintenance
-
-**Last Updated:** 2026-07-11
-
-**Update Triggers:**
-
-- 后端依赖下界、前端精确版本或 Node/Python 主版本变化。
-- 新增数据库、缓存、消息队列、搜索、文件存储或部署服务。
-- Docker、Langfuse、tree-sitter 或 SSE 从可选边界变成业务关键路径。
-
-**Verification:**
-
-- 版本只来自 Context Store 或当前依赖配置，不从记忆补全。
-- 每个核心技术说明用途、理由和适用 ADR。
-- 命令保持可复制；运行前仍按项目规则预估耗时。
+- 前端版本升级同时验证 `npm ci`、`npm run build` 和相关 Vitest。
+- 后端依赖升级运行目标测试、回归测试与 Ruff；不要把声明下界当作已安装版本。
+- 引入实际 Alembic 流程前必须新增迁移配置、版本脚本、升级/回滚测试与 ADR 更新。
+- 改变 FastAPI、React、SQLite、Langfuse 或 trusted container 边界时同步对应 ADR。

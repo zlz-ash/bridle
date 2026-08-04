@@ -107,7 +107,7 @@ def _docker_available() -> bool:
 
 def _read_image_metadata(image: str) -> dict:
     create_proc = subprocess.run(
-        ["docker", "create", image],
+        ["docker", "create", "--pull", "never", image],
         capture_output=True,
         text=True,
         timeout=60,

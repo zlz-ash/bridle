@@ -7,6 +7,7 @@ import logging
 import os
 import posixpath
 import subprocess
+import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -183,9 +184,76 @@ def _validate_sentinel_identity_pair(primary: dict[str, Any]) -> None:
                     )
 
 
+def validate_runtime_identity_and_rw_ownership(
+    primary: dict[str, Any],
+    *,
+    results_field: str,
+) -> None:
+    """Validate fixed container identity and recovered host ownership evidence."""
+    attack_uid = _require_int_value(primary.get("attack_uid"), field="attack_uid")
+    attack_gid = _require_int_value(primary.get("attack_gid"), field="attack_gid")
+    if (attack_uid, attack_gid) != (1000, 1000):
+        raise DockerEvidenceError(
+            "docker_evidence_primary_invalid",
+            detail="attack_identity:not_1000_1000",
+        )
+    results = primary.get(results_field)
+    if not isinstance(results, list) or not results:
+        raise DockerEvidenceError(
+            "docker_evidence_primary_invalid",
+            detail=f"{results_field}:shape",
+        )
+    for item in results:
+        if not isinstance(item, dict):
+            raise DockerEvidenceError(
+                "docker_evidence_primary_invalid",
+                detail=f"{results_field}:item_type",
+            )
+        if (
+            _require_int_value(item.get("uid"), field=f"{results_field}.uid") != 1000
+            or _require_int_value(item.get("gid"), field=f"{results_field}.gid") != 1000
+        ):
+            raise DockerEvidenceError(
+                "docker_evidence_primary_invalid",
+                detail=f"{results_field}:identity",
+            )
+    host_uid = _require_int_value(primary.get("host_uid"), field="host_uid")
+    host_gid = _require_int_value(primary.get("host_gid"), field="host_gid")
+    if host_uid < 0 or host_gid < 0:
+        raise DockerEvidenceError(
+            "docker_evidence_primary_invalid",
+            detail="host_identity:negative",
+        )
+    ownership = primary.get("rw_host_ownership")
+    if not isinstance(ownership, dict) or set(ownership) != set(RW_ROOT_NAMES):
+        raise DockerEvidenceError(
+            "docker_evidence_primary_invalid",
+            detail="rw_host_ownership:keys",
+        )
+    for root_name in RW_ROOT_NAMES:
+        item = ownership.get(root_name)
+        if not isinstance(item, dict):
+            raise DockerEvidenceError(
+                "docker_evidence_primary_invalid",
+                detail=f"rw_host_ownership.{root_name}:type",
+            )
+        owner_uid = _require_int_value(
+            item.get("uid"),
+            field=f"rw_host_ownership.{root_name}.uid",
+        )
+        owner_gid = _require_int_value(
+            item.get("gid"),
+            field=f"rw_host_ownership.{root_name}.gid",
+        )
+        if (owner_uid, owner_gid) != (host_uid, host_gid):
+            raise DockerEvidenceError(
+                "docker_evidence_primary_invalid",
+                detail=f"rw_host_ownership:{root_name}",
+            )
+
+
 def _validate_link_attack_primary(primary: dict[str, Any]) -> None:
-    if _require_int_value(primary.get("attack_uid"), field="attack_uid") != 1000:
-        raise DockerEvidenceError("docker_evidence_primary_invalid", detail="attack_uid:not_1000")
+    validate_runtime_identity_and_rw_ownership(primary, results_field="attack_results")
     _require_approved_command("link_attack", primary)
     _require_nonempty_str(primary.get("container_id"), field="container_id")
     _require_nonempty_str(primary.get("it_run_id"), field="it_run_id")
@@ -229,8 +297,7 @@ def _validate_link_attack_primary(primary: dict[str, Any]) -> None:
 
 
 def _validate_chmod_poison_primary(primary: dict[str, Any]) -> None:
-    if _require_int_value(primary.get("attack_uid"), field="attack_uid") != 1000:
-        raise DockerEvidenceError("docker_evidence_primary_invalid", detail="attack_uid:not_1000")
+    validate_runtime_identity_and_rw_ownership(primary, results_field="chmod_results")
     _require_approved_command("chmod_poison", primary)
     _require_nonempty_str(primary.get("container_id"), field="container_id")
     _require_nonempty_str(primary.get("it_run_id"), field="it_run_id")
@@ -546,6 +613,7 @@ def flush_session_evidence(*, pytest_exitstatus: int | None = None) -> Path | No
         "complete": True,
         "status": summary_status,
         "session_id": _SESSION["session_id"],
+        "platform": "linux" if sys.platform.startswith("linux") else sys.platform,
         "github_sha": _SESSION["github_sha"],
         "source_digest": _SESSION["source_digest"],
         "recorded_at": datetime.now(tz=UTC).isoformat(),
@@ -660,6 +728,8 @@ def validate_session_summary(
         raise DockerEvidenceError("docker_evidence_version_mismatch")
     if payload.get("producer") != PRODUCER_VERSION:
         raise DockerEvidenceError("docker_evidence_producer_mismatch")
+    if payload.get("platform") != "linux":
+        raise DockerEvidenceError("docker_evidence_linux_platform_required")
     if payload.get("complete") is not True:
         raise DockerEvidenceError("docker_evidence_incomplete")
 

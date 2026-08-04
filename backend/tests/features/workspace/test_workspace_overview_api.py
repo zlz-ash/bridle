@@ -1,8 +1,26 @@
 """Workspace overview API tests."""
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from httpx import AsyncClient
+import pytest_asyncio
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from bridle.config import WorkspaceConfig
+from bridle.features.workspace.files_controller import router as workspace_router
+
+
+@pytest_asyncio.fixture
+async def client(test_workspace: Path) -> AsyncIterator[AsyncClient]:
+    app = FastAPI()
+    app.state.workspace_config = WorkspaceConfig(test_workspace)
+    app.include_router(workspace_router, prefix="/api/v1")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as test_client:
+        yield test_client
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from bridle.observability.schema import GenerationRecord, ToolCallRecord
+from bridle.observability.schema import (
+    DeliveryResult,
+    GenerationRecord,
+    ObservabilityDeliveryError,
+    ObservabilityStatus,
+    ToolCallRecord,
+)
 
 
 @dataclass
@@ -45,5 +51,23 @@ class NoopObservabilityAdapter:
     def record_tool_call(self, record: ToolCallRecord) -> None:
         _ = record
 
-    def flush(self) -> None:
-        return
+    def record_event(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    def status(self) -> ObservabilityStatus:
+        return ObservabilityStatus(mode="off", status="off", pending_count=0)
+
+    def replay_pending(self, *, fail_closed: bool = False) -> DeliveryResult:
+        _ = fail_closed
+        return DeliveryResult(status="off", pending_count=0)
+
+    def flush(self, *, fail_closed: bool = False) -> DeliveryResult:
+        _ = fail_closed
+        return DeliveryResult(status="off", pending_count=0)
+
+    def local_observation_count(self, trace_id: str) -> int:
+        _ = trace_id
+        return 0
+
+    def verify_trace(self, *_args: Any, **_kwargs: Any) -> None:
+        raise ObservabilityDeliveryError("observability_mode_off")

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typer.testing import CliRunner
 
-from bridle.agent.tools.registry import AgentToolRegistry
+from bridle.agent.tools.catalog import BASE_TOOL_NAMES
 from bridle.cli import app
 
 
@@ -20,8 +20,9 @@ def test_cli_exposes_only_thin_service_adapters() -> None:
     forbidden_cli = ("patch", "apply-diff", "run-command")
     assert not any(command in root.output or command in code.output for command in forbidden_cli)
 
-    names = {item.name for item in AgentToolRegistry.tool_descriptors()}
-    assert {"run_command", "report_blocked", "web_search"} <= names
+    names = set(BASE_TOOL_NAMES)
+    assert names == {"run_command", "report_blocked"}
+    assert "web_search" not in names
     assert not {
         "read_allowed_file",
         "grep_code",

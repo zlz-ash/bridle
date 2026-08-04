@@ -1,0 +1,88 @@
+{
+  "batch_id": "BATCH-CONTEXT-WINDOW-V1",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/agent/context/test_context_template.py",
+        "untraced-changed-file:backend/tests/agent/memory/test_short_term_memory.py"
+      ]
+    },
+    {
+      "action": "map affected tests into the current test contract",
+      "category": "test-contract",
+      "code": "TEST_CONTRACT_MAPPING_MISSING",
+      "fixable": true,
+      "reasons": [
+        "test-contract-mapping-missing"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "ed3353ba08716b4a1f3c33ce3d1a2add57674110",
+  "gate_hash": "192ca28fa54a1443f9bd89dd882f980b01c99e70553365fb49de498e871effef",
+  "head_sha": "ed3353ba08716b4a1f3c33ce3d1a2add57674110",
+  "impact_fingerprint": "d4d33f37de3a0432ed54f22912b99256b47ac1b254afa209b3cf625cfc38fa8b",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "55d8ac8e039ff508d140af4f7d3c5a85d4ffeccf655464b111a577c5eebd2d99",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-CONTEXT-WINDOW-V1/192ca28fa54a1443f9bd89dd882f980b01c99e70553365fb49de498e871effef.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/agent/context/test_context_template.py",
+        "untraced-changed-file:backend/tests/agent/memory/test_short_term_memory.py"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "map affected tests into the current test contract",
+      "id": "impact-remediation:test_contract_mapping_missing",
+      "reason_codes": [
+        "test-contract-mapping-missing"
+      ],
+      "target": "test-contract"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

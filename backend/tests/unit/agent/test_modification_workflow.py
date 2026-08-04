@@ -14,7 +14,7 @@ from bridle.agent.runtime.modification_workflow import (
 )
 from bridle.api.errors import ConflictError
 from bridle.features.project_map.service import ProjectMapService
-from bridle.features.project_map.store import ProjectPlanStore
+from bridle.features.project_map.store import SCHEMA_VERSION, ProjectPlanStore
 from tests.helpers.modification_workflow import freeze_test_contract_for_workflow
 
 
@@ -272,4 +272,4 @@ async def test_store_for_migrates_existing_plan_database(
         "verification_runs",
     } <= tables
     assert "test_contract_version" in workflow_columns
-    assert schema_version == "8"
+    assert schema_version == SCHEMA_VERSION

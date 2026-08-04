@@ -28,6 +28,9 @@ export class ApiError extends Error {
 }
 
 export function parseApiError(err: unknown): ApiError {
+  if (axios.isCancel(err)) {
+    return new ApiError('Request cancelled', 'request_cancelled', 0);
+  }
   if (err instanceof AxiosError) {
     const resp = err.response;
     if (resp?.data && typeof resp.data === 'object') {

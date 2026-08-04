@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 STANDARD_IDENTITY_FIELDS = frozenset({
+    "app_instance_id",
     "trace_id",
     "message_id",
     "project_id",
@@ -50,6 +51,7 @@ CORE_EVENT_PREFIXES = (
 
 @dataclass(frozen=True)
 class ObservabilityContext:
+    app_instance_id: str | None = None
     trace_id: str | None = None
     message_id: str | None = None
     project_id: str | None = None
@@ -90,7 +92,6 @@ class PromptLineage:
         return {
             "prompt_name": self.prompt_name,
             "prompt_version": self.prompt_version,
-            "prompt_inputs": self.prompt_inputs,
             "rendered_messages_count": len(self.rendered_messages),
         }
 
@@ -118,3 +119,33 @@ class ToolCallRecord:
     status: str = "completed"
     error_code: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ObservabilityStatus:
+    mode: str
+    status: str
+    pending_count: int
+    last_error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    status: str
+    pending_count: int
+    exported_count: int = 0
+    last_error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class TraceVerificationResult:
+    trace_id: str
+    local_observation_count: int
+    remote_observation_count: int
+    verified: bool = True
+
+
+class ObservabilityDeliveryError(RuntimeError):
+    def __init__(self, code: str, message: str | None = None) -> None:
+        self.code = code
+        super().__init__(message or code)

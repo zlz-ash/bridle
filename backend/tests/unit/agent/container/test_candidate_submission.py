@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from bridle.agent.container.candidate_contract import compute_patches
 from bridle.agent.container.candidate_service import CandidateExecutionService
 from bridle.agent.runtime.change_outbox import (
@@ -11,6 +9,7 @@ from bridle.agent.runtime.change_outbox import (
     ChangeCorrelation,
     ChangeOutbox,
 )
+from tests.helpers.app_factory import TEST_AGENT_IMAGE_DIGEST
 
 
 def _prepare_candidate(root: Path):
@@ -23,7 +22,7 @@ def _prepare_candidate(root: Path):
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    service = CandidateExecutionService(root)
+    service = CandidateExecutionService(root, image_ref=TEST_AGENT_IMAGE_DIGEST)
     setup = service.prepare_from_snapshot(
         {
             "module_id": "module-submission",
@@ -67,7 +66,10 @@ def test_submission_revision_and_atomic_publish_lifecycle(test_workspace: Path) 
     assert second.submission_id != first.submission_id
     assert second.candidate_tree_hash != first.candidate_tree_hash
 
-    restarted = CandidateExecutionService(test_workspace)
+    restarted = CandidateExecutionService(
+        test_workspace,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    )
     third = restarted.freeze_submission(setup)
     assert third.revision == 3
     assert restarted.load_submission(setup, third.submission_id) == third

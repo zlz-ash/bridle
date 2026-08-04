@@ -3,39 +3,62 @@ import hashlib
 import json
 import sqlite3
 import threading
-from contextlib import closing
+from collections.abc import AsyncGenerator
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import bridle.agent.container.backend as container_backend_module
 import bridle.agent.runtime.gateway as gateway_module
 import bridle.logging.facade as logging_facade_module
+import bridle.observability.facade as observability_facade_module
 from bridle.agent.container.boundary import compute_boundary_fingerprint
 from bridle.agent.container.candidate_service import CandidateExecutionService
-from bridle.agent.container.container_service import configure_runner
-from bridle.agent.container.image_identity import resolve_image_identity
+from bridle.agent.container.image_identity import require_immutable_image_reference
 from bridle.agent.context.template import ContextTemplateBuilder
 from bridle.agent.providers.agent_provider import AgentProviderFactory
 from bridle.agent.providers.deepseek_agent_provider import (
     DeepSeekAgentProvider,
-    DeepSeekProviderError,
 )
+from bridle.agent.runtime.host import AgentRuntimeHost
 from bridle.agent.runtime.mailbox import MailboxResult
 from bridle.agent.runtime.modification_workflow import (
     ModificationState,
     ModificationWorkflow,
 )
-from bridle.agent.runtime.project_registry import reset_project_runtime_registry_for_tests
-from bridle.agent.runtime.schemas import AgentProposalSchema
+from bridle.agent.runtime.schemas import (
+    AgentProposalSchema,
+    ExecutingProposalSchema,
+    MappingProposalSchema,
+    PlanningProposalSchema,
+    SidecarProposalSchema,
+)
 from bridle.agent.tools.registry import AgentToolRegistry
+from bridle.database import configure_sqlite_engine
+from bridle.features.project_map.patch_schemas import PlanPatchSchema
 from bridle.features.project_map.store import ProjectPlanStore
 from bridle.features.sessions.service import ProjectSessionService
 from bridle.logging.facade import LoggingFacade
 from bridle.logging.schema import LogEvent
 from bridle.models.agent_runtime import (
     AgentRuntimeRecord,
+    RuntimeChildAttemptReceiptRecord,
+    RuntimeInputDeliveryRecord,
     RuntimeInputResultRecord,
+)
+from bridle.models.base import Base
+from tests.helpers.app_factory import TEST_AGENT_IMAGE_DIGEST, create_test_app
+from tests.helpers.gateway import (
+    gateway_for_client,
+    install_container_runner_for_client,
+    restart_gateway_for_client,
+    submit_turn_and_wait,
 )
 from tests.helpers.verification_fixtures import (
     PassingStructuredRunner,
@@ -44,8 +67,104 @@ from tests.helpers.verification_fixtures import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _use_test_container_image_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        container_backend_module,
+        "resolve_image_identity",
+        require_immutable_image_reference,
+    )
+
+
 def _hash_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _child_attempt_bundle(store: ProjectPlanStore, node_id: str) -> dict:
+    matches = [
+        item
+        for item in store.list_child_attempts_for_recovery()
+        if item["attempt"]["node_id"] == node_id
+    ]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+async def _finalized_attempt_receipts(
+    db,
+    *attempt_ids: str,
+) -> dict[str, RuntimeChildAttemptReceiptRecord]:
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    async with sessions() as read_db:
+        records = (
+            await read_db.execute(
+                select(RuntimeChildAttemptReceiptRecord).where(
+                    RuntimeChildAttemptReceiptRecord.attempt_id.in_(attempt_ids)
+                )
+            )
+        ).scalars().all()
+    return {record.attempt_id: record for record in records}
+
+
+@pytest_asyncio.fixture
+async def recovery_client(
+    recovery_db_path: Path,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncGenerator[
+    tuple[
+        AsyncClient,
+        AsyncSession,
+        async_sessionmaker[AsyncSession],
+    ],
+    None,
+]:
+    """Use one D-drive SQLite database across real gateway restarts."""
+    engine = configure_sqlite_engine(
+        create_async_engine(
+            f"sqlite+aiosqlite:///{recovery_db_path.as_posix()}",
+            echo=False,
+        )
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace,
+        session_factory=sessions,
+    )
+    transport = ASGITransport(app=app)
+    try:
+        async with (
+            sessions() as db,
+            app.router.lifespan_context(app),
+            AsyncClient(transport=transport, base_url="http://test") as client,
+        ):
+            yield client, db, sessions
+    finally:
+        await engine.dispose()
+
+
+async def _execute_tool(
+    registry: AgentToolRegistry,
+    tool_name: str,
+    arguments: dict,
+    *,
+    tool_call_id: str,
+) -> dict:
+    result = await registry.execute(
+        tool_name,
+        arguments,
+        tool_call_id=tool_call_id,
+    )
+    if result.get("status") != "completed":
+        raise AssertionError(result)
+    return result
 
 
 async def _open_ready_project(client, root: Path) -> dict:
@@ -59,9 +178,101 @@ async def _open_ready_project(client, root: Path) -> dict:
     return project
 
 
-async def _restart_gateway_for_test() -> None:
-    await gateway_module.shutdown_gateway_runtimes()
-    reset_project_runtime_registry_for_tests()
+async def _open_execution_ready_session(
+    client,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[dict, dict, ProjectPlanStore]:
+    source = root / "src" / "atomic.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    test_file = root / "tests" / "test_atomic.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_atomic():\n    assert True\n", encoding="utf-8")
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Execution boundary"},
+        )
+    ).json()
+
+    class _PlanningProvider:
+        name = "execution-boundary-planner"
+
+        def __init__(self, registry: AgentToolRegistry) -> None:
+            self._registry = registry
+
+        async def generate(self, context):
+            assert context.role == "planning"
+            await _execute_tool(
+                self._registry,
+                "patch_plan_nodes",
+                {
+                    "add_nodes": [
+                        {
+                            "id": "atomic-node",
+                            "title": "Atomic node",
+                            "goal": "Exercise the frozen candidate boundary",
+                            "node_type": "code_change",
+                            "module_id": "atomic-module",
+                            "files": ["src/atomic.py"],
+                            "tests": ["pytest tests/test_atomic.py -q"],
+                        }
+                    ]
+                },
+                tool_call_id="execution-boundary-plan",
+            )
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary="execution boundary planned",
+                orchestration_summary="execution boundary planned",
+            )
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        lambda _context=None, **kwargs: _PlanningProvider(kwargs["tool_registry"]),
+    )
+    planned = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "plan execution boundary"},
+    )
+    assert planned.status_code == 201, planned.text
+    store = ProjectPlanStore(root, project_id=project["id"])
+    snapshot = store.module_execution_snapshot("atomic-node")
+    workflow = ModificationWorkflow(store)
+    contract = freeze_contract_for_candidate_identity(
+        workflow,
+        "atomic-node",
+        project_root=root,
+        test_commands=list(snapshot["test_commands"]),
+        test_paths=[item["path"] for item in snapshot["test_entities"]],
+        map_seq=store.latest_change_seq(),
+        boundary_fingerprint=compute_boundary_fingerprint(
+            module_id=str(snapshot["module_id"]),
+            implementation_entities=list(snapshot["implementation_entities"]),
+            test_entities=list(snapshot["test_entities"]),
+            interfaces=list(snapshot.get("interfaces") or []),
+            readonly_files=[],
+            test_dir=snapshot.get("test_dir"),
+        ),
+        image_version=TEST_AGENT_IMAGE_DIGEST,
+    )
+    advance_to_implementing(workflow, "atomic-node", contract)
+    changed = await client.post(
+        f"/api/v1/sessions/{session['id']}/role",
+        json={"role": "executing", "actor": "user", "confirmed": True},
+    )
+    assert changed.status_code == 200, changed.text
+    return project, session, store
+
+
+async def _restart_gateway_for_test(client, db):
+    return await restart_gateway_for_client(client, db)
 
 
 class _CaptureProvider:
@@ -69,38 +280,81 @@ class _CaptureProvider:
 
     name = "capture"
 
-    def __init__(self, captured: list, handlers: dict, tool_results: list) -> None:
+    def __init__(
+        self,
+        captured: list,
+        registry: AgentToolRegistry,
+        tool_results: list,
+    ) -> None:
         self._captured = captured
-        self._handlers = handlers
+        self._registry = registry
         self._tool_results = tool_results
 
     async def generate(self, context):
         """Capture one bounded runtime context; provider input exits as a valid proposal response."""
         self._captured.append(context)
         if len(self._captured) == 1:
-            self._tool_results.append(await self._handlers["read_project_map"]({"mode": "overview"}))
-            self._tool_results.append(await self._handlers["patch_plan_nodes"]({
-                "add_nodes": [{
-                    "id": "planned-node",
-                    "title": "Planned node",
-                    "goal": "Implement the planned node",
-                    "node_type": "code_change",
-                    "files": ["src/example.py"],
-                    "tests": ["pytest tests/test_example.py -q"],
-                }, {
-                    "id": "child-node",
-                    "title": "Child node",
-                    "goal": "Map one child task",
-                    "node_type": "research",
-                    "files": [],
-                    "tests": [],
-                }],
-            }))
             self._tool_results.append(
-                await self._handlers["dispatch_child_agent"](
-                    {"node_id": "child-node", "target_role": "mapping"}
+                await _execute_tool(
+                    self._registry,
+                    "read_project_map",
+                    {"mode": "overview"},
+                    tool_call_id="capture-read-map",
                 )
             )
+            self._tool_results.append(
+                await _execute_tool(
+                    self._registry,
+                    "patch_plan_nodes",
+                    {
+                        "add_nodes": [
+                            {
+                                "id": "planned-node",
+                                "title": "Planned node",
+                                "goal": "Implement the planned node",
+                                "node_type": "code_change",
+                                "module_id": "planned-module",
+                                "files": ["src/example.py"],
+                                "tests": ["pytest tests/test_example.py -q"],
+                            },
+                            {
+                                "id": "child-node",
+                                "title": "Child node",
+                                "goal": "Map one child task",
+                                "node_type": "research",
+                                "files": [],
+                                "tests": [],
+                            },
+                        ],
+                    },
+                    tool_call_id="capture-patch-plan",
+                )
+            )
+            self._tool_results.append(
+                await _execute_tool(
+                    self._registry,
+                    "dispatch_child_agent",
+                    {"node_id": "child-node", "target_role": "mapping"},
+                    tool_call_id="capture-dispatch-child",
+                )
+            )
+            child_attempt_id = str(self._tool_results[2]["attempt_id"])
+            for delivery_attempt in range(1, 4):
+                awaited = await self._registry.execute(
+                    "await_child_result",
+                    {"attempt_id": child_attempt_id},
+                    tool_call_id=f"capture-await-child-{delivery_attempt}",
+                )
+                self._tool_results.append(awaited)
+                if str(awaited.get("attempt_id", "")) == child_attempt_id:
+                    break
+                if not awaited.get("retryable") or delivery_attempt == 3:
+                    raise RuntimeError(
+                        str(
+                            awaited.get("error_code")
+                            or "child_result_delivery_failed"
+                        )
+                    )
         else:
             candidate_root = Path(
                 context.tool_capabilities["sandbox"]["workspace_root"]
@@ -109,10 +363,22 @@ class _CaptureProvider:
                 "VALUE = 1\n",
                 encoding="utf-8",
             )
-        return AgentProposalSchema(
+        if context.role == "planning":
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary=f"reply-{len(self._captured)}",
+                orchestration_summary="plan nodes and one mapping child dispatched",
+                child_attempt_ids=[self._tool_results[2]["attempt_id"]],
+            )
+        assert context.role == "executing"
+        return ExecutingProposalSchema(
+            role="executing",
             terminal_status="completed",
             reason="",
             summary=f"reply-{len(self._captured)}",
+            tests_to_run=list(context.tests),
         )
 
 
@@ -125,14 +391,25 @@ class _RenderedContextProvider:
         self,
         captured: list[dict],
         proposal: AgentProposalSchema | None = None,
+        *,
+        registry: AgentToolRegistry | None = None,
     ) -> None:
         self._captured = captured
         self._proposal = proposal
+        self._registry = registry
 
     async def generate(self, context):
         child_results = list(context.tool_capabilities.get("child_agent_results", []))
         builder = ContextTemplateBuilder(
             context,
+            tool_context=(
+                []
+                if self._registry is None
+                else [
+                    definition.descriptor.model_dump()
+                    for definition in self._registry.available_tool_definitions()
+                ]
+            ),
             child_agent_results=child_results,
         )
         messages = builder.build_messages()
@@ -143,10 +420,12 @@ class _RenderedContextProvider:
         })
         if self._proposal is not None:
             return self._proposal
-        return AgentProposalSchema(
+        return PlanningProposalSchema(
+            role="planning",
             terminal_status="completed",
             reason="",
             summary=f"reply-{len(self._captured)}",
+            orchestration_summary="rendered planning context captured",
         )
 
 
@@ -176,19 +455,31 @@ class _DispatchProvider:
 
     def __init__(
         self,
-        handlers: dict,
+        registry: AgentToolRegistry,
         node_ids: tuple[str, ...],
         *,
         dispatched: asyncio.Event | None = None,
         release: asyncio.Event | None = None,
+        await_results: list[dict] | None = None,
     ) -> None:
-        self._handlers = handlers
+        self._registry = registry
         self._node_ids = node_ids
         self._dispatched = dispatched
         self._release = release
+        self._await_results = await_results
 
-    async def generate(self, _context):
-        await self._handlers["patch_plan_nodes"](
+    async def generate(self, context):
+        if context.role == "mapping":
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="mapping child completed",
+            )
+        assert context.role == "planning"
+        await _execute_tool(
+            self._registry,
+            "patch_plan_nodes",
             {
                 "add_nodes": [
                     {
@@ -201,17 +492,50 @@ class _DispatchProvider:
                     }
                     for node_id in self._node_ids
                 ]
-            }
+            },
+            tool_call_id="dispatch-provider-patch",
         )
+        attempt_ids: list[str] = []
         for node_id in self._node_ids:
-            await self._handlers["dispatch_child_agent"](
-                {"node_id": node_id, "target_role": "mapping"}
+            dispatched = await _execute_tool(
+                self._registry,
+                "dispatch_child_agent",
+                {"node_id": node_id, "target_role": "mapping"},
+                tool_call_id=f"dispatch-provider-{node_id}",
             )
+            attempt_ids.append(str(dispatched["attempt_id"]))
         if self._dispatched is not None:
             self._dispatched.set()
         if self._release is not None:
             await self._release.wait()
-        return AgentProposalSchema(summary="dispatched")
+        for attempt_id in attempt_ids:
+            for delivery_attempt in range(1, 4):
+                awaited = await self._registry.execute(
+                    "await_child_result",
+                    {"attempt_id": attempt_id},
+                    tool_call_id=(
+                        f"dispatch-provider-await-{attempt_id}-{delivery_attempt}"
+                    ),
+                )
+                if self._await_results is not None:
+                    self._await_results.append(dict(awaited))
+                if str(awaited.get("attempt_id", "")) == attempt_id:
+                    break
+                if not awaited.get("retryable") or delivery_attempt == 3:
+                    raise RuntimeError(
+                        str(
+                            awaited.get("error_code")
+                            or "child_result_delivery_failed"
+                        )
+                    )
+        return PlanningProposalSchema(
+            role="planning",
+            terminal_status="completed",
+            reason="",
+            summary="dispatched",
+            orchestration_summary="mapping child attempts dispatched",
+            child_attempt_ids=attempt_ids,
+        )
 
 
 class _InstructionProvider:
@@ -221,9 +545,16 @@ class _InstructionProvider:
         self._instruction = instruction
         self._execution_order = execution_order
 
-    async def generate(self, _context):
+    async def generate(self, context):
+        assert context.role == "planning"
         self._execution_order.append(self._instruction)
-        return AgentProposalSchema(summary=f"reply:{self._instruction}")
+        return PlanningProposalSchema(
+            role="planning",
+            terminal_status="completed",
+            reason="",
+            summary=f"reply:{self._instruction}",
+            orchestration_summary="scripted planning turn completed",
+        )
 
 
 class _EventSink:
@@ -232,6 +563,59 @@ class _EventSink:
 
     def emit(self, event: LogEvent) -> None:
         self.events.append(event)
+
+
+class _ObservedTrace:
+    def __init__(
+        self,
+        owner: "_ObservabilitySpy",
+        name: str,
+        metadata: dict[str, object],
+    ) -> None:
+        self._owner = owner
+        self.name = name
+        self.metadata = metadata
+        self.trace_id = str(metadata.get("trace_id") or f"spy-{name}")
+
+    def end(
+        self,
+        *,
+        status: str = "completed",
+        error_code: str | None = None,
+    ) -> None:
+        self._owner.events.append(
+            ("trace.end", self.name, status, error_code, dict(self.metadata))
+        )
+
+
+class _ObservabilitySpy:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, str, str | None, dict[str, object]]] = []
+
+    @contextmanager
+    def bind_context(self, context):
+        from bridle.observability.context import (
+            active_observability_facade_scope,
+            obs_context_scope,
+        )
+
+        with obs_context_scope(context), active_observability_facade_scope(self):
+            yield
+
+    def start_trace(self, name: str, **metadata: object) -> _ObservedTrace:
+        self.events.append(("trace.start", name, "started", None, dict(metadata)))
+        return _ObservedTrace(self, name, dict(metadata))
+
+    def record_log_event(self, event: LogEvent) -> None:
+        self.events.append(
+            (
+                "log",
+                event.action,
+                event.status,
+                event.error_code,
+                event.to_dict(),
+            )
+        )
 
 
 class _AdmissionEventSink(_EventSink):
@@ -256,8 +640,8 @@ async def test_gateway_context_is_incremental_complete_and_deduplicated(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", None)
+    gateway = await _restart_gateway_for_test(client, db)
+    monkeypatch.setattr(gateway, "_session_memory_manager", None)
     root = test_workspace / "incremental-rendered-context"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -271,11 +655,20 @@ async def test_gateway_context_is_incremental_complete_and_deduplicated(
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _RenderedContextProvider(captured)
+        registry = kwargs["tool_registry"]
+        assert isinstance(registry, AgentToolRegistry)
+        assert "runtime_tool_handlers" not in kwargs
+        assert "test_backend" not in kwargs
+        return _RenderedContextProvider(captured, registry=registry)
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    first = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    first = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "first request"},
     )
     assert first.status_code == 201, first.text
@@ -285,14 +678,10 @@ async def test_gateway_context_is_incremental_complete_and_deduplicated(
     async def forbidden_history(*_args, **_kwargs):
         raise AssertionError("hot path must not read full message history")
 
-    async def forbidden_checkpoint(*_args, **_kwargs):
-        raise AssertionError("hot path must not re-read checkpoint or delta")
-
     monkeypatch.setattr(ProjectSessionService, "list_messages", forbidden_history)
-    monkeypatch.setattr(ProjectSessionService, "get_memory_checkpoint", forbidden_checkpoint)
-    monkeypatch.setattr(ProjectSessionService, "list_messages_after", forbidden_checkpoint)
-    second = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    second = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "second request"},
     )
     assert second.status_code == 201, second.text
@@ -320,13 +709,13 @@ async def test_gateway_context_is_incremental_complete_and_deduplicated(
 
 
 @pytest.mark.asyncio
-async def test_gateway_serializes_context_construction_for_concurrent_session_turns(
+async def test_gateway_rejects_second_active_turn_without_persisting_context(
     client,
     db,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
+    await _restart_gateway_for_test(client, db)
     root = test_workspace / "concurrent-context-order"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -336,17 +725,6 @@ async def test_gateway_serializes_context_construction_for_concurrent_session_tu
             json={"project_id": project["id"], "title": "Concurrent context order"},
         )
     ).json()
-    manager = gateway_module.SessionMemoryWindowManager(
-        budget=100_000,
-        recent_window=20,
-    )
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", manager)
-    sink = _AdmissionEventSink(session["id"])
-    monkeypatch.setattr(
-        logging_facade_module,
-        "_global_facade",
-        LoggingFacade(sinks=[sink]),
-    )
     captured: list[dict] = []
     first_provider_entered = asyncio.Event()
     release_first = asyncio.Event()
@@ -359,114 +737,44 @@ async def test_gateway_serializes_context_construction_for_concurrent_session_tu
             release_first,
         )
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    session_factory = gateway_module.async_sessionmaker(db.bind, expire_on_commit=False)
-
-    async def observe_fixed_or_legacy_interleaving() -> tuple[str, str | None]:
-        while True:
-            if sink.admission_waiting.is_set():
-                return "admission", None
-            workers = [
-                worker
-                for worker in gateway_module._parent_workers.values()
-                if worker.session_id == session["id"]
-            ]
-            queued_ids = [
-                message_id
-                for worker in workers
-                for message_id in worker._jobs
-            ]
-            if queued_ids:
-                return "legacy-parent-queue", queued_ids[0]
-            await asyncio.sleep(0)
-
-    async with session_factory() as first_db, session_factory() as second_db:
-        first_turn = asyncio.create_task(
-            gateway_module.AgentGateway.converse(
-                first_db,
-                session["id"],
-                "concurrent-user-1",
-            )
-        )
-        await asyncio.wait_for(first_provider_entered.wait(), timeout=5)
-        second_turn = asyncio.create_task(
-            gateway_module.AgentGateway.converse(
-                second_db,
-                session["id"],
-                "concurrent-user-2",
-            )
-        )
-        try:
-            interleaving, queued_user_id = await asyncio.wait_for(
-                observe_fixed_or_legacy_interleaving(),
-                timeout=5,
-            )
-            before_release = await ProjectSessionService.list_messages(db, session["id"])
-            queued_ids = {
-                message_id
-                for worker in gateway_module._parent_workers.values()
-                if worker.session_id == session["id"]
-                for message_id in worker._jobs
-            }
-            if interleaving == "admission":
-                assert all(
-                    message.content != "concurrent-user-2"
-                    for message in before_release
-                )
-                assert queued_user_id is None
-                assert all(
-                    message.id not in queued_ids
-                    for message in before_release
-                    if message.content == "concurrent-user-2"
-                )
-            else:
-                assert queued_user_id is not None
-                assert queued_user_id in queued_ids
-        finally:
-            release_first.set()
-
-        first_reply, second_reply = await asyncio.wait_for(
-            asyncio.gather(first_turn, second_turn),
-            timeout=5,
-        )
-
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     try:
-        assert [first_reply.content, second_reply.content] == ["reply-1", "reply-2"]
+        first = await client.post(
+            f"/api/v1/sessions/{session['id']}/turns",
+            json={"content": "concurrent-user-1", "idempotency_key": "first"},
+        )
+        assert first.status_code == 202, first.text
+        await asyncio.wait_for(first_provider_entered.wait(), timeout=5)
+        second = await client.post(
+            f"/api/v1/sessions/{session['id']}/turns",
+            json={"content": "concurrent-user-2", "idempotency_key": "second"},
+        )
+        assert second.status_code == 409, second.text
+        assert second.json()["code"] == "session_turn_in_progress"
+        release_first.set()
+        task = gateway_for_client(client)._turn_tasks[first.json()["turn_id"]]
+        await asyncio.wait_for(asyncio.shield(task), timeout=5)
+
         first_context = captured[0]["context"]
-        second_context = captured[1]["context"]
         assert first_context.instruction == "concurrent-user-1"
         assert all(
             message.get("content") != "concurrent-user-2"
             for message in first_context.short_term_memory
         )
-        assert second_context.instruction == "concurrent-user-2"
-        assert [
-            (message.get("role"), message.get("content"))
-            for message in second_context.short_term_memory
-        ] == [
-            ("user", "concurrent-user-1"),
-            ("assistant", "reply-1"),
-        ]
 
         history = await ProjectSessionService.list_messages(db, session["id"])
         expected = [
             ("user", "concurrent-user-1"),
             ("assistant", "reply-1"),
-            ("user", "concurrent-user-2"),
-            ("assistant", "reply-2"),
         ]
         assert [(message.role, message.content) for message in history] == expected
-        hot_messages = manager._states[session["id"]].memory._messages
-        assert [
-            (message.get("id"), message.get("role"), message.get("content"))
-            for message in hot_messages
-        ] == [
-            (message.id, message.role, message.content)
-            for message in history
-        ]
         parent_workers = [
             worker
-            for worker in gateway_module._parent_workers.values()
+            for worker in gateway_for_client(client)._parent_workers.values()
             if worker.session_id == session["id"]
         ]
         assert len(parent_workers) == 1
@@ -481,7 +789,7 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
+    gateway = await _restart_gateway_for_test(client, db)
 
     async def optimizer(summary: str, evicted: list[dict]) -> str:
         delta = "|".join(
@@ -491,7 +799,7 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
         return "|".join(part for part in (summary, delta) if part)
 
     monkeypatch.setattr(
-        gateway_module,
+        gateway,
         "_session_memory_manager",
         gateway_module.SessionMemoryWindowManager(
             budget=20,
@@ -512,17 +820,26 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _RenderedContextProvider(captured)
+        return _RenderedContextProvider(
+            captured,
+            registry=kwargs["tool_registry"],
+        )
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     await ProjectSessionService.ensure_memory_table(db)
     await ProjectSessionService.ensure_memory_table(db)
-    first = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    first = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "old-" + "x" * 40},
     )
-    second = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    second = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "before restart"},
     )
     assert first.status_code == second.status_code == 201
@@ -530,12 +847,11 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
     assert checkpoint is not None
     assert checkpoint.anchor_message_id
     assert checkpoint.summary
-    checkpoint_anchor = checkpoint.anchor_message_id
     checkpoint_summary = checkpoint.summary
 
-    await _restart_gateway_for_test()
+    gateway = await _restart_gateway_for_test(client, db)
     monkeypatch.setattr(
-        gateway_module,
+        gateway,
         "_session_memory_manager",
         gateway_module.SessionMemoryWindowManager(
             budget=20,
@@ -543,26 +859,18 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
             optimizer=optimizer,
         ),
     )
-    original_list_after = ProjectSessionService.list_messages_after
-    delta_anchors: list[str | None] = []
-
-    async def counted_delta(*args, **kwargs):
-        delta_anchors.append(kwargs.get("after_message_id"))
-        return await original_list_after(*args, **kwargs)
-
     async def forbidden_full_history(*_args, **_kwargs):
-        raise AssertionError("cold recovery must use checkpoint plus delta")
+        raise AssertionError("cold recovery must use the exact Turn boundary")
 
-    monkeypatch.setattr(ProjectSessionService, "list_messages_after", counted_delta)
     monkeypatch.setattr(ProjectSessionService, "list_messages", forbidden_full_history)
-    third = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    third = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "after restart"},
     )
     assert third.status_code == 201, third.text
 
     recovered = json.dumps(captured[-1]["messages"], ensure_ascii=False)
-    assert delta_anchors == [checkpoint_anchor]
     assert recovered.count("after restart") == 1
     assert "before restart" in recovered
     assert "reply-2" in recovered
@@ -573,11 +881,12 @@ async def test_gateway_recovers_checkpoint_delta_after_runtime_restart(
 @pytest.mark.asyncio
 async def test_gateway_context_has_one_memory_entry_and_preserves_other_sections(
     client,
+    db,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", None)
+    gateway = await _restart_gateway_for_test(client, db)
+    monkeypatch.setattr(gateway, "_session_memory_manager", None)
     root = test_workspace / "single-memory-entry"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -591,11 +900,19 @@ async def test_gateway_context_has_one_memory_entry_and_preserves_other_sections
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _RenderedContextProvider(captured)
+        return _RenderedContextProvider(
+            captured,
+            registry=kwargs["tool_registry"],
+        )
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "inspect context layers"},
     )
     assert response.status_code == 201, response.text
@@ -622,8 +939,8 @@ async def test_gateway_persists_completed_and_blocked_terminal_decisions(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", None)
+    gateway = await _restart_gateway_for_test(client, db)
+    monkeypatch.setattr(gateway, "_session_memory_manager", None)
     sink = _EventSink()
     monkeypatch.setattr(
         logging_facade_module,
@@ -646,29 +963,43 @@ async def test_gateway_persists_completed_and_blocked_terminal_decisions(
         )
     ).json()
     proposals = [
-        AgentProposalSchema(
+        PlanningProposalSchema(
+            role="planning",
             terminal_status="completed",
             reason="",
             summary="completed summary",
+            orchestration_summary="planning completed",
         ),
-        AgentProposalSchema(
+        PlanningProposalSchema(
+            role="planning",
             terminal_status="blocked",
             reason="dependency unavailable",
             summary="cannot continue",
+            orchestration_summary="planning blocked by dependency",
         ),
     ]
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _RenderedContextProvider([], proposals.pop(0))
+        return _RenderedContextProvider(
+            [],
+            proposals.pop(0),
+            registry=kwargs["tool_registry"],
+        )
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    completed = await client.post(
-        f"/api/v1/sessions/{completed_session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    completed = await submit_turn_and_wait(
+        client,
+        completed_session["id"],
         json={"content": "finish this"},
     )
-    blocked = await client.post(
-        f"/api/v1/sessions/{blocked_session['id']}/converse",
+    blocked = await submit_turn_and_wait(
+        client,
+        blocked_session["id"],
         json={"content": "try blocked work"},
     )
     assert completed.status_code == blocked.status_code == 201
@@ -698,10 +1029,10 @@ async def test_gateway_does_not_apply_request_timeout_to_full_provider_turn(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", None)
-    monkeypatch.setenv("BRIDLE_AGENT_TIMEOUT_SECONDS", "0")
-    monkeypatch.setenv("BRIDLE_DEEPSEEK_MAX_WALL_SECONDS", "1")
+    gateway = await _restart_gateway_for_test(client, db)
+    monkeypatch.setattr(gateway, "_session_memory_manager", None)
+    monkeypatch.setenv("BRIDLE_AGENT_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("BRIDLE_DEEPSEEK_MAX_WALL_SECONDS", "2")
     sink = _EventSink()
     monkeypatch.setattr(
         logging_facade_module,
@@ -722,7 +1053,8 @@ async def test_gateway_does_not_apply_request_timeout_to_full_provider_turn(
     class _DelayedCompletedProvider:
         name = "delayed-completed"
 
-        async def generate(self, _context):
+        async def generate(self, context):
+            assert context.role == "planning"
             config = AgentProviderFactory.get_config()
             observed_limits.append(
                 (
@@ -730,26 +1062,33 @@ async def test_gateway_does_not_apply_request_timeout_to_full_provider_turn(
                     config["deepseek_max_wall_seconds"],
                 )
             )
-            await asyncio.sleep(0.01)
-            return AgentProposalSchema(
+            await asyncio.sleep(1.05)
+            return PlanningProposalSchema(
+                role="planning",
                 terminal_status="completed",
                 reason="",
                 summary="completed after request timeout",
+                orchestration_summary="delayed planning turn completed",
             )
 
     def create_provider(context=None, **kwargs):
         assert context is not None
         return _DelayedCompletedProvider()
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     try:
-        response = await client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
+        response = await submit_turn_and_wait(
+            client,
+            session["id"],
             json={"content": "finish after one slow request"},
         )
         assert response.status_code == 201, response.text
         assert response.json()["content"] == "completed after request timeout"
-        assert observed_limits == [(0, 1.0)]
+        assert observed_limits == [(1, 2.0)]
 
         history = await ProjectSessionService.list_messages(db, session["id"])
         assert history[-1].role == "assistant"
@@ -771,11 +1110,12 @@ async def test_gateway_does_not_apply_request_timeout_to_full_provider_turn(
 @pytest.mark.asyncio
 async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
     client,
+    db,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    monkeypatch.setattr(gateway_module, "_session_memory_manager", None)
+    gateway = await _restart_gateway_for_test(client, db)
+    monkeypatch.setattr(gateway, "_session_memory_manager", None)
     root = test_workspace / "gateway-wall-watchdog-lock-release"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -804,11 +1144,14 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
     class _CompletedProvider:
         name = "completed-after-wall-timeout"
 
-        async def generate(self, _context):
-            return AgentProposalSchema(
+        async def generate(self, context):
+            assert context.role == "planning"
+            return PlanningProposalSchema(
+                role="planning",
                 terminal_status="completed",
                 reason="",
                 summary="continued after wall timeout",
+                orchestration_summary="planning continued after timeout",
             )
 
     def create_provider(context=None, **kwargs):
@@ -816,39 +1159,41 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
         assert context is not None
         provider_calls += 1
         if provider_calls == 1:
-            registry = AgentToolRegistry.from_context(
-                context,
-                runtime_handlers=kwargs["runtime_tool_handlers"],
-                test_backend=kwargs["test_backend"],
-            )
             return DeepSeekAgentProvider(
                 client=_BlockingClient(),
-                model="deepseek-chat",
+                model="deepseek-v4-flash",
                 max_wall_seconds=1.0,
                 timeout_seconds=23,
-                registry=registry,
+                registry=kwargs["tool_registry"],
             )
         return _CompletedProvider()
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     try:
-        with pytest.raises(DeepSeekProviderError) as exc:
-            await asyncio.wait_for(
-                client.post(
-                    f"/api/v1/sessions/{session['id']}/converse",
-                    json={"content": "block until provider wall deadline"},
-                ),
-                timeout=2.0,
-            )
-        assert exc.value.error_code == "tool_budget_exhausted"
-        assert exc.value.response_debug.get("budget", {}).get("type") == "wall_seconds"
+        failed = await asyncio.wait_for(
+            submit_turn_and_wait(
+                client,
+                session["id"],
+                json={"content": "block until provider wall deadline"},
+            ),
+            timeout=2.0,
+        )
+        assert failed.status_code == 200, failed.text
+        assert failed.json()["status"] == "failed"
+        assert failed.json()["error_code"] == "tool_budget_exhausted"
+        assert failed.json()["error_summary"] == "Turn execution failed"
         assert request_started.is_set()
         assert request_cancelled.is_set()
         assert request_timeouts == [23]
 
         continued = await asyncio.wait_for(
-            client.post(
-                f"/api/v1/sessions/{session['id']}/converse",
+            submit_turn_and_wait(
+                client,
+                session["id"],
                 json={"content": "continue after provider wall deadline"},
             ),
             timeout=2.0,
@@ -861,18 +1206,876 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
 
 
 @pytest.mark.asyncio
-async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
+async def test_same_parent_runtime_switches_planning_mapping_and_sidecar_grants(
     client,
     db,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "role-grant-switch"
+    root.mkdir()
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Role grants"},
+        )
+    ).json()
+    expected_by_role = {
+        "planning": (
+            "report_blocked",
+            "read_project_map",
+            "patch_plan_nodes",
+            "dispatch_child_agent",
+            "await_child_result",
+        ),
+        "mapping": (
+            "report_blocked",
+            "read_project_map",
+            "propose_semantic_annotation",
+        ),
+        "sidecar": ("report_blocked", "read_project_map"),
+    }
+    visible_by_role: dict[str, tuple[str, ...]] = {}
+    role_denials: list[dict] = []
+    turn_registries = []
+
+    class _RoleProbeProvider:
+        name = "role-probe"
+
+        def __init__(self, role: str, registry) -> None:
+            self._role = role
+            self._registry = registry
+
+        async def generate(self, context):
+            role_denials.append(
+                await self._registry.execute(
+                    "run_command",
+                    {"command": "echo must-not-run"},
+                    tool_call_id=f"deny-{self._role}",
+                )
+            )
+            if context.role == "planning":
+                return PlanningProposalSchema(
+                    role="planning",
+                    terminal_status="completed",
+                    reason="",
+                    summary=f"{self._role} completed",
+                    orchestration_summary="planning grant verified",
+                )
+            if context.role == "mapping":
+                return MappingProposalSchema(
+                    role="mapping",
+                    terminal_status="completed",
+                    reason="",
+                    summary=f"{self._role} completed",
+                )
+            assert context.role == "sidecar"
+            return SidecarProposalSchema(
+                role="sidecar",
+                terminal_status="completed",
+                reason="",
+                summary=f"{self._role} completed",
+            )
+
+    def create_provider(context=None, **kwargs):
+        assert context is not None
+        role = context.accessible_context["session_role"]
+        registry = kwargs["tool_registry"]
+        visible_by_role[role] = tuple(
+            definition.name
+            for definition in registry.available_tool_definitions()
+        )
+        turn_registries.append(registry)
+        return _RoleProbeProvider(role, registry)
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+
+    for index, role in enumerate(("planning", "mapping", "sidecar"), start=1):
+        if role != "planning":
+            changed = await client.post(
+                f"/api/v1/sessions/{session['id']}/role",
+                json={"role": role, "actor": "user", "confirmed": False},
+            )
+            assert changed.status_code == 200
+            assert changed.json()["role"] == role
+        response = await submit_turn_and_wait(
+            client,
+            session["id"],
+            json={"content": f"run {role}"},
+        )
+        assert response.status_code == 201, response.text
+        stale = await turn_registries[-1].execute(
+            "read_project_map",
+            {},
+            tool_call_id=f"stale-{index}",
+        )
+        assert stale["error_code"] == "grant_revoked"
+
+    assert visible_by_role == expected_by_role
+    assert [result["error_code"] for result in role_denials] == [
+        "role_capability_denied",
+        "role_capability_denied",
+        "role_capability_denied",
+    ]
+    parent_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(AgentRuntimeRecord)
+                .where(AgentRuntimeRecord.runtime_type == "parent")
+            )
+        ).scalar_one()
+    )
+    assert parent_count == 1
+
+    await client.post(f"/api/v1/sessions/{session['id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_mapping_and_implementer_children_receive_strict_derived_grants(
+    recovery_client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, db, _sessions = recovery_client
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.authorization import AgentRole
+
+    root = test_workspace / "child-grant-axis"
+    root.mkdir()
+    source = root / "src" / "example.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 0\n", encoding="utf-8")
+    test_file = root / "tests" / "test_example.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_example():\n    assert True\n", encoding="utf-8")
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Child grants"},
+        )
+    ).json()
+    gateway = gateway_for_client(client)
+    host, _ = await gateway._components_for(db)
+    original_create_runtime = host.create_runtime
+    captured_children: list[dict] = []
+
+    async def capture_create_runtime(**kwargs):
+        if kwargs["role"] is RuntimeRole.CHILD:
+            captured_children.append(dict(kwargs))
+        return await original_create_runtime(**kwargs)
+
+    monkeypatch.setattr(host, "create_runtime", capture_create_runtime)
+
+    class _DispatchBothProvider:
+        name = "dispatch-both"
+
+        def __init__(self, registry) -> None:
+            self._registry = registry
+
+        async def generate(self, context):
+            if context.role == "mapping":
+                return MappingProposalSchema(
+                    role="mapping",
+                    terminal_status="completed",
+                    reason="",
+                    summary="mapping child grant verified",
+                )
+            if context.role == "executing":
+                return ExecutingProposalSchema(
+                    role="executing",
+                    terminal_status="blocked",
+                    reason="grant-only child did not execute configured tests",
+                    summary="implementer child grant verified",
+                )
+            assert context.role == "planning"
+            patch_result = await self._registry.execute(
+                "patch_plan_nodes",
+                {
+                    "add_nodes": [
+                        {
+                            "id": "mapping-child",
+                            "title": "Mapping child",
+                            "goal": "Map one bounded subgraph",
+                            "node_type": "research",
+                            "files": [],
+                            "tests": [],
+                        },
+                        {
+                            "id": "implementer-child",
+                            "title": "Implementer child",
+                            "goal": "Inspect one executable module",
+                            "node_type": "code_change",
+                            "files": ["src/example.py"],
+                            "tests": ["pytest tests/test_example.py -q"],
+                        },
+                    ]
+                },
+                tool_call_id="child-grants-patch",
+            )
+            assert patch_result["status"] == "completed"
+            attempt_ids: list[str] = []
+            for node_id, target_role in (
+                ("mapping-child", "mapping"),
+                ("implementer-child", "executing"),
+            ):
+                dispatched = await self._registry.execute(
+                    "dispatch_child_agent",
+                    {"node_id": node_id, "target_role": target_role},
+                    tool_call_id=f"dispatch-{target_role}",
+                )
+                assert dispatched["status"] == "completed"
+                attempt_ids.append(str(dispatched["attempt_id"]))
+            for attempt_id in attempt_ids:
+                awaited = await self._registry.execute(
+                    "await_child_result",
+                    {"attempt_id": attempt_id},
+                    tool_call_id=f"await-{attempt_id}",
+                )
+                assert awaited["attempt_id"] == attempt_id
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary="children dispatched",
+                orchestration_summary="mapping and executing children dispatched",
+                child_attempt_ids=attempt_ids,
+            )
+
+    monkeypatch.setattr(
+        gateway._provider_factory,
+        "create",
+        lambda context=None, **kwargs: _DispatchBothProvider(
+            kwargs["tool_registry"]
+        ),
+    )
+
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "dispatch both child roles"},
+    )
+
+    assert response.status_code == 201, response.text
+    assert len(captured_children) == 2
+    expected_roles = {
+        AgentRole.PROJECT_MAPPER: {
+            "report_blocked",
+            "read_project_map",
+            "propose_semantic_annotation",
+        },
+        AgentRole.IMPLEMENTER: {
+            "run_command",
+            "report_blocked",
+            "read_project_map",
+            "execute_plan_node",
+        },
+    }
+    for captured in captured_children:
+        child_grant = captured["grant"]
+        parent = captured["parent"]
+        context = captured["authorization_context"]
+        child_tools = {grant.tool_id for grant in child_grant.tool_grants}
+        parent_tools = {grant.tool_id for grant in parent.grant.tool_grants}
+        assert child_tools == expected_roles[child_grant.identity.role]
+        assert child_tools < parent_tools
+        assert context.candidate_tool_ids == child_tools
+        assert child_grant.parent_grant_hash == parent.grant.grant_hash
+        assert child_grant.revocation.parent is parent.grant.revocation
+
+    await client.post(f"/api/v1/sessions/{session['id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_drift(
+    recovery_client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, db, _sessions = recovery_client
+    from bridle.agent.container.test_backend import ContainerProjectTestBackend
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.authorization import AgentRole
+    from bridle.agent.tools.sandboxed_executor import SandboxedToolExecutor
+
+    root = test_workspace / "cmd-lineage"
+    root.mkdir()
+    source = root / "src" / "example.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 0\n", encoding="utf-8")
+    test_file = root / "tests" / "test_example.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_example():\n    assert True\n", encoding="utf-8")
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Run command lineage"},
+        )
+    ).json()
+    gateway = gateway_for_client(client)
+    host, _ = await gateway._components_for(db)
+    original_create_runtime = host.create_runtime
+    runtime_captures: dict[str, dict] = {}
+    turn_registries: list[AgentToolRegistry] = []
+    decision_sink = _EventSink()
+    monkeypatch.setattr(
+        logging_facade_module,
+        "_global_facade",
+        LoggingFacade(sinks=[decision_sink]),
+    )
+
+    async def capture_create_runtime(**kwargs):
+        if kwargs["role"] is RuntimeRole.PARENT:
+            runtime_captures["parent"] = dict(kwargs)
+        elif (
+            kwargs["role"] is RuntimeRole.CHILD
+            and kwargs["grant"].identity.role is AgentRole.IMPLEMENTER
+        ):
+            runtime_captures["child"] = dict(kwargs)
+        return await original_create_runtime(**kwargs)
+
+    monkeypatch.setattr(host, "create_runtime", capture_create_runtime)
+
+    class _PrepareLineageProvider:
+        name = "prepare-run-command-lineage"
+
+        def __init__(self, registry: AgentToolRegistry) -> None:
+            self._registry = registry
+
+        async def generate(self, context):
+            assert context.role == "planning"
+            await _execute_tool(
+                self._registry,
+                "patch_plan_nodes",
+                {
+                    "add_nodes": [
+                        {
+                            "id": "command-node",
+                            "title": "Command node",
+                            "goal": "Execute one candidate command",
+                            "node_type": "code_change",
+                                "module_id": "command-module",
+                            "files": ["src/example.py"],
+                            "tests": ["pytest tests/test_example.py -q"],
+                        },
+                        {
+                            "id": "implementer-probe",
+                            "title": "Implementer probe",
+                            "goal": "Capture the production child grant",
+                            "node_type": "code_change",
+                            "module_id": "implementer-probe-module",
+                            "files": ["src/example.py"],
+                            "tests": ["pytest tests/test_example.py -q"],
+                        },
+                    ]
+                },
+                tool_call_id="prepare-run-command-nodes",
+            )
+            dispatched = await _execute_tool(
+                self._registry,
+                "dispatch_child_agent",
+                {"node_id": "implementer-probe", "target_role": "executing"},
+                tool_call_id="capture-implementer-child",
+            )
+            awaited = await self._registry.execute(
+                "await_child_result",
+                {"attempt_id": dispatched["attempt_id"]},
+                tool_call_id="await-implementer-child",
+            )
+            assert awaited["attempt_id"] == dispatched["attempt_id"]
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary="lineage prepared",
+                orchestration_summary="run-command lineage prepared",
+                child_attempt_ids=[dispatched["attempt_id"]],
+            )
+
+    bottom_calls: list[dict] = []
+
+    class _RunCommandBoundaryProvider:
+        name = "run-command-boundary"
+
+        def __init__(self, registry: AgentToolRegistry) -> None:
+            self._registry = registry
+
+        def _decisions(self) -> list[LogEvent]:
+            context = self._registry._authorization_context
+            assert context is not None
+            return [
+                event
+                for event in decision_sink.events
+                if event.action == "runtime.authorization_decision"
+                and event.detail.get("tool") == "run_command"
+                and event.detail.get("turn_id") == context.turn_id
+                and event.detail.get("generation") == context.generation
+            ]
+
+        async def generate(self, _context):
+            if _context.node and _context.node["id"] == "implementer-probe":
+                return ExecutingProposalSchema(
+                    role="executing",
+                    terminal_status="blocked",
+                    reason="grant-only child did not execute configured tests",
+                    summary="implementer child grant verified",
+                )
+            turn_registries.append(self._registry)
+            context = self._registry._authorization_context
+            assert context is not None
+            assert isinstance(self._registry._executor, SandboxedToolExecutor)
+            backend = self._registry._executor._test_backend
+            assert isinstance(backend, ContainerProjectTestBackend)
+            base_boundary = backend.authorization_boundary()
+            assert base_boundary["candidate_id"]
+            assert base_boundary["boundary_fingerprint"]
+
+            before_decisions = len(self._decisions())
+            allowed = await self._registry.execute(
+                "run_command",
+                {"command": "echo production-chain"},
+                tool_call_id="run-command-allowed",
+            )
+            assert allowed["status"] == "completed", allowed
+            assert len(bottom_calls) == 1
+            allowed_decisions = self._decisions()[before_decisions:]
+            assert len(allowed_decisions) == 1
+            allowed_decision = allowed_decisions[0]
+            assert allowed_decision.status == "completed"
+            assert allowed_decision.trace_id == context.trace_id
+            assert allowed_decision.detail["allowed"] is True
+            assert allowed_decision.detail["grant_id"] == context.grant.grant_id
+            assert allowed_decision.detail["grant_hash"] == context.grant.grant_hash
+            assert allowed_decision.detail["run_id"] == session["id"]
+            assert allowed_decision.detail["session_id"] == session["id"]
+            assert allowed_decision.detail["agent_id"] == context.agent_id
+            assert allowed_decision.detail["turn_id"] == context.turn_id
+            assert allowed_decision.detail["node_id"] == "command-node"
+
+            mismatch_boundaries = {
+                "candidate": {
+                    **base_boundary,
+                    "candidate_id": f"{base_boundary['candidate_id']}-stale",
+                },
+                "fingerprint": {
+                    **base_boundary,
+                    "boundary_fingerprint": (
+                        f"{base_boundary['boundary_fingerprint']}-stale"
+                    ),
+                },
+                "write": {
+                    **base_boundary,
+                    "write_set": [*base_boundary["write_set"], "outside.py"],
+                },
+                "readonly": {
+                    **base_boundary,
+                    "readonly_files": [
+                        *base_boundary["readonly_files"],
+                        "outside-readonly.py",
+                    ],
+                },
+                "network": {**base_boundary, "network_allowed": True},
+            }
+            original_boundary = backend.authorization_boundary
+            try:
+                for mismatch, boundary in mismatch_boundaries.items():
+                    monkeypatch.setattr(
+                        backend,
+                        "authorization_boundary",
+                        lambda boundary=boundary: dict(boundary),
+                    )
+                    calls_before = len(bottom_calls)
+                    decisions_before = len(self._decisions())
+                    denied = await self._registry.execute(
+                        "run_command",
+                        {"command": f"echo reject-{mismatch}"},
+                        tool_call_id=f"run-command-{mismatch}-mismatch",
+                    )
+                    assert denied["error_code"] == (
+                        "candidate_authorization_boundary_mismatch"
+                    )
+                    assert len(bottom_calls) == calls_before, mismatch
+                    mismatch_decisions = self._decisions()[decisions_before:]
+                    assert len(mismatch_decisions) == 1, mismatch
+                    decision = mismatch_decisions[0]
+                    assert decision.status == "failed"
+                    assert decision.trace_id == context.trace_id
+                    assert decision.error_code == (
+                        "candidate_authorization_boundary_mismatch"
+                    )
+                    assert decision.detail["allowed"] is False
+                    assert decision.detail["grant_id"] == context.grant.grant_id
+                    assert decision.detail["grant_hash"] == context.grant.grant_hash
+                    assert decision.detail["reason"] == (
+                        "candidate_authorization_boundary_mismatch"
+                    )
+                    assert decision.detail["run_id"] == session["id"]
+                    assert decision.detail["session_id"] == session["id"]
+                    assert decision.detail["agent_id"] == context.agent_id
+                    assert decision.detail["turn_id"] == context.turn_id
+                    assert denied["decision_id"] == decision.detail["decision_id"]
+            finally:
+                monkeypatch.setattr(
+                    backend,
+                    "authorization_boundary",
+                    original_boundary,
+                )
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="blocked",
+                reason="boundary probe did not run the configured test command",
+                summary="run command boundary verified",
+            )
+
+    def create_provider(context=None, **kwargs):
+        assert context is not None
+        registry = kwargs["tool_registry"]
+        if context.role == "planning":
+            return _PrepareLineageProvider(registry)
+        return _RunCommandBoundaryProvider(registry)
+
+    monkeypatch.setattr(gateway._provider_factory, "create", create_provider)
+
+    try:
+        planned = await submit_turn_and_wait(
+            client,
+            session["id"],
+            json={"content": "prepare lineage"},
+        )
+        assert planned.status_code == 201, planned.text
+        assert set(runtime_captures) == {"parent", "child"}
+
+        store = ProjectPlanStore(root, project_id=project["id"])
+        snapshot = store.module_execution_snapshot("command-node")
+        workflow = ModificationWorkflow(store)
+        contract = freeze_contract_for_candidate_identity(
+            workflow,
+            "command-node",
+            project_root=root,
+            test_commands=list(snapshot["test_commands"]),
+            test_paths=[item["path"] for item in snapshot["test_entities"]],
+            map_seq=store.latest_change_seq(),
+            boundary_fingerprint=compute_boundary_fingerprint(
+                module_id=str(snapshot["module_id"]),
+                implementation_entities=list(snapshot["implementation_entities"]),
+                test_entities=list(snapshot["test_entities"]),
+                interfaces=list(snapshot.get("interfaces") or []),
+                readonly_files=[],
+                test_dir=snapshot.get("test_dir"),
+            ),
+            image_version=TEST_AGENT_IMAGE_DIGEST,
+        )
+        advance_to_implementing(workflow, "command-node", contract)
+        runner = PassingStructuredRunner(root)
+        container_backend = install_container_runner_for_client(
+            client,
+            root,
+            runner,
+        )
+
+        def capture_run_command_in_candidate(**kwargs):
+            bottom_calls.append(dict(kwargs))
+            return {
+                "test_results": [
+                    {
+                        "command_id": "exploratory-command",
+                        "exit_code": 0,
+                        "stdout": "production-chain\n",
+                        "stderr": "",
+                        "duration_ms": 1,
+                        "timed_out": False,
+                    }
+                ]
+            }
+
+        monkeypatch.setattr(
+            container_backend,
+            "run_command_in_candidate",
+            capture_run_command_in_candidate,
+        )
+        changed = await client.post(
+            f"/api/v1/sessions/{session['id']}/role",
+            json={"role": "executing", "actor": "user", "confirmed": True},
+        )
+        assert changed.status_code == 200, changed.text
+        executed = await submit_turn_and_wait(
+            client,
+            session["id"],
+            json={"content": "exercise run command", "node_id": "command-node"},
+        )
+        assert executed.status_code == 201, executed.text
+        assert len(turn_registries) == 1
+
+        parent_grant = runtime_captures["parent"]["grant"]
+        child_grant = runtime_captures["child"]["grant"]
+        parent_registry = runtime_captures["parent"]["tool_registry"]
+        child_registry = runtime_captures["child"]["tool_registry"]
+        assert isinstance(parent_registry, AgentToolRegistry)
+        assert isinstance(child_registry, AgentToolRegistry)
+        assert isinstance(parent_registry._executor, SandboxedToolExecutor)
+        assert isinstance(child_registry._executor, SandboxedToolExecutor)
+        turn_context = turn_registries[0]._authorization_context
+        assert turn_context is not None
+        turn_grant = turn_context.grant
+        sandbox_run_id = turn_registries[0]._policy.run_id
+        assert sandbox_run_id == session["id"]
+        assert parent_registry._authorization_context is not None
+        assert child_registry._authorization_context is not None
+        assert parent_registry._authorization_context.grant is parent_grant
+        assert child_registry._authorization_context.grant is child_grant
+        assert {
+            parent_registry._policy.run_id,
+            turn_registries[0]._policy.run_id,
+            child_registry._policy.run_id,
+        } == {sandbox_run_id}
+        assert {
+            parent_grant.identity.run_id,
+            turn_grant.identity.run_id,
+            child_grant.identity.run_id,
+        } == {sandbox_run_id}
+        assert all(
+            grant.identity.run_id
+            for grant in (parent_grant, turn_grant, child_grant)
+        )
+        assert bottom_calls[0]["run_id"] == sandbox_run_id
+        assert bottom_calls[0]["node_id"] == "command-node"
+        assert bottom_calls[0]["module_id"] == "command-module"
+        assert bottom_calls[0]["boundary_fingerprint"]
+        assert bottom_calls[0]["network_allowed"] is False
+        assert bottom_calls[0]["candidate_rel"].endswith(
+            str(turn_registries[0]._sandbox_attributes["candidate_id"])
+        )
+    finally:
+        await client.post(f"/api/v1/sessions/{session['id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_turn_map_revision_drift_fails_before_provider(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "turn-map-revision-drift"
+    root.mkdir()
+    _project, session, store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+    gateway = gateway_for_client(client)
+    original_execute = gateway._execute_persisted_turn
+    execution_paused = asyncio.Event()
+    release_execution = asyncio.Event()
+    provider_calls = 0
+
+    async def pause_execution(db, delivery, *, sequence_no: int):
+        execution_paused.set()
+        await release_execution.wait()
+        return await original_execute(db, delivery, sequence_no=sequence_no)
+
+    class _CountingProvider:
+        name = "map-drift-provider"
+
+        async def generate(self, context):
+            nonlocal provider_calls
+            provider_calls += 1
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="blocked",
+                reason="provider must not run after map drift",
+                summary="must not run after map drift",
+            )
+
+    monkeypatch.setattr(gateway, "_execute_persisted_turn", pause_execution)
+    monkeypatch.setattr(
+        gateway._provider_factory,
+        "create",
+        lambda *_args, **_kwargs: _CountingProvider(),
+    )
+    submitted = await client.post(
+        f"/api/v1/sessions/{session['id']}/turns",
+        json={
+            "content": "execute frozen map",
+            "idempotency_key": "map-drift",
+            "node_id": "atomic-node",
+        },
+    )
+    assert submitted.status_code == 202, submitted.text
+    turn_id = submitted.json()["turn_id"]
+    await asyncio.wait_for(execution_paused.wait(), timeout=2)
+    turn_task = gateway._turn_tasks[turn_id]
+    store.patch(
+        PlanPatchSchema(
+            add_nodes=[
+                {
+                    "id": "unrelated-map-change",
+                    "title": "Unrelated map change",
+                    "goal": "Advance the map revision after Turn submission",
+                }
+            ]
+        )
+    )
+    release_execution.set()
+    await asyncio.wait_for(asyncio.shield(turn_task), timeout=3)
+
+    failed = await client.get(f"/api/v1/turns/{turn_id}")
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["error_code"] == "turn_snapshot_mismatch"
+    assert failed.json()["result_message_id"] is None
+    assert provider_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("drift", "expected_status", "expected_provider_calls"),
+    [(False, 201, 1), (True, 200, 0)],
+)
+async def test_turn_candidate_identity_is_exact_before_provider(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    drift: bool,
+    expected_status: int,
+    expected_provider_calls: int,
+) -> None:
+    root = test_workspace / f"turn-candidate-identity-{drift}"
+    root.mkdir()
+    _project, session, _store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+    original_prepare = CandidateExecutionService.prepare_from_snapshot
+    provider_calls = 0
+
+    def prepare_with_optional_drift(service, *args, **kwargs):
+        setup = original_prepare(service, *args, **kwargs)
+        if not drift:
+            return setup
+        return replace(setup, candidate_id=f"{setup.candidate_id}-drift")
+
+    class _CountingProvider:
+        name = "candidate-identity-provider"
+
+        async def generate(self, context):
+            nonlocal provider_calls
+            provider_calls += 1
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="blocked",
+                reason="identity probe did not execute configured tests",
+                summary="candidate identity accepted",
+            )
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        prepare_with_optional_drift,
+    )
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        lambda *_args, **_kwargs: _CountingProvider(),
+    )
+    result = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "execute candidate identity", "node_id": "atomic-node"},
+    )
+
+    assert result.status_code == expected_status, result.text
+    assert provider_calls == expected_provider_calls
+    if drift:
+        assert result.json()["status"] == "failed"
+        assert result.json()["error_code"] == "turn_snapshot_mismatch"
+        assert result.json()["result_message_id"] is None
+    else:
+        assert result.json()["content"] == (
+            "[blocked] identity probe did not execute configured tests"
+        )
+
+
+@pytest.mark.asyncio
+async def test_candidate_submission_failure_does_not_persist_turn_result(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "candidate-submission-postwork-failure"
+    root.mkdir()
+    _project, session, _store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+
+    class _ImmediateProvider:
+        name = "candidate-submission-failure"
+
+        async def generate(self, context):
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="completed",
+                reason="",
+                summary="must remain in memory",
+                tests_to_run=list(context.tests),
+            )
+
+    original_apply = ModificationWorkflow.apply
+
+    def fail_submission(workflow, node_id, *args, **kwargs):
+        if kwargs.get("event") is gateway_module.ModificationEvent.SUBMITTED:
+            raise RuntimeError("candidate_submission_failure")
+        return original_apply(workflow, node_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        lambda *_args, **_kwargs: _ImmediateProvider(),
+    )
+    monkeypatch.setattr(ModificationWorkflow, "apply", fail_submission)
+    failed = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "fail candidate submission", "node_id": "atomic-node"},
+    )
+
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["error_code"] == "RuntimeError"
+    assert failed.json()["result_message_id"] is None
+    messages = await client.get(f"/api/v1/sessions/{session['id']}/messages")
+    assert [message["role"] for message in messages.json()] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Converse across roles; project/session inputs exit with continuous shared runtime context."""
+    client, db, _sessions = recovery_client
     caplog.set_level(
         "INFO",
         logger="bridle.agent.runtime.verification_orchestrator",
     )
+    caplog.set_level("INFO", logger="bridle")
     root = test_workspace / "unified-runtime"
     root.mkdir()
     example = root / "src" / "example.py"
@@ -894,23 +2097,48 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     def create_provider(context=None, **kwargs):
         """Assert provider construction has context; context input exits as one shared capture provider."""
         assert context is not None
-        handlers = kwargs["runtime_tool_handlers"]
-        assert set(handlers) == {
-            "read_project_map",
-            "patch_plan_nodes",
-            "execute_plan_node",
-            "propose_semantic_annotation",
-            "dispatch_child_agent",
+        registry = kwargs["tool_registry"]
+        visible_names = {
+            definition.name
+            for definition in registry.available_tool_definitions()
         }
-        return _CaptureProvider(captured, handlers, tool_results)
+        expected_names = {
+            "planning": {
+                "read_project_map",
+                "patch_plan_nodes",
+                "dispatch_child_agent",
+                "await_child_result",
+                "report_blocked",
+            },
+            "executing": {
+                "read_project_map",
+                "run_command",
+                "execute_plan_node",
+                "report_blocked",
+            },
+            "mapping": {
+                "read_project_map",
+                "propose_semantic_annotation",
+                "report_blocked",
+            },
+        }[context.role]
+        assert visible_names == expected_names
+        if context.role == "mapping":
+            return _DispatchProvider(registry, ())
+        return _CaptureProvider(captured, registry, tool_results)
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
 
-    first = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    first = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "plan the change"},
     )
-    assert first.status_code == 201
+    assert first.status_code == 201, (first.text, tool_results)
     store = ProjectPlanStore(root, project_id=project["id"])
     snapshot = store.module_execution_snapshot("planned-node")
     workflow = ModificationWorkflow(store)
@@ -929,19 +2157,20 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
             readonly_files=[],
             test_dir=snapshot.get("test_dir"),
         ),
-        image_version=resolve_image_identity(CandidateExecutionService.DEFAULT_IMAGE),
+        image_version=TEST_AGENT_IMAGE_DIGEST,
     )
     advance_to_implementing(workflow, "planned-node", contract)
     runner = PassingStructuredRunner(root)
-    configure_runner(root, runner)
+    install_container_runner_for_client(client, root, runner)
     changed = await client.post(
         f"/api/v1/sessions/{session['id']}/role",
         json={"role": "executing", "actor": "user", "confirmed": True},
     )
     formal_hash_before = _hash_file(example)
 
-    second = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    second = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "execute the next node", "node_id": "planned-node"},
     )
     assert changed.status_code == 200
@@ -950,10 +2179,15 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert first.json()["content"] == "reply-1"
     assert changed.json()["role"] == "executing"
     assert second.json()["content"] == "reply-2"
-    assert captured[0].accessible_context["memory"][-1]["content"] == "plan the change"
+    assert captured[0].instruction == "plan the change"
+    assert captured[0].short_term_memory == []
+    assert any(
+        message["content"] == "plan the change"
+        for message in captured[1].short_term_memory
+    )
     assert any(
         message["content"] == "reply-1"
-        for message in captured[1].accessible_context["memory"]
+        for message in captured[1].short_term_memory
     )
     assert captured[0].accessible_context["skill_ids"] == captured[1].accessible_context["skill_ids"]
     assert set(captured[0].tool_capabilities) == set(captured[1].tool_capabilities)
@@ -962,9 +2196,12 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert tool_results[1]["changed_node_ids"] == ["child-node", "planned-node"]
     assert tool_results[2]["runtime_id"]
     assert captured[1].node["id"] == "planned-node"
+    assert captured[1].node["module_id"] == "planned-module"
     assert "src/example.py" in captured[1].allowed_files
     assert captured[1].tests == ["pytest tests/test_example.py -q"]
     sandbox = captured[1].tool_capabilities["sandbox"]
+    assert sandbox["node_id"] == "planned-node"
+    assert sandbox["module_id"] == "planned-module"
     assert "src/example.py" in sandbox["allowed_files"]
     assert sandbox["candidate_id"] is not None
     assert Path(sandbox["workspace_root"]).name == "project"
@@ -997,17 +2234,22 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
         ).scalar_one()
     )
     assert (parent_count, child_count, result_count) == (1, 1, 2)
-    child_result_message_id = f"child-result-{tool_results[2]['spawn_message_id']}"
+    child_attempt_id = tool_results[2]["attempt_id"]
     for _ in range(100):
-        with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-            receipt = connection.execute(
-                "SELECT result_status FROM child_result_receipts WHERE message_id=?",
-                (child_result_message_id,),
-            ).fetchone()
-        if receipt is not None:
+        child_bundle = _child_attempt_bundle(store, "child-node")
+        child_result = child_bundle["result"]
+        if child_result is not None and child_result["node_resolution"] != "pending":
             break
         await asyncio.sleep(0.01)
-    assert receipt == ("completed",)
+    assert child_bundle["attempt"]["attempt_id"] == child_attempt_id
+    assert child_bundle["attempt"]["status"] == "completed"
+    assert child_bundle["attempt"]["provider_request_state"] == "finished"
+    assert child_result is not None
+    assert child_result["result_status"] == "completed"
+    assert child_result["node_resolution"] == "applied"
+    child_result_message_id = child_result["result_message_id"]
+    final_receipts = await _finalized_attempt_receipts(db, child_attempt_id)
+    assert final_receipts[child_attempt_id].result_message_id == child_result_message_id
     assert ProjectPlanStore(root, project_id=project["id"]).get_node("child-node")["status"] == "completed"
     with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
         runtime_inputs = int(
@@ -1087,6 +2329,13 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
         "duration_ms": result_payload["verification"]["duration_ms"],
         "error_code": None,
     }
+    turn_revocation_logs = [
+        record
+        for record in caplog.records
+        if getattr(record, "action", None) == "runtime.turn_grant_revoked"
+    ]
+    assert len(turn_revocation_logs) == 2
+    assert all(record.detail["changed"] is True for record in turn_revocation_logs)
     history = await client.get(f"/api/v1/sessions/{session['id']}/messages")
     overview = await client.get(f"/api/v1/projects/{project['id']}/map/overview")
     node = await client.get(
@@ -1101,8 +2350,9 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
 
     closed = await client.post(f"/api/v1/sessions/{session['id']}/close")
     closed_history = await client.get(f"/api/v1/sessions/{session['id']}/messages")
-    rejected = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    rejected = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "must not run", "node_id": "planned-node"},
     )
     assert closed.status_code == 200
@@ -1111,7 +2361,7 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert rejected.status_code == 409
     assert all(
         handle.spec.session_id != session["id"]
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
     )
     db.expire_all()
@@ -1126,11 +2376,11 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
 
 @pytest.mark.asyncio
 async def test_gateway_runs_multiple_children_and_applies_each_durable_result(
-    client,
-    db,
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    client, db, _sessions = recovery_client
     root = test_workspace / "multiple-child-runtime"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -1140,34 +2390,57 @@ async def test_gateway_runs_multiple_children_and_applies_each_durable_result(
             json={"project_id": project["id"], "title": "Multiple children"},
         )
     ).json()
+    await_results: list[dict] = []
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _DispatchProvider(kwargs["runtime_tool_handlers"], ("child-a", "child-b"))
+        return _DispatchProvider(
+            kwargs["tool_registry"],
+            ("child-a", "child-b"),
+            await_results=await_results,
+        )
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "dispatch two"},
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 201, (response.text, await_results)
     store = ProjectPlanStore(root, project_id=project["id"])
     assert [store.get_node(node_id)["status"] for node_id in ("child-a", "child-b")] == [
         "completed",
         "completed",
     ]
-    with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        receipts = connection.execute(
-            "SELECT result_status, result_json FROM child_result_receipts ORDER BY message_id"
-        ).fetchall()
-    assert [receipt[0] for receipt in receipts] == ["completed", "completed"]
-    child_outputs = [json.loads(receipt[1]) for receipt in receipts]
-    assert {output["node_id"] for output in child_outputs} == {"child-a", "child-b"}
-    assert all(output["target_role"] == "mapping" for output in child_outputs)
+    bundles = [_child_attempt_bundle(store, node_id) for node_id in ("child-a", "child-b")]
+    assert [bundle["attempt"]["status"] for bundle in bundles] == [
+        "completed",
+        "completed",
+    ]
     assert all(
-        output["node_id"] in {node["id"] for node in output["result"]["nodes"]}
-        for output in child_outputs
+        bundle["attempt"]["provider_request_state"] == "finished"
+        and bundle["attempt"]["target_role"] == "mapping"
+        for bundle in bundles
     )
+    assert all(
+        bundle["result"] is not None
+        and bundle["result"]["result_status"] == "completed"
+        and bundle["result"]["node_resolution"] == "applied"
+        and bundle["result"]["result"]["proposal"]["role"] == "mapping"
+        for bundle in bundles
+    )
+    attempt_ids = [bundle["attempt"]["attempt_id"] for bundle in bundles]
+    final_receipts = await _finalized_attempt_receipts(db, *attempt_ids)
+    assert set(final_receipts) == set(attempt_ids)
+    assert {
+        receipt.result_message_id for receipt in final_receipts.values()
+    } == {
+        bundle["result"]["result_message_id"] for bundle in bundles
+    }
     child_count = int(
         (
             await db.execute(
@@ -1182,11 +2455,257 @@ async def test_gateway_runs_multiple_children_and_applies_each_durable_result(
 
 
 @pytest.mark.asyncio
-async def test_gateway_child_failure_is_applied_and_acked_before_destroy(
+async def test_gateway_revokes_turn_grant_when_registry_construction_fails(
     client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    root = test_workspace / "turn-registry-construction-failure"
+    root.mkdir()
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Turn registry failure"},
+        )
+    ).json()
+    gateway = gateway_for_client(client)
+    execution_order: list[str] = []
+
+    def create_provider(context=None, **_kwargs):
+        assert context is not None
+        return _InstructionProvider(context.instruction, execution_order)
+
+    original_from_context = AgentToolRegistry.from_context
+    failed_turn_contexts = []
+
+    def fail_first_turn_registry(context, **kwargs):
+        authorization_context = kwargs.get("authorization_context")
+        if (
+            authorization_context is not None
+            and authorization_context.grant.parent_grant_hash is not None
+            and not failed_turn_contexts
+        ):
+            failed_turn_contexts.append(authorization_context)
+            raise RuntimeError("turn_registry_exploded")
+        return original_from_context(context, **kwargs)
+
+    monkeypatch.setattr(gateway._provider_factory, "create", create_provider)
+    monkeypatch.setattr(
+        AgentToolRegistry,
+        "from_context",
+        fail_first_turn_registry,
+    )
+
+    failed = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "first turn"},
+    )
+
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["error_code"] == "RuntimeError"
+
+    assert len(failed_turn_contexts) == 1
+    failed_grant = failed_turn_contexts[0].grant
+    assert failed_grant.revocation.revoked is True
+    parent_runtime_ids = [
+        handle.spec.runtime_id
+        for _, host, _ in gateway._runtime_components.values()
+        for handle in host.active_handles()
+        if handle.spec.session_id == session["id"]
+        and handle.spec.role is gateway_module.RuntimeRole.PARENT
+    ]
+    assert len(parent_runtime_ids) == 1
+    turn_logs = [
+        record
+        for record in caplog.records
+        if getattr(record, "action", None) == "runtime.turn_grant_revoked"
+        and record.detail.get("grant_id") == failed_grant.grant_id
+    ]
+    assert len(turn_logs) == 1
+    assert turn_logs[0].detail["changed"] is True
+
+    await asyncio.sleep(1.1)
+    continued = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "second turn"},
+    )
+
+    assert continued.status_code == 201, continued.text
+    assert execution_order == ["second turn"]
+    assert [
+        handle.spec.runtime_id
+        for _, host, _ in gateway._runtime_components.values()
+        for handle in host.active_handles()
+        if handle.spec.session_id == session["id"]
+        and handle.spec.role is gateway_module.RuntimeRole.PARENT
+    ] == parent_runtime_ids
+    await client.post(f"/api/v1/sessions/{session['id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_gateway_retries_child_destroy_before_completing_turn(
+    recovery_client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, db, _sessions = recovery_client
+    root = test_workspace / "multiple-child-cleanup-failure"
+    root.mkdir()
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Child cleanup failure"},
+        )
+    ).json()
+    await_results: list[dict] = []
+
+    def create_provider(context=None, **kwargs):
+        assert context is not None
+        return _DispatchProvider(
+            kwargs["tool_registry"],
+            ("child-a", "child-b"),
+            await_results=await_results,
+        )
+
+    destroyed_children = []
+    child_destroy_attempts: dict[str, int] = {}
+    first_child_runtime_id: str | None = None
+    original_destroy = AgentRuntimeHost.destroy
+
+    async def fail_first_child_destroy_attempt(host, handle):
+        nonlocal first_child_runtime_id
+        if handle.spec.role is gateway_module.RuntimeRole.CHILD:
+            if first_child_runtime_id is None:
+                first_child_runtime_id = handle.spec.runtime_id
+            child_destroy_attempts[handle.spec.runtime_id] = (
+                child_destroy_attempts.get(handle.spec.runtime_id, 0) + 1
+            )
+            if (
+                handle.spec.runtime_id == first_child_runtime_id
+                and child_destroy_attempts[handle.spec.runtime_id] == 1
+            ):
+                host._revoke_grant(handle)
+                raise RuntimeError("first_child_destroy_exploded")
+        result = await original_destroy(host, handle)
+        if handle.spec.role is gateway_module.RuntimeRole.CHILD:
+            destroyed_children.append(handle)
+        return result
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    monkeypatch.setattr(
+        AgentRuntimeHost,
+        "destroy",
+        fail_first_child_destroy_attempt,
+    )
+
+    completed = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "dispatch two"},
+    )
+
+    assert completed.status_code == 201, (completed.text, await_results)
+    assert completed.json()["content"] == "dispatched"
+
+    assert len(destroyed_children) == 2
+    assert sorted(child_destroy_attempts.values()) == [1, 2]
+    assert all(handle.grant.revocation.revoked for handle in destroyed_children)
+    assert all(
+        handle.spec.role is not gateway_module.RuntimeRole.CHILD
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
+        for handle in host.active_handles()
+        if handle.spec.session_id == session["id"]
+    )
+    parent_handle = next(
+        handle
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
+        for handle in host.active_handles()
+        if handle.spec.session_id == session["id"]
+        and handle.spec.role is gateway_module.RuntimeRole.PARENT
+    )
+    assert parent_handle.children == set()
+    await client.post(f"/api/v1/sessions/{session['id']}/close")
+
+
+@pytest.mark.asyncio
+async def test_gateway_child_cleanup_failure_does_not_persist_turn_result(
+    recovery_client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _db, _sessions = recovery_client
+    root = test_workspace / "persistent-child-cleanup-failure"
+    root.mkdir()
+    project = await _open_ready_project(client, root)
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={"project_id": project["id"], "title": "Persistent cleanup failure"},
+        )
+    ).json()
+
+    def create_provider(context=None, **kwargs):
+        assert context is not None
+        return _DispatchProvider(kwargs["tool_registry"], ("child-never-destroyed",))
+
+    original_destroy = AgentRuntimeHost.destroy
+    destroy_attempts = 0
+
+    async def always_fail_child_destroy(host, handle):
+        nonlocal destroy_attempts
+        if handle.spec.role is gateway_module.RuntimeRole.CHILD:
+            destroy_attempts += 1
+            host._revoke_grant(handle)
+            raise RuntimeError("persistent_child_destroy_failure")
+        return await original_destroy(host, handle)
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    monkeypatch.setattr(
+        AgentRuntimeHost,
+        "destroy",
+        always_fail_child_destroy,
+    )
+
+    failed = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "dispatch child with cleanup failure"},
+    )
+
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["result_message_id"] is None
+    assert failed.json()["error_code"] == "RuntimeError"
+    assert destroy_attempts == 4
+    messages = await client.get(f"/api/v1/sessions/{session['id']}/messages")
+    assert [message["role"] for message in messages.json()] == ["user"]
+
+    monkeypatch.setattr(AgentRuntimeHost, "destroy", original_destroy)
+    closed = await client.post(f"/api/v1/sessions/{session['id']}/close")
+    assert closed.status_code == 200, closed.text
+
+
+@pytest.mark.asyncio
+async def test_gateway_child_failure_is_applied_and_acked_before_destroy(
+    recovery_client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, db, _sessions = recovery_client
     root = test_workspace / "failed-child-runtime"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -1197,32 +2716,47 @@ async def test_gateway_child_failure_is_applied_and_acked_before_destroy(
         )
     ).json()
 
+    class _FailingMappingProvider:
+        name = "failing-mapping-child"
+
+        async def generate(self, context):
+            assert context.role == "mapping"
+            raise RuntimeError("failed:child-failed:mapping")
+
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _DispatchProvider(kwargs["runtime_tool_handlers"], ("child-failed",))
+        if context.role == "mapping":
+            return _FailingMappingProvider()
+        return _DispatchProvider(kwargs["tool_registry"], ("child-failed",))
 
-    async def fail_child_work(_store, *, node_id: str, target_role: str) -> dict:
-        raise RuntimeError(f"failed:{node_id}:{target_role}")
-
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    monkeypatch.setattr(gateway_module, "_execute_child_work", fail_child_work)
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "dispatch failing child"},
     )
     assert response.status_code == 201, response.text
     store = ProjectPlanStore(root, project_id=project["id"])
     assert store.get_node("child-failed")["status"] == "failed"
-    with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        receipt = connection.execute(
-            "SELECT result_status, result_json FROM child_result_receipts"
-        ).fetchone()
-    assert receipt is not None
-    assert receipt[0] == "failed"
-    assert json.loads(receipt[1]) == {
+    bundle = _child_attempt_bundle(store, "child-failed")
+    assert bundle["attempt"]["status"] == "failed"
+    assert bundle["attempt"]["provider_request_state"] == "finished"
+    assert bundle["result"] is not None
+    assert bundle["result"]["result_status"] == "failed"
+    assert bundle["result"]["node_resolution"] == "applied"
+    assert bundle["result"]["result"] == {
         "error_code": "RuntimeError",
         "message": "failed:child-failed:mapping",
     }
+    attempt_id = bundle["attempt"]["attempt_id"]
+    final_receipts = await _finalized_attempt_receipts(db, attempt_id)
+    assert final_receipts[attempt_id].result_message_id == bundle["result"][
+        "result_message_id"
+    ]
     with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
         child_mail = connection.execute(
             "SELECT status FROM mail_messages WHERE message_type='child-result'"
@@ -1233,11 +2767,12 @@ async def test_gateway_child_failure_is_applied_and_acked_before_destroy(
 
 @pytest.mark.asyncio
 async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_code(
-    client,
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
+    client, db, _sessions = recovery_client
+    await _restart_gateway_for_test(client, db)
     sink = _EventSink()
     monkeypatch.setattr(
         logging_facade_module,
@@ -1253,15 +2788,19 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
             json={"project_id": project["id"], "title": "Snapshot error child"},
         )
     ).json()
+    snapshot_await_results: list[dict] = []
 
     class _SnapshotErrorProvider:
         name = "snapshot-error"
 
-        def __init__(self, handlers: dict) -> None:
-            self._handlers = handlers
+        def __init__(self, registry: AgentToolRegistry) -> None:
+            self._registry = registry
 
-        async def generate(self, _context):
-            await self._handlers["patch_plan_nodes"](
+        async def generate(self, context):
+            assert context.role == "planning"
+            await _execute_tool(
+                self._registry,
+                "patch_plan_nodes",
                 {
                     "add_nodes": [
                         {
@@ -1273,12 +2812,34 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
                             "tests": ["pytest tests/test_missing.py -q"],
                         }
                     ]
-                }
+                },
+                tool_call_id="snapshot-error-patch",
             )
-            await self._handlers["dispatch_child_agent"](
-                {"node_id": "snapshot-error-node", "target_role": "executing"}
+            dispatched = await self._registry.execute(
+                "dispatch_child_agent",
+                {"node_id": "snapshot-error-node", "target_role": "executing"},
+                tool_call_id="snapshot-error-dispatch",
             )
-            return AgentProposalSchema(summary="dispatched snapshot error")
+            snapshot_await_results.append(dict(dispatched))
+            if not dispatched.get("attempt_id"):
+                raise RuntimeError(
+                    str(dispatched.get("error_code") or "child_dispatch_failed")
+                )
+            awaited = await self._registry.execute(
+                "await_child_result",
+                {"attempt_id": dispatched["attempt_id"]},
+                tool_call_id="snapshot-error-await",
+            )
+            snapshot_await_results.append(dict(awaited))
+            assert awaited["attempt_id"] == dispatched["attempt_id"]
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary="dispatched snapshot error",
+                orchestration_summary="executing child dispatched",
+                child_attempt_ids=[dispatched["attempt_id"]],
+            )
 
     provider_calls = 0
     continued: list[str] = []
@@ -1288,34 +2849,40 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
         assert context is not None
         provider_calls += 1
         if provider_calls == 1:
-            return _SnapshotErrorProvider(kwargs["runtime_tool_handlers"])
+            return _SnapshotErrorProvider(kwargs["tool_registry"])
         return _InstructionProvider(context.instruction, continued)
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "dispatch real snapshot error"},
     )
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 201, (response.text, snapshot_await_results)
     store = ProjectPlanStore(root, project_id=project["id"])
     assert store.get_node("snapshot-error-node")["status"] == "failed"
-    with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        connection.row_factory = sqlite3.Row
-        spawn = connection.execute(
-            "SELECT status FROM child_spawn_facts WHERE node_id='snapshot-error-node'"
-        ).fetchone()
-        receipt = connection.execute(
-            "SELECT result_status, result_json FROM child_result_receipts"
-        ).fetchone()
-    assert spawn is not None and spawn["status"] == "failed"
-    assert receipt is not None and receipt["result_status"] == "failed"
-    result_payload = json.loads(receipt["result_json"])
+    bundle = _child_attempt_bundle(store, "snapshot-error-node")
+    assert bundle["attempt"]["status"] == "failed"
+    assert bundle["attempt"]["target_role"] == "executing"
+    assert bundle["result"] is not None
+    assert bundle["result"]["result_status"] == "failed"
+    assert bundle["result"]["node_resolution"] == "applied"
+    result_payload = bundle["result"]["result"]
     assert result_payload["error_code"] == "module_boundary_incomplete"
     assert result_payload["detail"] == {
         "path": "src/missing.py",
         "reason": "missing_implementation_entity",
     }
+    attempt_id = bundle["attempt"]["attempt_id"]
+    final_receipts = await _finalized_attempt_receipts(db, attempt_id)
+    assert final_receipts[attempt_id].result_message_id == bundle["result"][
+        "result_message_id"
+    ]
     with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
         mail_status = connection.execute(
             "SELECT status FROM mail_messages WHERE message_type='child-result'"
@@ -1323,7 +2890,7 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
     assert mail_status == ("delivered",)
     parent_handles = [
         handle
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -1339,8 +2906,9 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
     ]
     assert len(failed_events) == 1
 
-    continued_response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    continued_response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "continue after snapshot failure"},
     )
     assert continued_response.status_code == 201, continued_response.text
@@ -1348,7 +2916,7 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
     assert continued == ["continue after snapshot failure"]
     continued_parents = [
         handle
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -1360,11 +2928,12 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backpressure_status", ["full", "busy"])
 async def test_close_active_gateway_session_cancels_children_and_preserves_history(
-    client,
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
     backpressure_status: str,
 ) -> None:
+    client, db, _sessions = recovery_client
     root = test_workspace / "active-close-runtime"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -1377,10 +2946,25 @@ async def test_close_active_gateway_session_cancels_children_and_preserves_histo
     dispatched = asyncio.Event()
     release = asyncio.Event()
 
+    class _BlockingMappingProvider:
+        name = "blocking-mapping-child"
+
+        async def generate(self, context):
+            assert context.role == "mapping"
+            await release.wait()
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="must be cancelled before completion",
+            )
+
     def create_provider(context=None, **kwargs):
         assert context is not None
+        if context.role == "mapping":
+            return _BlockingMappingProvider()
         return _DispatchProvider(
-            kwargs["runtime_tool_handlers"],
+            kwargs["tool_registry"],
             ("child-cancelled",),
             dispatched=dispatched,
             release=release,
@@ -1399,15 +2983,20 @@ async def test_close_active_gateway_session_cancels_children_and_preserves_histo
             )
         return original_enqueue(mailbox, envelope)
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     monkeypatch.setattr(
         gateway_module.PersistentMailbox,
         "enqueue",
         enqueue_with_child_result_backpressure,
     )
     turn = asyncio.create_task(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
+        submit_turn_and_wait(
+            client,
+            session["id"],
             json={"content": "dispatch then wait"},
         )
     )
@@ -1425,175 +3014,41 @@ async def test_close_active_gateway_session_cancels_children_and_preserves_histo
     assert [message["role"] for message in history.json()] == ["user"]
     assert ProjectPlanStore(root, project_id=project["id"]).get_node("child-cancelled")[
         "status"
-    ] == "failed"
-    with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        receipt = connection.execute(
-            "SELECT result_status, result_json FROM child_result_receipts"
-        ).fetchone()
-        spawn_status = connection.execute(
-            "SELECT status FROM child_spawn_facts WHERE node_id = ?",
-            ("child-cancelled",),
-        ).fetchone()
+    ] == "mapping"
+    store = ProjectPlanStore(root, project_id=project["id"])
+    bundle = _child_attempt_bundle(store, "child-cancelled")
     assert backpressure_attempts == 3
-    assert spawn_status == ("cancelled",)
-    assert receipt is not None
-    assert receipt[0] == "cancelled"
-    assert json.loads(receipt[1]) == {
-        "error_code": "cancelled",
+    assert bundle["attempt"]["status"] == "cancelled"
+    assert bundle["result"] is not None
+    assert bundle["result"]["result_status"] == "cancelled"
+    assert bundle["result"]["node_resolution"] == "pending"
+    assert bundle["result"]["result"] == {
+        "error_code": "child_cancelled",
         "message": "Child runtime was cancelled",
     }
+    attempt_id = bundle["attempt"]["attempt_id"]
+    assert await _finalized_attempt_receipts(db, attempt_id) == {}
     assert all(
         handle.spec.session_id != session["id"]
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
     )
-
-
-@pytest.mark.asyncio
-async def test_parent_mail_claim_waits_for_reverse_submit_and_preserves_sequence(
-    client,
-    db,
-    test_workspace: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = test_workspace / "reverse-submit-runtime"
-    root.mkdir()
-    project = await _open_ready_project(client, root)
-    session = (
-        await client.post(
-            "/api/v1/sessions",
-            json={"project_id": project["id"], "title": "Reverse submit"},
-        )
-    ).json()
-    execution_order: list[str] = []
-
-    def create_provider(context=None, **_kwargs):
-        assert context is not None
-        return _InstructionProvider(context.instruction, execution_order)
-
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    bootstrap = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
-        json={"content": "bootstrap"},
-    )
-    assert bootstrap.status_code == 201, bootstrap.text
-    execution_order.clear()
-    parent_handles = [
-        handle
-        for _, host, _ in gateway_module._runtime_components.values()
-        for handle in host.active_handles()
-        if handle.spec.session_id == session["id"]
-        and handle.spec.role is gateway_module.RuntimeRole.PARENT
-    ]
-    assert len(parent_handles) == 1
-    worker = gateway_module._parent_workers[parent_handles[0].spec.runtime_id]
-    first = await gateway_module.ProjectSessionService.create_runtime_input(
-        db,
-        session["id"],
-        content="first",
-        target=worker.address,
-        trace_id="reverse-first",
-    )
-    second = await gateway_module.ProjectSessionService.create_runtime_input(
-        db,
-        session["id"],
-        content="second",
-        target=worker.address,
-        trace_id="reverse-second",
-    )
-    mailbox = gateway_module.PersistentMailbox(
-        root / ".bridle" / "mail.db",
-        project_id=project["id"],
-        consumer_id=f"reverse-submit-{session['id']}",
-        default_target=worker.address,
-    )
-    try:
-        for message in (first, second):
-            result = mailbox.enqueue(
-                gateway_module.MailEnvelope(
-                    message_id=message.id,
-                    message_type="runtime-input",
-                    source=gateway_module.AgentAddress(
-                        project["id"],
-                        "session-gateway",
-                        1,
-                    ),
-                    target=worker.address,
-                    payload={
-                        "session_id": session["id"],
-                        "session_message_id": message.id,
-                    },
-                )
-            )
-            assert result.status == "inserted"
-    finally:
-        await mailbox.close()
-    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        rows = [
-            (row[0], row[1])
-            for row in connection.execute(
-                "SELECT message_id, sequence_no FROM mail_messages "
-                "WHERE message_id IN (?, ?) ORDER BY sequence_no",
-                (first.id, second.id),
-            ).fetchall()
-        ]
-    assert [message_id for message_id, _ in rows] == [first.id, second.id]
-
-    async def first_provider(_content: str) -> str:
-        execution_order.append("first")
-        return "reply:first"
-
-    async def second_provider(_content: str) -> str:
-        execution_order.append("second")
-        return "reply:second"
-
-    second_task = asyncio.create_task(
-        worker.submit(
-            sequence_no=rows[1][1],
-            message_id=second.id,
-            provider=second_provider,
-            trace_id="reverse-second",
-        )
-    )
-    await asyncio.sleep(0)
-    assert not second_task.done()
-    first_task = asyncio.create_task(
-        worker.submit(
-            sequence_no=rows[0][1],
-            message_id=first.id,
-            provider=first_provider,
-            trace_id="reverse-first",
-        )
-    )
-    responses = await asyncio.wait_for(
-        asyncio.gather(first_task, second_task),
-        timeout=5,
-    )
-    assert [response.content for response in responses] == ["reply:first", "reply:second"]
-    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        statuses = [
-            row[0]
-            for row in connection.execute(
-                "SELECT status FROM mail_messages "
-                "WHERE message_id IN (?, ?) ORDER BY sequence_no",
-                (first.id, second.id),
-            ).fetchall()
-        ]
-    assert execution_order == ["first", "second"]
-    assert statuses == ["delivered", "delivered"]
-    await client.post(f"/api/v1/sessions/{session['id']}/close")
 
 
 @pytest.mark.asyncio
 async def test_gateway_turn_logs_share_production_trace_across_parent_and_child(
-    client,
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
+    client, db, _sessions = recovery_client
+    await _restart_gateway_for_test(client, db)
     sink = _EventSink()
     facade = LoggingFacade(sinks=[sink])
     monkeypatch.setattr(logging_facade_module, "_global_facade", facade)
+    observability = _ObservabilitySpy()
+    monkeypatch.setattr(observability_facade_module, "_global_facade", observability)
+    gateway_for_client(client)._observability = observability
     root = test_workspace / "gateway-trace-runtime"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -1606,17 +3061,22 @@ async def test_gateway_turn_logs_share_production_trace_across_parent_and_child(
 
     def create_provider(context=None, **kwargs):
         assert context is not None
-        return _DispatchProvider(kwargs["runtime_tool_handlers"], ("trace-child",))
+        return _DispatchProvider(kwargs["tool_registry"], ("trace-child",))
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "trace this turn"},
     )
     assert response.status_code == 201, response.text
     by_action = {event.action: event for event in sink.events}
     actions = (
-        "runtime_input.persisted",
+        "turn.submitted",
         "runtime_input.delivered",
         "runtime_parent.input_handled",
         "runtime_child.result_delivered",
@@ -1627,24 +3087,78 @@ async def test_gateway_turn_logs_share_production_trace_across_parent_and_child(
     assert len({event.message_id for event in events[:3]}) == 1
     assert all(event.project_id == project["id"] for event in events)
     assert all(event.agent_id and event.generation for event in events)
-    assert all(event.detail["attempt"] >= 0 for event in events)
+    assert all(event.detail["attempt"] >= 0 for event in events[:3])
+    assert events[3].detail["attempt_id"]
+    assert events[3].detail["mail_attempt"] >= 1
+
+    background_trace_starts = [
+        item
+        for item in observability.events
+        if item[0] == "trace.start" and item[1] == "agent.turn"
+    ]
+    assert len(background_trace_starts) == 1
+    root_trace_id = str(background_trace_starts[0][4]["trace_id"])
+    observed_actions = [
+        item[1]
+        for item in observability.events
+        if item[0] == "log"
+    ]
+    assert "runtime_child.provider_generation" in observed_actions
+    assert "runtime_child.result_delivered" in observed_actions
+    assert "runtime_child.destroyed" in observed_actions
+    assert "turn.task_completed" in observed_actions
+    root_start_index = observability.events.index(background_trace_starts[0])
+    child_index = next(
+        index
+        for index, item in enumerate(observability.events)
+        if item[0] == "log" and item[1] == "runtime_child.result_delivered"
+    )
+    terminal_index = next(
+        index
+        for index, item in enumerate(observability.events)
+        if item[0] == "log" and item[1] == "turn.task_completed"
+    )
+    root_end_index = next(
+        index
+        for index, item in enumerate(observability.events)
+        if item[0] == "trace.end" and item[1] == "agent.turn"
+    )
+    assert root_start_index < child_index < terminal_index < root_end_index
+    mirrored_child = observability.events[child_index]
+    assert mirrored_child[4]["trace_id"] == root_trace_id
     await client.post(f"/api/v1/sessions/{session['id']}/close")
 
 
 @pytest.mark.asyncio
-async def test_restarted_parent_recovers_pending_child_result_from_prior_generation(
-    client,
+@pytest.mark.parametrize(
+    (
+        "provider_request_state",
+        "has_durable_result",
+        "has_child_runtime",
+    ),
+    [
+        ("queued", False, False),
+        ("started", False, True),
+        ("finished", True, True),
+    ],
+)
+async def test_restarted_parent_recovers_child_attempt_without_provider_replay(
+    recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
+    provider_request_state: str,
+    has_durable_result: bool,
+    has_child_runtime: bool,
 ) -> None:
-    await _restart_gateway_for_test()
+    client, db, sessions = recovery_client
     sink = _EventSink()
+    facade = LoggingFacade(sinks=[sink])
     monkeypatch.setattr(
         logging_facade_module,
         "_global_facade",
-        LoggingFacade(sinks=[sink]),
+        facade,
     )
-    root = test_workspace / "parent-restart-child-result"
+    root = test_workspace / f"parent-restart-child-{provider_request_state}"
     root.mkdir()
     project = await _open_ready_project(client, root)
     session = (
@@ -1653,45 +3167,189 @@ async def test_restarted_parent_recovers_pending_child_result_from_prior_generat
             json={"project_id": project["id"], "title": "Recover child result"},
         )
     ).json()
+    provider_roles: list[str] = []
 
     def create_dispatch_provider(context=None, **kwargs):
         assert context is not None
-        return _DispatchProvider(kwargs["runtime_tool_handlers"], ("restart-child",))
+        provider_roles.append(context.role)
+        return _DispatchProvider(kwargs["tool_registry"], ("restart-child",))
 
     monkeypatch.setattr(
-        AgentProviderFactory,
+        gateway_for_client(client)._provider_factory,
         "create",
-        staticmethod(create_dispatch_provider),
+        create_dispatch_provider,
     )
-    first = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    first = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "dispatch before restart"},
     )
     assert first.status_code == 201, first.text
-    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        result_message_id = connection.execute(
-            "SELECT message_id FROM mail_messages WHERE message_type='child-result'"
-        ).fetchone()[0]
-        connection.execute(
-            "UPDATE mail_messages SET status='pending', attempt=0, "
-            "next_retry_at=NULL, lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL "
-            "WHERE message_id=?",
-            (result_message_id,),
-        )
-        connection.commit()
+    store = ProjectPlanStore(root, project_id=project["id"])
+    initial_bundle = _child_attempt_bundle(store, "restart-child")
+    attempt_id = initial_bundle["attempt"]["attempt_id"]
+    parent_turn_id = initial_bundle["attempt"]["parent_turn_id"]
+    assert initial_bundle["result"] is not None
+    result_message_id = initial_bundle["result"]["result_message_id"]
+    assert result_message_id == f"child-result-{attempt_id}"
+
+    gateway = await _restart_gateway_for_test(client, db)
     with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        connection.execute(
-            "DELETE FROM child_result_receipts WHERE message_id=?",
-            (result_message_id,),
-        )
-        connection.execute(
-            "UPDATE child_spawn_facts SET status='pending' WHERE node_id='restart-child'"
-        )
+        if has_durable_result:
+            connection.execute(
+                "UPDATE child_attempt_results SET node_resolution='pending', "
+                "node_resolved_at=NULL WHERE attempt_id=?",
+                (attempt_id,),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM child_attempt_results WHERE attempt_id=?",
+                (attempt_id,),
+            )
+            connection.execute(
+                "UPDATE child_attempts SET status='queued', provider_request_state=?, "
+                "started_at=CASE WHEN ?='started' THEN CURRENT_TIMESTAMP ELSE NULL END, "
+                "finished_at=NULL WHERE attempt_id=?",
+                (provider_request_state, provider_request_state, attempt_id),
+            )
         connection.execute(
             "UPDATE plan_nodes SET status='mapping' WHERE id='restart-child'"
         )
         connection.commit()
-    await _restart_gateway_for_test()
+
+    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
+        if has_durable_result:
+            connection.execute(
+                "UPDATE mail_messages SET status='pending', attempt=0, "
+                "next_retry_at=NULL, lease_owner=NULL, lease_token=NULL, "
+                "lease_expires_at=NULL WHERE message_id=?",
+                (result_message_id,),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM mail_messages WHERE message_id=?",
+                (result_message_id,),
+            )
+        connection.commit()
+
+    db.expire_all()
+    child_runtime = (
+        await db.execute(
+            select(AgentRuntimeRecord).where(
+                AgentRuntimeRecord.session_id == session["id"],
+                AgentRuntimeRecord.runtime_type == "child",
+            )
+        )
+    ).scalar_one()
+    child_runtime_id = child_runtime.id
+    if has_child_runtime:
+        child_runtime.status = "INTERRUPTED"
+        child_runtime.status_reason = "process_restart"
+    else:
+        await db.delete(child_runtime)
+    parent_turn = (
+        await db.execute(
+            select(RuntimeInputDeliveryRecord).where(
+                RuntimeInputDeliveryRecord.message_id == parent_turn_id
+            )
+        )
+    ).scalar_one()
+    parent_turn.turn_status = "waiting_child"
+    parent_turn.provider_request_state = "started"
+    parent_turn.active_session_id = session["id"]
+    parent_turn.waiting_child_at = parent_turn.started_at
+    parent_turn.finished_at = None
+    parent_turn.error_code = None
+    parent_turn.error_summary = None
+    await db.execute(
+        delete(RuntimeChildAttemptReceiptRecord).where(
+            RuntimeChildAttemptReceiptRecord.attempt_id == attempt_id
+        )
+    )
+    await db.execute(
+        delete(RuntimeInputResultRecord).where(
+            RuntimeInputResultRecord.message_id == parent_turn_id
+        )
+    )
+    await db.commit()
+
+    provider_calls_before_recovery = len(provider_roles)
+
+    def forbid_provider_replay(context=None, **_kwargs):
+        role = None if context is None else context.role
+        raise AssertionError(f"startup recovery replayed Provider role={role}")
+
+    monkeypatch.setattr(
+        gateway._provider_factory,
+        "create",
+        forbid_provider_replay,
+    )
+    recovery_event_start = len(sink.events)
+    assert await gateway.recover_turns(sessions) == 1
+    db.expire_all()
+    recovered_parent = (
+        await db.execute(
+            select(RuntimeInputDeliveryRecord).where(
+                RuntimeInputDeliveryRecord.message_id == parent_turn_id
+            )
+        )
+    ).scalar_one()
+    assert recovered_parent.turn_status == "interrupted"
+    assert recovered_parent.provider_request_state == "interrupted"
+    await gateway.recover_project_runtime(
+        project_path=str(root),
+        project_id=project["id"],
+        sessions=sessions,
+        facade=facade,
+    )
+    assert len(provider_roles) == provider_calls_before_recovery
+
+    recovered_bundle = _child_attempt_bundle(store, "restart-child")
+    recovered_attempt = recovered_bundle["attempt"]
+    recovered_result = recovered_bundle["result"]
+    assert recovered_result is not None
+    if has_durable_result:
+        assert recovered_attempt["status"] == "completed"
+        assert recovered_attempt["provider_request_state"] == "finished"
+        assert recovered_result["result_status"] == "completed"
+    else:
+        assert recovered_attempt["status"] == "interrupted"
+        assert recovered_attempt["provider_request_state"] == provider_request_state
+        assert recovered_result["result_status"] == "interrupted"
+        assert recovered_result["result"] == {
+            "error_code": "child_provider_result_unknown_after_restart",
+            "provider_request_state": provider_request_state,
+        }
+    assert recovered_result["node_resolution"] == "skipped_owner_terminal"
+    assert store.get_node("restart-child")["status"] == "mapping"
+
+    final_receipts = await _finalized_attempt_receipts(db, attempt_id)
+    assert final_receipts[attempt_id].result_message_id == result_message_id
+    db.expire_all()
+    recovered_child_runtime = await db.scalar(
+        select(AgentRuntimeRecord).where(AgentRuntimeRecord.id == child_runtime_id)
+    )
+    if has_child_runtime:
+        assert recovered_child_runtime is not None
+        assert recovered_child_runtime.status == "DESTROYED"
+    else:
+        assert recovered_child_runtime is None
+        destroyed_events = [
+            event
+            for event in sink.events[recovery_event_start:]
+            if event.action == "runtime_child.destroyed"
+            and event.detail.get("attempt_id") == attempt_id
+        ]
+        assert [event.status for event in destroyed_events] == ["not_required"]
+        assert destroyed_events[0].detail["destroy_required"] is False
+
+    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
+        mail_status = connection.execute(
+            "SELECT status FROM mail_messages WHERE message_id=?",
+            (result_message_id,),
+        ).fetchone()
+    assert mail_status == ("delivered",)
+
     execution_order: list[str] = []
 
     def create_recovery_provider(context=None, **_kwargs):
@@ -1699,260 +3357,28 @@ async def test_restarted_parent_recovers_pending_child_result_from_prior_generat
         return _InstructionProvider(context.instruction, execution_order)
 
     monkeypatch.setattr(
-        AgentProviderFactory,
+        gateway_for_client(client)._provider_factory,
         "create",
-        staticmethod(create_recovery_provider),
+        create_recovery_provider,
     )
-    recovered = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    recovered = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "continue after restart"},
     )
     assert recovered.status_code == 201, recovered.text
-    store = ProjectPlanStore(root, project_id=project["id"])
-    assert store.get_node("restart-child")["status"] == "completed"
-    with closing(sqlite3.connect(root / ".bridle" / "plan.db")) as connection:
-        receipt = connection.execute(
-            "SELECT result_status FROM child_result_receipts WHERE message_id=?",
-            (result_message_id,),
-        ).fetchone()
-    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        mail_status = connection.execute(
-            "SELECT status FROM mail_messages WHERE message_id=?",
-            (result_message_id,),
-        ).fetchone()
-    assert receipt == ("completed",)
-    assert mail_status == ("delivered",)
-    recovery_events = [
-        event
-        for event in sink.events
-        if event.action == "runtime_child.result_recovered"
-        and event.message_id == result_message_id
-    ]
-    assert len(recovery_events) == 1
-    assert recovery_events[0].generation == 2
+    assert execution_order == ["continue after restart"]
     await client.post(f"/api/v1/sessions/{session['id']}/close")
 
 
 @pytest.mark.asyncio
-async def test_restarted_parent_consumes_prior_generation_input_before_current_turn(
+async def test_first_async_gateway_turn_owns_one_parent_runtime(
     client,
     db,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _restart_gateway_for_test()
-    root = test_workspace / "parent-restart-runtime-input"
-    root.mkdir()
-    project = await _open_ready_project(client, root)
-    session = (
-        await client.post(
-            "/api/v1/sessions",
-            json={"project_id": project["id"], "title": "Recover runtime input"},
-        )
-    ).json()
-    execution_order: list[str] = []
-
-    def create_provider(context=None, **_kwargs):
-        assert context is not None
-        return _InstructionProvider(context.instruction, execution_order)
-
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    bootstrap = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
-        json={"content": "bootstrap"},
-    )
-    assert bootstrap.status_code == 201, bootstrap.text
-    await _restart_gateway_for_test()
-    prior_target = gateway_module.AgentAddress(
-        project["id"],
-        f"session-{session['id']}",
-        1,
-    )
-    prior_input = await gateway_module.ProjectSessionService.create_runtime_input(
-        db,
-        session["id"],
-        content="recover me",
-        target=prior_target,
-        trace_id="prior-generation-input",
-    )
-    mailbox = gateway_module.PersistentMailbox(
-        root / ".bridle" / "mail.db",
-        project_id=project["id"],
-        consumer_id=f"prior-generation-{session['id']}",
-        default_target=prior_target,
-    )
-    try:
-        enqueued = mailbox.enqueue(
-            gateway_module.MailEnvelope(
-                message_id=prior_input.id,
-                message_type="runtime-input",
-                source=gateway_module.AgentAddress(
-                    project["id"],
-                    "session-gateway",
-                    1,
-                ),
-                target=prior_target,
-                payload={
-                    "session_id": session["id"],
-                    "session_message_id": prior_input.id,
-                },
-            )
-        )
-        assert enqueued.status == "inserted"
-    finally:
-        await mailbox.close()
-    execution_order.clear()
-
-    recovered = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
-            json={"content": "current turn"},
-        ),
-        timeout=5,
-    )
-
-    assert recovered.status_code == 201, recovered.text
-    assert execution_order == ["recover me", "current turn"]
-    history = (
-        await client.get(f"/api/v1/sessions/{session['id']}/messages")
-    ).json()
-    assert [message["content"] for message in history[-4:]] == [
-        "recover me",
-        "current turn",
-        "reply:recover me",
-        "reply:current turn",
-    ]
-    await client.post(f"/api/v1/sessions/{session['id']}/close")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ack_failure_status", ["busy", "lost_lease"])
-async def test_restarted_parent_survives_prior_generation_provider_failure(
-    client,
-    db,
-    test_workspace: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    ack_failure_status: str,
-) -> None:
-    await _restart_gateway_for_test()
-    root = test_workspace / "parent-restart-provider-failure"
-    root.mkdir()
-    project = await _open_ready_project(client, root)
-    session = (
-        await client.post(
-            "/api/v1/sessions",
-            json={"project_id": project["id"], "title": "Failed runtime recovery"},
-        )
-    ).json()
-    execution_order: list[str] = []
-
-    class _FailedRecoveryProvider:
-        name = "failed-recovery"
-
-        async def generate(self, _context):
-            raise RuntimeError("recovery_provider_exploded")
-
-    def create_provider(context=None, **_kwargs):
-        assert context is not None
-        if context.instruction == "recover me":
-            return _FailedRecoveryProvider()
-        return _InstructionProvider(context.instruction, execution_order)
-
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    bootstrap = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
-        json={"content": "bootstrap"},
-    )
-    assert bootstrap.status_code == 201, bootstrap.text
-    await _restart_gateway_for_test()
-    prior_target = gateway_module.AgentAddress(
-        project["id"],
-        f"session-{session['id']}",
-        1,
-    )
-    prior_input = await gateway_module.ProjectSessionService.create_runtime_input(
-        db,
-        session["id"],
-        content="recover me",
-        target=prior_target,
-        trace_id="failed-prior-generation-input",
-    )
-    mailbox = gateway_module.PersistentMailbox(
-        root / ".bridle" / "mail.db",
-        project_id=project["id"],
-        consumer_id=f"failed-prior-generation-{session['id']}",
-        default_target=prior_target,
-    )
-    try:
-        enqueued = mailbox.enqueue(
-            gateway_module.MailEnvelope(
-                message_id=prior_input.id,
-                message_type="runtime-input",
-                source=gateway_module.AgentAddress(
-                    project["id"],
-                    "session-gateway",
-                    1,
-                ),
-                target=prior_target,
-                payload={
-                    "session_id": session["id"],
-                    "session_message_id": prior_input.id,
-                },
-            )
-        )
-        assert enqueued.status == "inserted"
-    finally:
-        await mailbox.close()
-    execution_order.clear()
-    original_ack = gateway_module.PersistentMailbox.ack
-    failed_ack_attempts = 0
-
-    def fail_prior_input_ack_once(mailbox, message_id, lease_token, *, target):
-        nonlocal failed_ack_attempts
-        if message_id == prior_input.id and failed_ack_attempts == 0:
-            failed_ack_attempts += 1
-            if ack_failure_status == "lost_lease":
-                delivered = original_ack(mailbox, message_id, lease_token, target=target)
-                assert delivered.status == "acked"
-                return original_ack(mailbox, message_id, lease_token, target=target)
-            return MailboxResult(status=ack_failure_status, message_id=message_id)
-        return original_ack(mailbox, message_id, lease_token, target=target)
-
-    monkeypatch.setattr(
-        gateway_module.PersistentMailbox,
-        "ack",
-        fail_prior_input_ack_once,
-    )
-
-    continued = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
-            json={"content": "current turn"},
-        ),
-        timeout=5,
-    )
-
-    assert continued.status_code == 201, continued.text
-    assert continued.json()["content"] == "reply:current turn"
-    assert execution_order == ["current turn"]
-    assert failed_ack_attempts == 1
-    with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        prior_status = connection.execute(
-            "SELECT status FROM mail_messages WHERE message_id = ?",
-            (prior_input.id,),
-        ).fetchone()
-    assert prior_status == ("delivered",)
-    await client.post(f"/api/v1/sessions/{session['id']}/close")
-
-
-@pytest.mark.asyncio
-async def test_concurrent_first_gateway_turns_share_one_parent_runtime(
-    client,
-    db,
-    test_workspace: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    await _restart_gateway_for_test()
+    await _restart_gateway_for_test(client, db)
     root = test_workspace / "concurrent-first-gateway"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -1963,32 +3389,57 @@ async def test_concurrent_first_gateway_turns_share_one_parent_runtime(
         )
     ).json()
     execution_order: list[str] = []
+    provider_entered = asyncio.Event()
+    release_provider = asyncio.Event()
+
+    class _BlockingProvider:
+        name = "blocking-first"
+
+        async def generate(self, context):
+            execution_order.append(context.instruction)
+            provider_entered.set()
+            await release_provider.wait()
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary=f"reply:{context.instruction}",
+                orchestration_summary="first parent turn completed",
+            )
 
     def create_provider(context=None, **_kwargs):
         assert context is not None
-        return _InstructionProvider(context.instruction, execution_order)
+        return _BlockingProvider()
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
-    session_factory = gateway_module.async_sessionmaker(db.bind, expire_on_commit=False)
-    async with session_factory() as first_db, session_factory() as second_db:
-        first, second = await asyncio.wait_for(
-            asyncio.gather(
-                gateway_module.AgentGateway.converse(first_db, session["id"], "first"),
-                gateway_module.AgentGateway.converse(second_db, session["id"], "second"),
-            ),
-            timeout=5,
-        )
-
-    assert {first.content, second.content} == {"reply:first", "reply:second"}
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    first = await client.post(
+        f"/api/v1/sessions/{session['id']}/turns",
+        json={"content": "first", "idempotency_key": "first-parent"},
+    )
+    assert first.status_code == 202, first.text
+    await asyncio.wait_for(provider_entered.wait(), timeout=5)
+    second = await client.post(
+        f"/api/v1/sessions/{session['id']}/turns",
+        json={"content": "second", "idempotency_key": "second-parent"},
+    )
+    assert second.status_code == 409, second.text
+    assert second.json()["code"] == "session_turn_in_progress"
     parent_handles = [
         handle
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
     ]
     assert len(parent_handles) == 1
-    assert sorted(execution_order) == ["first", "second"]
+    assert execution_order == ["first"]
+    release_provider.set()
+    task = gateway_for_client(client)._turn_tasks[first.json()["turn_id"]]
+    await asyncio.wait_for(asyncio.shield(task), timeout=5)
     await client.post(f"/api/v1/sessions/{session['id']}/close")
 
 
@@ -1996,11 +3447,12 @@ async def test_concurrent_first_gateway_turns_share_one_parent_runtime(
 @pytest.mark.parametrize("ack_failure_mode", ["busy_exhausted", "lost_lease"])
 async def test_successful_provider_ack_failure_settles_once(
     client,
+    db,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
     ack_failure_mode: str,
 ) -> None:
-    await _restart_gateway_for_test()
+    await _restart_gateway_for_test(client, db)
     root = test_workspace / f"successful-provider-{ack_failure_mode}"
     root.mkdir()
     project = await _open_ready_project(client, root)
@@ -2016,7 +3468,11 @@ async def test_successful_provider_ack_failure_settles_once(
         assert context is not None
         return _InstructionProvider(context.instruction, execution_order)
 
-    monkeypatch.setattr(AgentProviderFactory, "create", staticmethod(create_provider))
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
     original_ack = gateway_module.PersistentMailbox.ack
     original_nack = gateway_module.PersistentMailbox.nack
     failed_ack_attempts = 0
@@ -2065,8 +3521,9 @@ async def test_successful_provider_ack_failure_settles_once(
         fail_ack_with_real_mailbox_state,
     )
     first = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
+        submit_turn_and_wait(
+            client,
+            session["id"],
             json={"content": "first"},
         ),
         timeout=5,
@@ -2078,7 +3535,7 @@ async def test_successful_provider_ack_failure_settles_once(
         assert not lock_thread.is_alive()
     parent_runtime_id = next(
         handle.spec.runtime_id
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -2086,8 +3543,9 @@ async def test_successful_provider_ack_failure_settles_once(
     if ack_failure_mode == "lost_lease":
         await asyncio.sleep(1.1)
     second = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
+        submit_turn_and_wait(
+            client,
+            session["id"],
             json={"content": "second"},
         ),
         timeout=5,
@@ -2098,7 +3556,7 @@ async def test_successful_provider_ack_failure_settles_once(
     assert failed_ack_attempts == (3 if ack_failure_mode == "busy_exhausted" else 1)
     continued_parents = [
         handle.spec.runtime_id
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -2142,19 +3600,29 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
     class _SuccessProvider:
         name = "success"
 
-        async def generate(self, _context):
-            return AgentProposalSchema(summary="reply-after-error")
+        async def generate(self, context):
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="completed",
+                reason="",
+                summary="reply-after-error",
+                tests_to_run=list(context.tests),
+            )
 
     def create_provider(context=None, **kwargs):
         captured.append(context)
         if len(captured) == 1:
-            handlers = kwargs["runtime_tool_handlers"]
+            registry = kwargs["tool_registry"]
 
             class _PlanOnce:
                 name = "capture-once"
 
                 async def generate(self, ctx):
-                    await handlers["patch_plan_nodes"]({
+                    await _execute_tool(
+                        registry,
+                        "patch_plan_nodes",
+                        {
                         "add_nodes": [{
                             "id": "planned-node",
                             "title": "Planned node",
@@ -2170,8 +3638,16 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
                             "files": ["src/example.py"],
                             "tests": ["pytest tests/test_example.py -q"],
                         }],
-                    })
-                    return AgentProposalSchema(summary="reply-1")
+                        },
+                        tool_call_id="plan-once-patch",
+                    )
+                    return PlanningProposalSchema(
+                        role="planning",
+                        terminal_status="completed",
+                        reason="",
+                        summary="reply-1",
+                        orchestration_summary="execution nodes planned once",
+                    )
 
             return _PlanOnce()
         if len(captured) == 2:
@@ -2179,14 +3655,15 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
         return _SuccessProvider()
 
     monkeypatch.setattr(
-        "bridle.agent.providers.agent_provider.AgentProviderFactory.create",
-        staticmethod(create_provider),
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
     )
 
-    await client.post(f"/api/v1/sessions/{session['id']}/converse", json={"content": "plan"})
+    await submit_turn_and_wait(client, session["id"], json={"content": "plan"})
     parent_runtime_id = next(
         handle.spec.runtime_id
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -2215,14 +3692,17 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
         "ack",
         fail_runtime_input_ack_once,
     )
-    with pytest.raises(RuntimeError, match="provider_exploded"):
-        await asyncio.wait_for(
-            client.post(
-                f"/api/v1/sessions/{session['id']}/converse",
-                json={"content": "execute", "node_id": "planned-node"},
-            ),
-            timeout=5,
-        )
+    failed = await asyncio.wait_for(
+        submit_turn_and_wait(
+            client,
+            session["id"],
+            json={"content": "execute", "node_id": "planned-node"},
+        ),
+        timeout=5,
+    )
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["error_code"] == "RuntimeError"
     candidate_roots = [
         path
         for path in (root / ".bridle" / "runtime" / "modules").rglob("candidates/*")
@@ -2233,8 +3713,9 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
     assert failed_ack_attempts == 1
     await asyncio.sleep(1.1)
     continued = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/sessions/{session['id']}/converse",
+        submit_turn_and_wait(
+            client,
+            session["id"],
             json={"content": "continue", "node_id": "continued-node"},
         ),
         timeout=5,
@@ -2243,7 +3724,7 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
     assert continued.json()["content"] == "reply-after-error"
     continued_parents = [
         handle.spec.runtime_id
-        for _, host, _ in gateway_module._runtime_components.values()
+        for _, host, _ in gateway_for_client(client)._runtime_components.values()
         for handle in host.active_handles()
         if handle.spec.session_id == session["id"]
         and handle.spec.role is gateway_module.RuntimeRole.PARENT
@@ -2274,8 +3755,9 @@ async def test_executing_conversation_requires_an_explicit_plan_node(
         json={"role": "executing", "actor": "user", "confirmed": True},
     )
 
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "execute"},
     )
 
@@ -2300,8 +3782,9 @@ async def test_main_conversation_requires_ready_project_map(
         await client.post("/api/v1/sessions", json={"project_id": project["id"]})
     ).json()
 
-    response = await client.post(
-        f"/api/v1/sessions/{session['id']}/converse",
+    response = await submit_turn_and_wait(
+        client,
+        session["id"],
         json={"content": "can we plan?"},
     )
 

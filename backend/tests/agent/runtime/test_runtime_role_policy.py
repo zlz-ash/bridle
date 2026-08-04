@@ -52,6 +52,7 @@ def test_sidecar_role_is_read_only() -> None:
     assert sidecar["patch_plan_nodes"]["allowed"] is False
     assert sidecar["execute_plan_node"]["allowed"] is False
     assert sidecar["run_command"]["allowed"] is False
+    assert sidecar["report_blocked"]["allowed"] is True
 
 
 def test_mapping_role_can_read_map_and_propose_annotations_only() -> None:
@@ -60,4 +61,57 @@ def test_mapping_role_can_read_map_and_propose_annotations_only() -> None:
     assert mapping["propose_semantic_annotation"]["allowed"] is True
     assert mapping["execute_plan_node"]["allowed"] is False
     assert mapping["patch_plan_nodes"]["allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        (
+            "planning",
+            (
+                "read_project_map",
+                "patch_plan_nodes",
+                "dispatch_child_agent",
+                "await_child_result",
+                "report_blocked",
+            ),
+        ),
+        (
+            "executing",
+            (
+                "read_project_map",
+                "run_command",
+                "execute_plan_node",
+                "report_blocked",
+            ),
+        ),
+        (
+            "mapping",
+            (
+                "read_project_map",
+                "propose_semantic_annotation",
+                "report_blocked",
+            ),
+        ),
+        ("sidecar", ("read_project_map", "report_blocked")),
+    ],
+)
+def test_allowed_tool_names_are_ordered_turn_grant_source(
+    role: str,
+    expected: tuple[str, ...],
+) -> None:
+    assert RuntimeRolePolicy.allowed_tool_names(role) == expected
+
+
+def test_session_tool_names_are_exact_ordered_role_union() -> None:
+    assert RuntimeRolePolicy.session_tool_names() == (
+        "run_command",
+        "report_blocked",
+        "read_project_map",
+        "patch_plan_nodes",
+        "execute_plan_node",
+        "propose_semantic_annotation",
+        "dispatch_child_agent",
+        "await_child_result",
+    )
 

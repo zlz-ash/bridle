@@ -215,8 +215,13 @@ class ModifyLoopService:
 
     @staticmethod
     def dispatch_child_agent(connection, *, node_id: str, target_role: str) -> dict[str, Any]:
-        """Transition a node into mapping or executing for child agent work."""
-        if target_role not in ("mapping", "executing"):
+        """Transition a node to the state owned by one child role."""
+        role_status = {
+            "mapping": "mapping",
+            "executing": "executing",
+            "sidecar": "verifying",
+        }
+        if target_role not in role_status:
             raise ValidationError(
                 resource="plan_node",
                 message="Unsupported dispatch target role",
@@ -229,9 +234,13 @@ class ModifyLoopService:
             raise ValidationError(resource="plan_node", message="Node not found", details={"node_id": node_id})
         connection.execute(
             "UPDATE plan_nodes SET status = ? WHERE id = ?",
-            (target_role, node_id),
+            (role_status[target_role], node_id),
         )
-        return {"node_id": node_id, "status": target_role, "dispatched_role": target_role}
+        return {
+            "node_id": node_id,
+            "status": role_status[target_role],
+            "dispatched_role": target_role,
+        }
 
     @staticmethod
     def check_consistency_gate(
@@ -275,7 +284,7 @@ class ModifyLoopService:
         to_module: str,
         symbol: str,
         signature: dict[str, Any],
-        mock: dict[str, Any],
+        contract: dict[str, Any],
         confidence: float = 1.0,
     ) -> dict[str, Any]:
         """Insert one module_interfaces row."""
@@ -283,7 +292,7 @@ class ModifyLoopService:
         now = datetime.now(UTC).isoformat()
         connection.execute(
             "INSERT INTO module_interfaces("
-            "id, from_module, to_module, symbol, signature, mock, confidence, status, created_at"
+            "id, from_module, to_module, symbol, signature, contract, confidence, status, created_at"
             ") VALUES (?, ?, ?, ?, ?, ?, ?, 'declared', ?)",
             (
                 interface_id,
@@ -291,7 +300,7 @@ class ModifyLoopService:
                 to_module,
                 symbol,
                 json.dumps(signature, ensure_ascii=False),
-                json.dumps(mock, ensure_ascii=False),
+                json.dumps(contract, ensure_ascii=False),
                 float(confidence),
                 now,
             ),
@@ -312,20 +321,20 @@ class ModifyLoopService:
         return "objection"
 
     @staticmethod
-    def mock_readonly_paths(connection, *, node_id: str) -> list[str]:
-        """Paths derived from module_interfaces mocks that agents may read but not patch."""
+    def contract_readonly_paths(connection, *, node_id: str) -> list[str]:
+        """Paths derived from module interface contracts that agents may read but not patch."""
         rows = connection.execute(
-            "SELECT mock FROM module_interfaces WHERE from_module = ? OR to_module = ?",
+            "SELECT contract FROM module_interfaces WHERE from_module = ? OR to_module = ?",
             (node_id, node_id),
         ).fetchall()
         paths: list[str] = []
         for row in rows:
             try:
-                mock = json.loads(row["mock"])
+                contract = json.loads(row["contract"])
             except (TypeError, json.JSONDecodeError):
                 continue
-            if isinstance(mock, dict):
-                path = mock.get("file_path")
+            if isinstance(contract, dict):
+                path = contract.get("file_path")
                 if isinstance(path, str) and path.strip():
                     paths.append(path.strip().replace("\\", "/"))
         return paths

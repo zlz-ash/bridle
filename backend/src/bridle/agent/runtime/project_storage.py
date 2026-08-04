@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bridle.agent.runtime.mailbox import AgentAddress, MailboxError, utc_text
-from bridle.features.project_map.store import ProjectPlanStore
 from bridle.logging.facade import LoggingFacade, get_logging_facade
 
 _METADATA_SCHEMA = """
@@ -305,26 +304,6 @@ BEGIN
 END;
 """
 
-_CHANGE_OUTBOX_SCHEMA = """
-CREATE TABLE IF NOT EXISTS change_outbox_entries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id TEXT NOT NULL UNIQUE,
-    relative_path TEXT NOT NULL,
-    before_sha256 TEXT NOT NULL,
-    after_sha256 TEXT NOT NULL,
-    staging_path TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    attempt INTEGER NOT NULL DEFAULT 0,
-    next_retry_at TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-"""
-
-_STORE_SCHEMAS = {
-    "change_outbox": _CHANGE_OUTBOX_SCHEMA,
-}
-
 _LEGACY_MAIL_COLUMNS = {
     "id",
     "message_id",
@@ -342,13 +321,6 @@ _LEGACY_MAIL_COLUMNS = {
     "created_at",
     "updated_at",
 }
-
-
-@dataclass(frozen=True)
-class ProjectStoragePaths:
-    mail_db: Path
-    change_outbox_db: Path
-    plan_db: Path
 
 
 class ProjectStorageError(RuntimeError):
@@ -578,12 +550,12 @@ def initialize_project_store(
     project_id: str,
     facade: LoggingFacade | None = None,
 ) -> Path:
-    """Create or validate one responsibility-specific project database."""
+    """Create, migrate, or validate the project-local Mail database."""
     started = time.perf_counter()
     logging_facade = facade or get_logging_facade()
     path = Path(database_path)
     try:
-        if store_kind != "mail" and store_kind not in _STORE_SCHEMAS:
+        if store_kind != "mail":
             raise ProjectStorageError("unsupported_store_kind")
         existed = path.is_file()
         mail_migrations: list[_MailMigrationRow] | None = None
@@ -598,13 +570,10 @@ def initialize_project_store(
                 raise ProjectStorageError("store_kind_mismatch")
             if "project_id" in stored and stored["project_id"] != project_id:
                 raise ProjectStorageError("project_id_mismatch")
-            if store_kind == "mail":
-                if not existed:
-                    _initialize_new_mail_database(connection)
-                elif mail_migrations is not None:
-                    _migrate_mail_database(connection, mail_migrations)
-            else:
-                connection.executescript(_STORE_SCHEMAS[store_kind])
+            if not existed:
+                _initialize_new_mail_database(connection)
+            elif mail_migrations is not None:
+                _migrate_mail_database(connection, mail_migrations)
             connection.execute(
                 "INSERT OR IGNORE INTO metadata(key, value) VALUES ('store_kind', ?)",
                 (store_kind,),
@@ -644,54 +613,3 @@ def initialize_project_store(
         detail={"store_kind": store_kind},
     )
     return path
-
-
-def initialize_project_storage(
-    project_root: str | Path,
-    *,
-    project_id: str,
-    facade: LoggingFacade | None = None,
-) -> ProjectStoragePaths:
-    """Initialize the isolated mail, change-outbox, and plan stores for one project."""
-    root = Path(project_root).resolve()
-    storage_root = root / ".bridle"
-    logging_facade = facade or get_logging_facade()
-    paths = ProjectStoragePaths(
-        mail_db=storage_root / "mail.db",
-        change_outbox_db=storage_root / "change_outbox.db",
-        plan_db=storage_root / "plan.db",
-    )
-    initialize_project_store(
-        paths.mail_db,
-        store_kind="mail",
-        project_id=project_id,
-        facade=logging_facade,
-    )
-    initialize_project_store(
-        paths.change_outbox_db,
-        store_kind="change_outbox",
-        project_id=project_id,
-        facade=logging_facade,
-    )
-    started = time.perf_counter()
-    try:
-        ProjectPlanStore(root, project_id=project_id, facade=logging_facade).initialize()
-    except Exception as exc:
-        error = ProjectStorageError("store_open_failed")
-        logging_facade.error_event(
-            "project_db.open_failed",
-            "failed",
-            project_id=project_id,
-            error_code=error.error_code,
-            duration_ms=_elapsed_ms(started),
-            detail={"store_kind": "plan"},
-        )
-        raise error from exc
-    logging_facade.info_event(
-        "project_db.initialized",
-        "completed",
-        project_id=project_id,
-        duration_ms=_elapsed_ms(started),
-        detail={"store_kind": "plan"},
-    )
-    return paths

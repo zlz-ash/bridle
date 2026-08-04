@@ -10,12 +10,12 @@ from bridle.agent.tools.proposal_path_validator import ProposalPathValidator
 
 
 @dataclass(frozen=True)
-class MapInterfaceMock:
+class MapInterfaceContract:
     interface_id: str
     from_module: str
     to_module: str
     file_path: str
-    mock_hash: str
+    contract_hash: str
     entity_version: str
 
 
@@ -26,7 +26,7 @@ class MapWorksetInput:
     implementation_files: tuple[str, ...]
     test_files: tuple[str, ...]
     test_commands: tuple[str, ...]
-    interface_mocks: tuple[MapInterfaceMock, ...] = ()
+    interface_contracts: tuple[MapInterfaceContract, ...] = ()
     readonly_context: tuple[str, ...] = ()
     test_dir: str | None = None
 
@@ -38,7 +38,7 @@ class WorksetFileEntry:
     entity_kind: str
     module_id: str
     interface_id: str | None = None
-    mock_hash: str | None = None
+    contract_hash: str | None = None
     entity_version: str | None = None
 
 
@@ -105,27 +105,27 @@ class ModuleWorksetResolver:
             )
 
         interface_records: list[dict[str, Any]] = []
-        for mock in workset.interface_mocks:
-            norm = self._normalize(mock.file_path)
+        for contract in workset.interface_contracts:
+            norm = self._normalize(contract.file_path)
             if norm is None:
                 return self._error(
                     "module_boundary_incomplete",
-                    {"path": mock.file_path, "reason": "invalid_mock_path"},
+                    {"path": contract.file_path, "reason": "invalid_contract_path"},
                 )
-            mock_path = self.project_root / Path(*norm.split("/"))
-            if not mock_path.is_file():
+            contract_path = self.project_root / Path(*norm.split("/"))
+            if not contract_path.is_file():
                 return self._error(
                     "module_boundary_incomplete",
-                    {"path": norm, "reason": "missing_interface_mock"},
+                    {"path": norm, "reason": "missing_interface_contract"},
                 )
-            actual_hash = hashlib.sha256(mock_path.read_bytes()).hexdigest()
-            if mock.mock_hash and mock.mock_hash != actual_hash:
+            actual_hash = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+            if contract.contract_hash and contract.contract_hash != actual_hash:
                 return self._error(
                     "module_boundary_incomplete",
                     {
                         "path": norm,
-                        "reason": "mock_hash_mismatch",
-                        "expected": mock.mock_hash,
+                        "reason": "contract_hash_mismatch",
+                        "expected": contract.contract_hash,
                         "actual": actual_hash,
                     },
                 )
@@ -134,22 +134,22 @@ class ModuleWorksetResolver:
             entries.append(
                 WorksetFileEntry(
                     relative_path=norm,
-                    source="map_interface_mock",
-                    entity_kind="mock",
+                    source="map_interface_contract",
+                    entity_kind="contract",
                     module_id=workset.module_id,
-                    interface_id=mock.interface_id,
-                    mock_hash=actual_hash,
-                    entity_version=mock.entity_version or actual_hash,
+                    interface_id=contract.interface_id,
+                    contract_hash=actual_hash,
+                    entity_version=contract.entity_version or actual_hash,
                 )
             )
             interface_records.append(
                 {
-                    "interface_id": mock.interface_id,
-                    "from_module": mock.from_module,
-                    "to_module": mock.to_module,
+                    "interface_id": contract.interface_id,
+                    "from_module": contract.from_module,
+                    "to_module": contract.to_module,
                     "file_path": norm,
-                    "mock_hash": actual_hash,
-                    "entity_version": mock.entity_version or actual_hash,
+                    "contract_hash": actual_hash,
+                    "entity_version": contract.entity_version or actual_hash,
                 }
             )
 

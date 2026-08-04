@@ -19,20 +19,32 @@ from bridle.agent.container.container_control import (
     EXECUTION_PHASE_START,
     EXECUTION_STARTED_UNKNOWN,
     EXECUTION_TIMED_OUT,
+    SECONDARY_START_CLEANUP_ERROR_CODE,
 )
+from bridle.agent.container.container_identity import owner_scoped_project_id
 from bridle.agent.container.lifecycle import (
     AcquireAction,
+    CleanupOutcome,
     ModuleContainerManager,
+    ModuleContainerOwnershipError,
     ModuleContainerRegistry,
+    ModuleTransactionCleanupError,
     ModuleTransactionCollectError,
     ModuleTransactionCreateError,
     ModuleTransactionExecError,
     ModuleTransactionFailure,
     ModuleTransactionStartError,
     cleanup_container,
+    strict_cleanup_container,
     truncate_logs,
 )
-from bridle.agent.container.runner import ContainerRequest, ContainerRunner
+from bridle.agent.container.runner import (
+    ContainerOperationTimeoutError,
+    ContainerRequest,
+    ContainerRunner,
+    ContainerRuntimeOperationError,
+    ContainerRuntimeUnavailableError,
+)
 
 logger = logging.getLogger("bridle")
 
@@ -76,12 +88,23 @@ class OrchestrationError(Exception):
     start_cleanup_failure: str | None = None
     resource_may_remain: bool = False
     secondary_diagnostics: dict[str, object] | None = None
+    operation: str | None = None
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+    retryable: bool = False
 
     def __str__(self) -> str:
         return self.error_code
 
 
 def _primary_error_code(failure: ModuleTransactionFailure) -> str:
+    if isinstance(failure, ModuleContainerOwnershipError):
+        return ModuleContainerOwnershipError.error_code
+    if isinstance(failure, ModuleTransactionCleanupError):
+        return ModuleTransactionCleanupError.error_code
+    if failure.runtime_error_code is not None:
+        return failure.runtime_error_code
     if isinstance(failure, ModuleTransactionCreateError):
         return "container_create_failed"
     if isinstance(failure, ModuleTransactionStartError):
@@ -124,6 +147,17 @@ def _orchestration_error_from_failure(
     if isinstance(failure, ModuleTransactionExecError) and failure.exit_failed:
         detail["stdout"] = failure.stdout_excerpt
         detail["stderr"] = failure.stderr_excerpt
+    if failure.runtime_error_code is not None:
+        detail.update(
+            {
+                "operation": failure.operation,
+                "container_id": failure.container_id,
+                "exit_code": failure.exit_code,
+                "stdout": failure.stdout,
+                "stderr": failure.stderr,
+                "timed_out": failure.timed_out,
+            }
+        )
     exit_raw = failure.exit_code
     exec_exit_code = int(exit_raw) if exit_raw is not None else None
     return _orchestration_error(
@@ -140,6 +174,11 @@ def _orchestration_error_from_failure(
         start_cleanup_failure=failure.start_cleanup_failure,
         resource_may_remain=failure.resource_may_remain,
         secondary_diagnostics=failure.secondary_diagnostics,
+        operation=failure.operation,
+        stdout=failure.stdout,
+        stderr=failure.stderr,
+        timed_out=failure.timed_out,
+        retryable=failure.retryable,
     )
 
 
@@ -158,6 +197,11 @@ def _orchestration_error(
     start_cleanup_failure: str | None = None,
     resource_may_remain: bool = False,
     secondary_diagnostics: dict[str, object] | None = None,
+    operation: str | None = None,
+    stdout: str = "",
+    stderr: str = "",
+    timed_out: bool = False,
+    retryable: bool = False,
 ) -> OrchestrationError:
     return OrchestrationError(
         error_code=error_code,
@@ -173,7 +217,99 @@ def _orchestration_error(
         start_cleanup_failure=start_cleanup_failure,
         resource_may_remain=resource_may_remain,
         secondary_diagnostics=secondary_diagnostics,
+        operation=operation,
+        stdout=stdout,
+        stderr=stderr,
+        timed_out=timed_out,
+        retryable=retryable,
     )
+
+
+def _orchestration_error_from_runtime(
+    exc: ContainerRuntimeOperationError,
+    *,
+    fallback_container_id: str | None,
+    detail: dict[str, object],
+    execution_phase: str,
+    execution_state: str,
+    side_effect_possible: bool,
+) -> OrchestrationError:
+    container_id = exc.container_id or fallback_container_id
+    runtime_detail = {
+        **detail,
+        "error": str(exc),
+        "error_code": exc.error_code,
+        "operation": exc.operation,
+        "container_id": container_id,
+        "name": exc.name,
+        "exit_code": exc.exit_code,
+        "stdout": exc.stdout,
+        "stderr": exc.stderr,
+        "timed_out": exc.timed_out,
+    }
+    retryable = isinstance(
+        exc,
+        (ContainerRuntimeUnavailableError, ContainerOperationTimeoutError),
+    )
+    logger.info(
+        "container_runtime_operation_failed",
+        extra={
+            "action": "container_runtime_operation_failed",
+            "status": "failed",
+            "error_code": exc.error_code,
+            "detail": runtime_detail,
+        },
+    )
+    return _orchestration_error(
+        exc.error_code,
+        container_id,
+        runtime_detail,
+        execution_phase=execution_phase,
+        execution_state=execution_state,
+        side_effect_possible=side_effect_possible,
+        exit_code=exc.exit_code,
+        operation=exc.operation,
+        stdout=exc.stdout,
+        stderr=exc.stderr,
+        timed_out=exc.timed_out,
+        retryable=retryable,
+    )
+
+
+def _attach_cleanup_secondary(
+    error: OrchestrationError,
+    outcome: CleanupOutcome,
+) -> OrchestrationError:
+    if not outcome.needs_secondary:
+        return error
+    summary = outcome.summary()
+    diagnostics = outcome.to_diagnostics()
+    secondary_error_code = (
+        SECONDARY_START_CLEANUP_ERROR_CODE
+        if error.execution_phase == EXECUTION_PHASE_START
+        else "container_cleanup_failed"
+    )
+    error.secondary_execution_phase = EXECUTION_PHASE_CLEANUP
+    error.secondary_error_code = secondary_error_code
+    error.secondary_detail = summary
+    if error.execution_phase == EXECUTION_PHASE_START:
+        error.start_cleanup_failure = summary
+        error.detail["start_cleanup_failure"] = summary
+    error.resource_may_remain = outcome.resource_may_remain
+    error.secondary_diagnostics = diagnostics
+    error.detail["secondary_cleanup_error"] = summary
+    error.detail["secondary_diagnostics"] = diagnostics
+    error.detail["resource_may_remain"] = outcome.resource_may_remain
+    logger.info(
+        "container_cleanup_incomplete",
+        extra={
+            "action": "container_cleanup_incomplete",
+            "status": "failed",
+            "error_code": secondary_error_code,
+            "detail": diagnostics,
+        },
+    )
+    return error
 
 
 class ContainerOrchestrator:
@@ -182,14 +318,18 @@ class ContainerOrchestrator:
         runner: ContainerRunner,
         workspace_root: Path,
         *,
-        project_id: str = "local",
+        owner_namespace: str,
     ) -> None:
         self._runner = runner
         self._workspace_root = workspace_root
+        self._project_id = owner_scoped_project_id(
+            workspace_root,
+            owner_namespace,
+        )
         self._module_manager = ModuleContainerManager(
             runner,
             workspace_root,
-            project_id=str(workspace_root.resolve()),
+            owner_namespace=owner_namespace,
         )
 
     @property
@@ -213,7 +353,7 @@ class ContainerOrchestrator:
             diag_dir.mkdir(parents=True, exist_ok=True)
 
         registry_key = ModuleContainerRegistry.registry_key(
-            project_id=str(self._workspace_root),
+            project_id=self._project_id,
             module_id=request.module_id,
             boundary_fingerprint=request.boundary_fingerprint,
             image_version=request.image_version,
@@ -221,6 +361,20 @@ class ContainerOrchestrator:
 
         try:
             acquire_result = self._module_manager.acquire(request, registry_key=registry_key, replace=replace_container)
+        except ModuleContainerOwnershipError as exc:
+            self._write_diag(diag_dir, "ownership.error", str(exc))
+            raise _orchestration_error_from_failure(
+                exc,
+                candidate_rel=candidate_rel,
+                module_root=str(module_root),
+            ) from exc
+        except ModuleTransactionCleanupError as exc:
+            self._write_diag(diag_dir, "replacement_cleanup.error", str(exc))
+            raise _orchestration_error_from_failure(
+                exc,
+                candidate_rel=candidate_rel,
+                module_root=str(module_root),
+            ) from exc
         except ModuleTransactionCreateError as exc:
             self._write_diag(diag_dir, "create.error", str(exc))
             raise _orchestration_error_from_failure(
@@ -261,6 +415,16 @@ class ContainerOrchestrator:
                 registry_key=registry_key,
                 module_id=request.module_id,
             )
+        except ContainerRuntimeOperationError as exc:
+            self._write_diag(diag_dir, "exec.error", str(exc))
+            raise _orchestration_error_from_runtime(
+                exc,
+                fallback_container_id=record.container_id,
+                detail={"name": request.name, "candidate_rel": candidate_rel},
+                execution_phase=EXECUTION_PHASE_EXEC,
+                execution_state=EXECUTION_TIMED_OUT if exc.timed_out else EXECUTION_STARTED_UNKNOWN,
+                side_effect_possible=True,
+            ) from exc
         except TimeoutError as exc:
             self._write_diag(diag_dir, "wait.error", str(exc))
             raise _orchestration_error(
@@ -316,7 +480,7 @@ class ContainerOrchestrator:
 
         layout_holder: dict[str, ActiveSlotLayout] = {}
         registry_key = ModuleContainerRegistry.registry_key(
-            project_id=str(self._workspace_root.resolve()),
+            project_id=self._project_id,
             module_id=module_id,
             boundary_fingerprint=boundary_fingerprint,
             image_version=image_version,
@@ -448,9 +612,35 @@ class ContainerOrchestrator:
     ) -> OrchestratedContainerResult:
         try:
             logs = self._runner.collect_logs(record.container_id)
+        except ContainerRuntimeOperationError as exc:
+            self._write_diag(diag_dir, "logs.error", str(exc))
+            raise _orchestration_error_from_runtime(
+                exc,
+                fallback_container_id=record.container_id,
+                detail={
+                    "candidate_rel": candidate_rel,
+                    "module_root": str(module_root),
+                    "run_id": run_id,
+                },
+                execution_phase=EXECUTION_PHASE_COLLECT,
+                execution_state=EXECUTION_STARTED_UNKNOWN,
+                side_effect_possible=True,
+            ) from exc
         except Exception as exc:
             self._write_diag(diag_dir, "logs.error", str(exc))
-            logs = [str(exc)]
+            raise _orchestration_error(
+                "container_collect_logs_failed",
+                record.container_id,
+                {
+                    "error": str(exc),
+                    "candidate_rel": candidate_rel,
+                    "module_root": str(module_root),
+                    "run_id": run_id,
+                },
+                execution_phase=EXECUTION_PHASE_COLLECT,
+                execution_state=EXECUTION_STARTED_UNKNOWN,
+                side_effect_possible=True,
+            ) from exc
 
         trimmed, truncated = truncate_logs(logs)
         self._write_diag(diag_dir, "container.log", "\n".join(trimmed))
@@ -526,9 +716,31 @@ class ContainerOrchestrator:
             created = self._runner.create(request)
             container_id = created.container_id
             started = self._runner.start(created.container_id)
+        except ContainerRuntimeOperationError as exc:
+            cleanup_id = exc.container_id or container_id
+            cleanup_outcome = (
+                strict_cleanup_container(self._runner, cleanup_id)
+                if cleanup_id
+                else CleanupOutcome()
+            )
+            self._write_diag(diag_dir, "startup.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error_from_runtime(
+                    exc,
+                    fallback_container_id=cleanup_id,
+                    detail={"name": request.name},
+                    execution_phase=EXECUTION_PHASE_START,
+                    execution_state=EXECUTION_FAILED_BEFORE_EXEC,
+                    side_effect_possible=cleanup_id is not None,
+                ),
+                cleanup_outcome,
+            ) from exc
         except Exception as exc:
-            if container_id:
-                cleanup_container(self._runner, container_id)
+            cleanup_outcome = (
+                strict_cleanup_container(self._runner, container_id)
+                if container_id
+                else CleanupOutcome()
+            )
             self._write_diag(diag_dir, "startup.error", str(exc))
             logger.info(
                 "container_startup_failed",
@@ -536,93 +748,169 @@ class ContainerOrchestrator:
                     "action": "container_startup_failed",
                     "status": "failed",
                     "detail": {"name": request.name, "error": str(exc)},
-                },
-            )
-            raise _orchestration_error(
-                "container_start_failed",
-                container_id,
-                {"name": request.name, "error": str(exc)},
-                execution_phase=EXECUTION_PHASE_START,
-                execution_state=EXECUTION_FAILED_BEFORE_EXEC,
-                side_effect_possible=False,
+                    },
+                )
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_start_failed",
+                    container_id,
+                    {"name": request.name, "error": str(exc)},
+                    execution_phase=EXECUTION_PHASE_START,
+                    execution_state=EXECUTION_FAILED_BEFORE_EXEC,
+                    side_effect_possible=container_id is not None,
+                ),
+                cleanup_outcome,
             ) from exc
 
         try:
             waited = self._runner.wait(started.container_id, request.timeout_seconds)
-        except TimeoutError as exc:
-            cleanup_container(self._runner, started.container_id)
-            self._write_diag(diag_dir, "wait.error", str(exc))
-            raise _orchestration_error(
-                "container_wait_timeout",
+        except ContainerRuntimeOperationError as exc:
+            cleanup_outcome = strict_cleanup_container(
+                self._runner,
                 started.container_id,
-                {"name": request.name, "error": str(exc)},
-                execution_phase=EXECUTION_PHASE_EXEC,
-                execution_state=EXECUTION_TIMED_OUT,
-                side_effect_possible=True,
+            )
+            self._write_diag(diag_dir, "wait.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error_from_runtime(
+                    exc,
+                    fallback_container_id=started.container_id,
+                    detail={"name": request.name},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=(
+                        EXECUTION_TIMED_OUT
+                        if exc.timed_out
+                        else EXECUTION_STARTED_UNKNOWN
+                    ),
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
+            ) from exc
+        except TimeoutError as exc:
+            cleanup_outcome = strict_cleanup_container(self._runner, started.container_id)
+            self._write_diag(diag_dir, "wait.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_wait_timeout",
+                    started.container_id,
+                    {"name": request.name, "error": str(exc)},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_TIMED_OUT,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
             ) from exc
         except Exception as exc:
-            cleanup_container(self._runner, started.container_id)
+            cleanup_outcome = strict_cleanup_container(self._runner, started.container_id)
             self._write_diag(diag_dir, "wait.error", str(exc))
-            raise _orchestration_error(
-                "container_wait_failed",
-                started.container_id,
-                {"name": request.name, "error": str(exc)},
-                execution_phase=EXECUTION_PHASE_EXEC,
-                execution_state=EXECUTION_STARTED_UNKNOWN,
-                side_effect_possible=True,
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_wait_failed",
+                    started.container_id,
+                    {"name": request.name, "error": str(exc)},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
             ) from exc
 
         if waited.exit_code not in (0, None):
-            cleanup_container(self._runner, waited.container_id)
+            cleanup_outcome = strict_cleanup_container(self._runner, waited.container_id)
             self._write_diag(diag_dir, "exit.error", f"exit_code={waited.exit_code}\n")
-            raise _orchestration_error(
-                "container_exit_failed",
-                waited.container_id,
-                {"exit_code": waited.exit_code},
-                execution_phase=EXECUTION_PHASE_EXEC,
-                execution_state=EXECUTION_EXITED,
-                side_effect_possible=True,
-                exit_code=int(waited.exit_code) if waited.exit_code is not None else None,
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_exit_failed",
+                    waited.container_id,
+                    {"exit_code": waited.exit_code},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_EXITED,
+                    side_effect_possible=True,
+                    exit_code=int(waited.exit_code) if waited.exit_code is not None else None,
+                ),
+                cleanup_outcome,
             )
 
         try:
             inspected = self._runner.inspect(started.container_id)
-        except Exception as exc:
-            cleanup_container(self._runner, started.container_id)
-            self._write_diag(diag_dir, "inspect.error", str(exc))
-            raise _orchestration_error(
-                "container_inspect_failed",
+        except ContainerRuntimeOperationError as exc:
+            cleanup_outcome = strict_cleanup_container(
+                self._runner,
                 started.container_id,
-                {"error": str(exc)},
-                execution_phase=EXECUTION_PHASE_EXEC,
-                execution_state=EXECUTION_STARTED_UNKNOWN,
-                side_effect_possible=True,
+            )
+            self._write_diag(diag_dir, "inspect.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error_from_runtime(
+                    exc,
+                    fallback_container_id=started.container_id,
+                    detail={"name": request.name},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
+            ) from exc
+        except Exception as exc:
+            cleanup_outcome = strict_cleanup_container(self._runner, started.container_id)
+            self._write_diag(diag_dir, "inspect.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_inspect_failed",
+                    started.container_id,
+                    {"error": str(exc)},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
             ) from exc
 
         if inspected.health == "unhealthy":
-            cleanup_container(self._runner, inspected.container_id)
+            cleanup_outcome = strict_cleanup_container(self._runner, inspected.container_id)
             self._write_diag(diag_dir, "health.error", f"status={inspected.status} health={inspected.health}\n")
-            raise _orchestration_error(
-                "container_health_failed",
-                inspected.container_id,
-                {"health": inspected.health},
-                execution_phase=EXECUTION_PHASE_EXEC,
-                execution_state=EXECUTION_STARTED_UNKNOWN,
-                side_effect_possible=True,
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_health_failed",
+                    inspected.container_id,
+                    {"health": inspected.health},
+                    execution_phase=EXECUTION_PHASE_EXEC,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
             )
 
         try:
             logs = self._runner.collect_logs(started.container_id)
-        except Exception as exc:
-            cleanup_container(self._runner, started.container_id)
-            self._write_diag(diag_dir, "logs.error", str(exc))
-            raise _orchestration_error(
-                "container_collect_logs_failed",
+        except ContainerRuntimeOperationError as exc:
+            cleanup_outcome = strict_cleanup_container(
+                self._runner,
                 started.container_id,
-                {"error": str(exc)},
-                execution_phase=EXECUTION_PHASE_COLLECT,
-                execution_state=EXECUTION_STARTED_UNKNOWN,
-                side_effect_possible=True,
+            )
+            self._write_diag(diag_dir, "logs.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error_from_runtime(
+                    exc,
+                    fallback_container_id=started.container_id,
+                    detail={"name": request.name},
+                    execution_phase=EXECUTION_PHASE_COLLECT,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
+            ) from exc
+        except Exception as exc:
+            cleanup_outcome = strict_cleanup_container(self._runner, started.container_id)
+            self._write_diag(diag_dir, "logs.error", str(exc))
+            raise _attach_cleanup_secondary(
+                _orchestration_error(
+                    "container_collect_logs_failed",
+                    started.container_id,
+                    {"error": str(exc)},
+                    execution_phase=EXECUTION_PHASE_COLLECT,
+                    execution_state=EXECUTION_STARTED_UNKNOWN,
+                    side_effect_possible=True,
+                ),
+                cleanup_outcome,
             ) from exc
 
         trimmed, truncated = truncate_logs(logs)

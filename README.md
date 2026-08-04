@@ -4,12 +4,21 @@ Persistence-first project-map workspace runtime. Backend uses FastAPI and local 
 
 ## Start
 
+### Windows one-click
+
+After the Python and frontend dependencies are installed and the required provider environment variables are configured, double-click `启动 Bridle.cmd` in the repository root. It starts the backend and frontend from the current checkout, waits for both health checks, and opens Bridle in an isolated Chrome app window (Edge is used as a fallback).
+
+The launcher does not install packages or send a provider request. If port `8900` or `5173` is already occupied, it stops with a clear error and never terminates the existing process. Closing the app window stops only the backend and frontend processes created by that launch. Session state and stdout/stderr logs are written under `.ai-dev-runtime/startup/`.
+
+The commands below remain available for manual startup and troubleshooting.
+
 ### Backend
 
+Run these commands from the repository root:
+
 ```powershell
-cd backend
-python -m pip install -e .
-bridle serve --workspace D:\Bridle-workspace
+python -m pip install -e backend
+bridle serve --workspace (Get-Location).Path --host 127.0.0.1 --port 8900 --no-reload
 ```
 
 Default API: `http://127.0.0.1:8900/api/v1`.
@@ -26,7 +35,7 @@ curl http://127.0.0.1:8900/api/v1/health
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -42,7 +51,7 @@ npm run preview
 
 ## Tests
 
-Backend tests are co-located with source files and discovered from `backend/src/bridle`.
+Backend tests live in `backend/tests` and are discovered through `backend/pyproject.toml`.
 
 ```powershell
 cd backend
@@ -64,7 +73,7 @@ backend/src/bridle/agent/      Agent capabilities: memory, skills, context, tool
 frontend/src/                  React application.
 ```
 
-Detailed UI notes are in [Frontend-Design.md](Frontend-Design.md).
+Project documentation starts at [docs/README.md](docs/README.md). Detailed UI guidance is in [docs/project/design_guidelines.md](docs/project/design_guidelines.md).
 
 ## Observability
 

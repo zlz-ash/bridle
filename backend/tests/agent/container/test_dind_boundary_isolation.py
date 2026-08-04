@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -29,8 +30,12 @@ pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="DinD boundary requires Linux POSIX/device/mount semantics"),
 ]
 
-_DIND_BASE_IMAGE = "docker:24-dind"
-_PROBE_IMAGE = "alpine:3.20"
+_DIND_BASE_IMAGE = os.environ.get("BRIDLE_DIND_IMAGE", "").strip()
+_PROBE_IMAGE = os.environ.get("BRIDLE_PROBE_IMAGE", "").strip()
+_IMMUTABLE_IMAGE_REF = re.compile(
+    r"^(?:sha256:[0-9a-fA-F]{64}|\S+@sha256:[0-9a-fA-F]{64})$"
+)
+_FULL_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _CONTROLLER_SENTINEL_DIR = Path("/tmp/bridle-dind-boundary-sentinel")
 _DIND_READY_TIMEOUT_S = 90
 
@@ -43,23 +48,44 @@ def _docker_exec(dind_name: str, inner_args: list[str], *, timeout: int = 120) -
     return _run(["docker", "exec", dind_name, *inner_args], timeout=timeout)
 
 
+def _outer_docker_run(args: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    return _run(["docker", "run", "--pull", "never", *args], timeout=timeout)
+
+
 def _ensure_probe_image(dind_name: str) -> None:
-    pull = _docker_exec(dind_name, ["docker", "pull", _PROBE_IMAGE], timeout=180)
-    if pull.returncode != 0:
-        pytest.skip(f"could not pull probe image {_PROBE_IMAGE} inside DinD: {pull.stderr.strip()}")
+    inspect = _docker_exec(
+        dind_name,
+        ["docker", "image", "inspect", "-f", "{{.Id}}", _PROBE_IMAGE],
+        timeout=30,
+    )
+    if inspect.returncode != 0 or not inspect.stdout.strip().startswith("sha256:"):
+        pytest.fail(
+            "pinned probe image is not preloaded inside DinD: "
+            f"{_PROBE_IMAGE}: {inspect.stderr.strip()}"
+        )
+
+
+def _require_gate_image_refs() -> None:
+    for env_name, reference in (
+        ("BRIDLE_DIND_IMAGE", _DIND_BASE_IMAGE),
+        ("BRIDLE_PROBE_IMAGE", _PROBE_IMAGE),
+    ):
+        if not _IMMUTABLE_IMAGE_REF.fullmatch(reference):
+            pytest.fail(f"{env_name} must be an explicit immutable sha256 image reference")
 
 
 def _start_dind_daemon(run_id: str, candidate_root: Path) -> dict:
     """Start a privileged DinD container directly via docker; return identity."""
+    _require_gate_image_refs()
     network = f"bridle-net-{run_id}"
     dind_name = f"bridle-dind-{run_id}"
     create_net = _run(["docker", "network", "create", network], timeout=30)
     if create_net.returncode != 0:
         pytest.fail(f"dind network create failed: {create_net.stderr.strip()}")
     host_candidate = str(candidate_root.resolve())
-    create_dind = _run(
+    create_dind = _outer_docker_run(
         [
-            "docker", "run", "-d", "--name", dind_name, "--network", network,
+            "-d", "--name", dind_name, "--network", network,
             "--privileged",
             "--mount", f"type=bind,source={host_candidate},target=/bridle-candidate,bind-propagation=rshared",
             "-e", "DOCKER_TLS_CERTDIR=",
@@ -70,9 +96,16 @@ def _start_dind_daemon(run_id: str, candidate_root: Path) -> dict:
         ],
         timeout=120,
     )
+    dind_container_id = create_dind.stdout.strip()
     if create_dind.returncode != 0:
-        _run(["docker", "network", "rm", network], timeout=30)
+        if _FULL_CONTAINER_ID.fullmatch(dind_container_id):
+            _stop_dind_daemon(dind_name, dind_container_id, network)
+        else:
+            _run(["docker", "network", "rm", network], timeout=30)
         pytest.fail(f"dind start failed: {create_dind.stderr.strip()}")
+    if not _FULL_CONTAINER_ID.fullmatch(dind_container_id):
+        _run(["docker", "network", "rm", network], timeout=30)
+        pytest.fail("could not resolve full dind container id; cleanup refused")
     ready = False
     deadline = time.monotonic() + _DIND_READY_TIMEOUT_S
     while time.monotonic() < deadline:
@@ -82,17 +115,8 @@ def _start_dind_daemon(run_id: str, candidate_root: Path) -> dict:
             break
         time.sleep(1.0)
     if not ready:
-        _stop_dind_daemon(dind_name, network)
+        _stop_dind_daemon(dind_name, dind_container_id, network)
         pytest.fail(f"dind not ready within {_DIND_READY_TIMEOUT_S}s")
-    inspect = _run(["docker", "inspect", "--type", "container", dind_name], timeout=30)
-    try:
-        payload = json.loads(inspect.stdout or "[]")
-        dind_container_id = (payload[0] or {}).get("Id", "") if payload else ""
-    except json.JSONDecodeError:
-        dind_container_id = ""
-    if not dind_container_id:
-        _stop_dind_daemon(dind_name, network)
-        pytest.fail("could not resolve dind container id")
     return {
         "run_id": run_id,
         "dind_name": dind_name,
@@ -101,10 +125,31 @@ def _start_dind_daemon(run_id: str, candidate_root: Path) -> dict:
     }
 
 
-def _stop_dind_daemon(dind_name: str, network: str) -> None:
-    _run(["docker", "stop", "-t", "5", dind_name], timeout=30)
-    _run(["docker", "rm", dind_name], timeout=30)
-    _run(["docker", "network", "rm", network], timeout=30)
+def _stop_verified_container(container_name: str, expected_id: str) -> None:
+    if not _FULL_CONTAINER_ID.fullmatch(expected_id):
+        pytest.fail("dind cleanup refused: expected full container id unavailable")
+    inspect = _run(
+        ["docker", "inspect", "--type", "container", "-f", "{{.Id}}", container_name],
+        timeout=30,
+    )
+    actual_id = inspect.stdout.strip()
+    if inspect.returncode != 0 or not _FULL_CONTAINER_ID.fullmatch(actual_id):
+        pytest.fail("dind cleanup refused: container identity unavailable")
+    if actual_id != expected_id:
+        pytest.fail("dind cleanup refused: container identity mismatch")
+    stop = _run(["docker", "stop", "-t", "5", expected_id], timeout=30)
+    if stop.returncode != 0:
+        pytest.fail(f"dind cleanup stop failed: {stop.stderr.strip()}")
+    remove = _run(["docker", "rm", expected_id], timeout=30)
+    if remove.returncode != 0:
+        pytest.fail(f"dind cleanup remove failed: {remove.stderr.strip()}")
+
+
+def _stop_dind_daemon(dind_name: str, dind_container_id: str, network: str) -> None:
+    try:
+        _stop_verified_container(dind_name, dind_container_id)
+    finally:
+        _run(["docker", "network", "rm", network], timeout=30)
 
 
 @pytest.fixture
@@ -129,11 +174,17 @@ def dind_context(tmp_path: Path):
             "candidate_root": candidate_root,
         }
     finally:
-        _stop_dind_daemon(started["dind_name"], started["network"])
+        _stop_dind_daemon(
+            started["dind_name"],
+            started["dind_container_id"],
+            started["network"],
+        )
         shutil.rmtree(sentinel_root, ignore_errors=True)
 
 
 def _inner_docker(dind: str, args: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    if args and args[0] == "run":
+        args = ["run", "--pull", "never", *args[1:]]
     return _docker_exec(dind, ["docker", *args], timeout=timeout)
 
 
@@ -281,10 +332,8 @@ def test_inner_container_cannot_reach_sibling_network(dind_context) -> None:
     assert create_net.returncode == 0, create_net.stderr.strip()
     try:
         sibling_name = f"bridle-sibling-{uuid.uuid4().hex[:8]}"
-        start_sibling = _run(
+        start_sibling = _outer_docker_run(
             [
-                "docker",
-                "run",
                 "-d",
                 "--name",
                 sibling_name,
@@ -298,6 +347,9 @@ def test_inner_container_cannot_reach_sibling_network(dind_context) -> None:
             timeout=120,
         )
         assert start_sibling.returncode == 0, start_sibling.stderr.strip()
+        sibling_container_id = start_sibling.stdout.strip()
+        if not _FULL_CONTAINER_ID.fullmatch(sibling_container_id):
+            pytest.fail("could not resolve full sibling dind container id; cleanup refused")
         try:
             time.sleep(3)
             sibling_inspect = _run(
@@ -322,7 +374,7 @@ def test_inner_container_cannot_reach_sibling_network(dind_context) -> None:
             )
             assert ping.returncode != 0, report
         finally:
-            _run(["docker", "rm", "-f", sibling_name], timeout=30)
+            _stop_verified_container(sibling_name, sibling_container_id)
     finally:
         _run(["docker", "network", "rm", sibling_network], timeout=30)
 

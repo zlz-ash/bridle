@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,39 @@ from bridle.agent.container.active_slot import (
     prepare_active_slot,
     slot_allowed_mount_roots,
 )
-from bridle.agent.container.container_identity import build_container_labels
+from bridle.agent.container.container_identity import (
+    build_container_labels,
+    owner_scoped_project_id,
+)
 from bridle.agent.container.lifecycle import ModuleContainerRegistry, build_module_container_name
 from bridle.agent.container.orchestrator import ContainerOrchestrator, OrchestrationError
-from bridle.agent.container.runner import ContainerMount, ContainerRequest, FakeContainerRunner
+from bridle.agent.container.runner import (
+    ContainerCommandFailedError,
+    ContainerInspectFailedError,
+    ContainerLogsFailedError,
+    ContainerMount,
+    ContainerOperationTimeoutError,
+    ContainerRequest,
+    ContainerRuntimeUnavailableError,
+)
+from tests.helpers.container_runner import FakeContainerRunner
+
+OWNER_NAMESPACE = "test-orchestrator-owner"
+
+
+def _project_id(test_workspace: Path) -> str:
+    return owner_scoped_project_id(test_workspace, OWNER_NAMESPACE)
+
+
+def _orchestrator(
+    runner: FakeContainerRunner,
+    test_workspace: Path,
+) -> ContainerOrchestrator:
+    return ContainerOrchestrator(
+        runner,
+        test_workspace,
+        owner_namespace=OWNER_NAMESPACE,
+    )
 
 
 def _module_layout(
@@ -55,12 +85,13 @@ def _module_request(
 
         slot = active_slot_dir(module_root)
         slot.mkdir(parents=True, exist_ok=True)
-        for name in ("project", "baseline", "mocks", "output", "diagnostics"):
+        for name in ("project", "baseline", "contracts", "output", "diagnostics"):
             (slot / name).mkdir(parents=True, exist_ok=True)
         layout = slot_layout(slot)
     slot_mounts = build_slot_mounts(layout)
     labels = build_container_labels(
         project_root=test_workspace,
+        owner_namespace=OWNER_NAMESPACE,
         module_id=module_id,
         boundary_fingerprint=fp,
         image_version="local",
@@ -69,6 +100,7 @@ def _module_request(
     return ContainerRequest(
         name=build_module_container_name(
             project_root=test_workspace,
+            owner_namespace=OWNER_NAMESPACE,
             module_id=module_id,
             boundary_fingerprint=fp,
             image_version="local",
@@ -89,9 +121,208 @@ def _module_request(
 
 
 class TestContainerOrchestrator:
+    @pytest.mark.parametrize(
+        ("cleanup_mode", "resource_may_remain", "diagnostic_prefix"),
+        [
+            pytest.param(
+                "stop_failed_remove_succeeded",
+                False,
+                "stop",
+                id="stop-failed-remove-succeeded",
+            ),
+            pytest.param("remove_failed", True, "remove", id="remove-failed"),
+        ],
+    )
+    def test_replacement_cleanup_error_has_stable_orchestration_contract(
+        self,
+        test_workspace: Path,
+        caplog: pytest.LogCaptureFixture,
+        cleanup_mode: str,
+        resource_may_remain: bool,
+        diagnostic_prefix: str,
+    ) -> None:
+        import logging
+
+        class CleanupFailingRunner(FakeContainerRunner):
+            def __init__(self, *args, **kwargs) -> None:
+                super().__init__(*args, **kwargs)
+                self.create_calls = 0
+                self.exec_calls = 0
+
+            def create(self, request: ContainerRequest):
+                self.create_calls += 1
+                return super().create(request)
+
+            def exec(
+                self,
+                container_id: str,
+                command: list[str],
+                *,
+                timeout_seconds: int,
+                environment: dict[str, str] | None = None,
+            ):
+                self.exec_calls += 1
+                return super().exec(
+                    container_id,
+                    command,
+                    timeout_seconds=timeout_seconds,
+                    environment=environment,
+                )
+
+            def stop(self, container_id: str):
+                if cleanup_mode == "stop_failed_remove_succeeded":
+                    raise ContainerCommandFailedError(
+                        "replacement stop denied",
+                        operation="stop",
+                        container_id=container_id,
+                        exit_code=22,
+                        stdout="stop-out",
+                        stderr="stop-err",
+                    )
+                return super().stop(container_id)
+
+            def remove(self, container_id: str) -> None:
+                if cleanup_mode == "remove_failed":
+                    raise ContainerCommandFailedError(
+                        "replacement remove denied",
+                        operation="remove",
+                        container_id=container_id,
+                        exit_code=23,
+                        stdout="remove-out",
+                        stderr="remove-err",
+                    )
+                super().remove(container_id)
+
+        caplog.set_level(logging.INFO, logger="bridle")
+        runner = CleanupFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        module_root, candidate_rel, candidate = _module_layout(
+            test_workspace,
+            candidate_id=f"cleanup-{cleanup_mode}",
+        )
+        request = _module_request(
+            test_workspace,
+            module_root,
+            candidate=candidate,
+        )
+        first = orch.run_module_exec(
+            request,
+            module_root=module_root,
+            candidate_rel=candidate_rel,
+            run_id="initial",
+            command=["echo", "initial"],
+            diag_dir=candidate / "diagnostics",
+        )
+        registry_key = ModuleContainerRegistry.registry_key(
+            project_id=_project_id(test_workspace),
+            module_id=request.module_id,
+            boundary_fingerprint=request.boundary_fingerprint,
+            image_version=request.image_version,
+        )
+        original = orch.module_manager.registry.get(registry_key)
+        assert original is not None
+        caplog.clear()
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_module_exec(
+                request,
+                module_root=module_root,
+                candidate_rel=candidate_rel,
+                run_id="replacement",
+                command=["echo", "replacement"],
+                diag_dir=candidate / "diagnostics",
+                replace_container=True,
+            )
+
+        error = exc_info.value
+        assert error.error_code == "module_container_replacement_cleanup_failed"
+        assert error.container_id == first.container_id
+        assert error.execution_phase == "cleanup"
+        assert error.execution_state == "failed_before_exec"
+        assert error.side_effect_possible is True
+        assert error.resource_may_remain is resource_may_remain
+        assert error.secondary_error_code == (
+            "module_container_replacement_cleanup_failed"
+        )
+        assert error.secondary_diagnostics is not None
+        if diagnostic_prefix == "stop":
+            assert error.secondary_diagnostics["stop_failed"] is True
+        else:
+            assert error.secondary_diagnostics["remove_outcome"] == "failed"
+        assert error.secondary_diagnostics[f"{diagnostic_prefix}_error_code"] == (
+            "container_command_failed"
+        )
+        assert error.detail["secondary_diagnostics"] == error.secondary_diagnostics
+        assert error.detail.get("resource_may_remain", False) is resource_may_remain
+        assert runner.create_calls == 1
+        assert runner.exec_calls == 1
+        assert orch.module_manager.registry.get(registry_key) is original
+        assert original.state.value == "tainted"
+        assert original.taint_reason == "replacement_cleanup_failed"
+        assert not any(
+            getattr(record, "action", None)
+            in {
+                "module_container_created",
+                "module_container_reused",
+                "container_module_exec_completed",
+            }
+            for record in caplog.records
+            if record.name == "bridle"
+        )
+
+    def test_owner_mismatch_has_stable_orchestration_contract(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class CreateObservingRunner(FakeContainerRunner):
+            create_calls = 0
+
+            def create(self, request: ContainerRequest):
+                self.create_calls += 1
+                return super().create(request)
+
+        runner = CreateObservingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        module_root, candidate_rel, candidate = _module_layout(
+            test_workspace,
+            candidate_id="owner-mismatch",
+        )
+        valid_request = _module_request(
+            test_workspace,
+            module_root,
+            candidate=candidate,
+        )
+        request = replace(
+            valid_request,
+            labels={
+                **valid_request.labels,
+                "bridle.owner": "different-owner",
+            },
+        )
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_module_exec(
+                request,
+                module_root=module_root,
+                candidate_rel=candidate_rel,
+                run_id="owner-mismatch",
+                command=["echo", "unreachable"],
+                diag_dir=candidate / "diagnostics",
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_owner_namespace_mismatch"
+        assert error.execution_phase == "create"
+        assert error.execution_state == "failed_before_exec"
+        assert error.side_effect_possible is False
+        assert error.container_id is None
+        assert runner.create_calls == 0
+        assert orch.module_manager.registry.records == {}
+        assert orch.module_manager.registry.module_active_key == {}
+
     def test_run_and_wait_collects_logs_and_writes_diagnostics(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "run-1"
         workspace.mkdir(parents=True)
         diag = workspace / "diagnostics"
@@ -101,9 +332,302 @@ class TestContainerOrchestrator:
         assert result.exit_code == 0
         assert (diag / "container.log").is_file()
 
+    def test_run_and_wait_preserves_typed_logs_failure_fields(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class LogsFailingRunner(FakeContainerRunner):
+            def collect_logs(self, container_id: str) -> list[str]:
+                raise ContainerLogsFailedError(
+                    "logs unavailable",
+                    operation="logs",
+                    container_id=container_id,
+                    exit_code=19,
+                    stdout="logs-out",
+                    stderr="logs-err",
+                )
+
+        runner = LogsFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "logs-fail"
+        workspace.mkdir(parents=True)
+        diag = workspace / "diagnostics"
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_and_wait(
+                _module_request(test_workspace, workspace),
+                diag_dir=diag,
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_logs_failed"
+        assert error.operation == "logs"
+        assert error.exit_code == 19
+        assert error.stdout == "logs-out"
+        assert error.stderr == "logs-err"
+        assert error.timed_out is False
+        assert error.detail["container_id"] == error.container_id
+        assert (diag / "logs.error").is_file()
+
+    def test_run_and_wait_cleans_container_when_create_inspect_fails(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class CreateInspectFailingRunner(FakeContainerRunner):
+            failed_container_id: str | None = None
+
+            def create(self, request: ContainerRequest):
+                created = super().create(request)
+                self.failed_container_id = created.container_id
+                raise ContainerInspectFailedError(
+                    "inspect after create failed",
+                    operation="create",
+                    container_id=created.container_id,
+                    stderr="invalid inspect payload",
+                )
+
+        runner = CreateInspectFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "create-inspect-fail"
+        workspace.mkdir(parents=True)
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_and_wait(
+                _module_request(test_workspace, workspace),
+                diag_dir=workspace / "diagnostics",
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_inspect_failed"
+        assert error.operation == "create"
+        assert error.container_id == runner.failed_container_id
+        assert error.side_effect_possible is True
+        assert runner.failed_container_id is not None
+        assert not runner.exists(runner.failed_container_id)
+
+    def test_module_exec_does_not_convert_logs_failure_to_successful_log_line(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class LogsFailingRunner(FakeContainerRunner):
+            def collect_logs(self, container_id: str) -> list[str]:
+                raise ContainerLogsFailedError(
+                    operation="logs",
+                    container_id=container_id,
+                    stderr="daemon unavailable",
+                )
+
+        runner = LogsFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        module_root, candidate_rel, candidate = _module_layout(
+            test_workspace,
+            candidate_id="logs-fail",
+        )
+        (candidate / "diagnostics" / "test-request.json").write_text(
+            '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
+            encoding="utf-8",
+        )
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_module_exec(
+                _module_request(
+                    test_workspace,
+                    module_root,
+                    candidate=candidate,
+                ),
+                module_root=module_root,
+                candidate_rel=candidate_rel,
+                run_id="run-logs-fail",
+                command=["echo", "one"],
+                diag_dir=candidate / "diagnostics",
+            )
+
+        assert exc_info.value.error_code == "container_logs_failed"
+        assert exc_info.value.stderr == "daemon unavailable"
+
+    def test_typed_primary_failure_keeps_structured_cleanup_secondary(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class WaitAndRemoveFailingRunner(FakeContainerRunner):
+            def wait(self, container_id: str, timeout_seconds: int):
+                raise ContainerRuntimeUnavailableError(
+                    "wait infrastructure failed",
+                    operation="wait",
+                    container_id=container_id,
+                    stderr="wait-primary",
+                )
+
+            def remove(self, container_id: str) -> None:
+                raise ContainerCommandFailedError(
+                    "remove infrastructure failed",
+                    operation="remove",
+                    container_id=container_id,
+                    exit_code=29,
+                    stderr="remove-secondary",
+                )
+
+        runner = WaitAndRemoveFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "cleanup-fail"
+        workspace.mkdir(parents=True)
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_and_wait(
+                _module_request(test_workspace, workspace),
+                diag_dir=workspace / "diagnostics",
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_runtime_unavailable"
+        assert error.operation == "wait"
+        assert error.stderr == "wait-primary"
+        assert error.retryable is True
+        assert error.secondary_execution_phase == "cleanup"
+        assert error.secondary_error_code == "container_cleanup_failed"
+        assert error.secondary_diagnostics == {
+            "container_id": error.container_id,
+            "stop_failed": False,
+            "remove_executed": True,
+            "remove_outcome": "failed",
+            "resource_may_remain": True,
+            "remove_detail": (
+                "error_code=container_command_failed operation=remove "
+                "exit_code=29 stderr=remove-secondary"
+            ),
+            "remove_exit_code": 29,
+            "remove_error_code": "container_command_failed",
+            "remove_operation": "remove",
+            "remove_stdout": "",
+            "remove_stderr": "remove-secondary",
+            "remove_timed_out": False,
+        }
+
+    def test_untyped_primary_failure_keeps_structured_cleanup_secondary(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class WaitAndRemoveFailingRunner(FakeContainerRunner):
+            def wait(self, container_id: str, timeout_seconds: int):
+                raise OSError("wait failed")
+
+            def remove(self, container_id: str) -> None:
+                raise ContainerCommandFailedError(
+                    "remove infrastructure failed",
+                    operation="remove",
+                    container_id=container_id,
+                    exit_code=31,
+                    stderr="remove-secondary",
+                )
+
+        runner = WaitAndRemoveFailingRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "generic-cleanup-fail"
+        workspace.mkdir(parents=True)
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_and_wait(
+                _module_request(test_workspace, workspace),
+                diag_dir=workspace / "diagnostics",
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_wait_failed"
+        assert error.secondary_execution_phase == "cleanup"
+        assert error.secondary_error_code == "container_cleanup_failed"
+        assert error.resource_may_remain is True
+        assert error.secondary_diagnostics["remove_error_code"] == "container_command_failed"
+        assert error.secondary_diagnostics["remove_operation"] == "remove"
+        assert error.secondary_diagnostics["remove_exit_code"] == 31
+        assert error.secondary_diagnostics["remove_stderr"] == "remove-secondary"
+
+    def test_module_exec_timeout_taints_and_replaces_container(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class TimeoutOnceRunner(FakeContainerRunner):
+            def __init__(self, workspace_root: Path) -> None:
+                super().__init__(workspace_root=workspace_root)
+                self.created_container_ids: list[str] = []
+                self.exec_attempts = 0
+
+            def create(self, request: ContainerRequest):
+                created = super().create(request)
+                self.created_container_ids.append(created.container_id)
+                return created
+
+            def exec(
+                self,
+                container_id: str,
+                command: list[str],
+                *,
+                timeout_seconds: int,
+                environment: dict[str, str] | None = None,
+            ):
+                self.exec_attempts += 1
+                if self.exec_attempts == 1:
+                    raise ContainerOperationTimeoutError(
+                        "exec timed out",
+                        operation="exec",
+                        container_id=container_id,
+                        stdout="exec-out",
+                        stderr="exec-timeout",
+                        timed_out=True,
+                    )
+                return super().exec(
+                    container_id,
+                    command,
+                    timeout_seconds=timeout_seconds,
+                    environment=environment,
+                )
+
+        runner = TimeoutOnceRunner(workspace_root=test_workspace)
+        orch = _orchestrator(runner, test_workspace)
+        module_root, candidate_rel, candidate = _module_layout(
+            test_workspace,
+            candidate_id="exec-timeout",
+        )
+        request = _module_request(test_workspace, module_root, candidate=candidate)
+
+        with pytest.raises(OrchestrationError) as exc_info:
+            orch.run_module_exec(
+                request,
+                module_root=module_root,
+                candidate_rel=candidate_rel,
+                run_id="run-timeout",
+                command=["echo", "first"],
+                diag_dir=candidate / "diagnostics",
+            )
+
+        error = exc_info.value
+        assert error.error_code == "container_operation_timeout"
+        assert error.operation == "exec"
+        assert error.stdout == "exec-out"
+        assert error.stderr == "exec-timeout"
+        assert error.timed_out is True
+        assert error.retryable is True
+        assert error.execution_state == "timed_out"
+        first_container_id = runner.created_container_ids[0]
+        record = next(iter(orch.module_manager.registry.records.values()))
+        assert record.container_id == first_container_id
+        assert record.state.value == "tainted"
+
+        result = orch.run_module_exec(
+            request,
+            module_root=module_root,
+            candidate_rel=candidate_rel,
+            run_id="run-after-timeout",
+            command=["echo", "second"],
+            diag_dir=candidate / "diagnostics",
+        )
+
+        assert result.container_id != first_container_id
+        assert runner.created_container_ids == [first_container_id, result.container_id]
+        assert not runner.exists(first_container_id)
+
     def test_wait_timeout_cleans_up_and_writes_diag(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         workspace = test_workspace / ".bridle" / "runtime" / "container-workspaces" / "run-1"
         workspace.mkdir(parents=True)
         diag = workspace / "diagnostics"
@@ -114,7 +638,7 @@ class TestContainerOrchestrator:
 
     def test_module_exec_reuses_same_container_id(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace)
         (candidate / "diagnostics" / "test-request.json").write_text(
             '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
@@ -142,7 +666,7 @@ class TestContainerOrchestrator:
 
     def test_boundary_change_replaces_container(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="c2")
         (candidate / "diagnostics" / "test-request.json").write_text(
             '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
@@ -170,7 +694,7 @@ class TestContainerOrchestrator:
 
     def test_registry_clear_adopts_existing_container(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="adopt-1")
         (candidate / "diagnostics" / "test-request.json").write_text(
             '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
@@ -202,7 +726,7 @@ class TestContainerOrchestrator:
         from dataclasses import replace
 
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="dup-1")
         (candidate / "diagnostics" / "test-request.json").write_text(
             '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
@@ -260,7 +784,7 @@ class TestContainerOrchestrator:
 
         caplog.set_level(logging.INFO, logger="bridle")
         runner = CountingFakeRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="root-link")
         (candidate / "project" / "tests").mkdir(parents=True, exist_ok=True)
         (candidate / "project" / "tests" / "test_ok.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
@@ -314,7 +838,7 @@ class TestContainerOrchestrator:
         assert len(runner._containers) == 1
         record = orch.module_manager.registry.get(
             ModuleContainerRegistry.registry_key(
-                project_id=str(test_workspace.resolve()),
+            project_id=_project_id(test_workspace),
                 module_id=request.module_id,
                 boundary_fingerprint=request.boundary_fingerprint,
                 image_version=request.image_version,
@@ -364,7 +888,7 @@ class TestContainerOrchestrator:
 
         caplog.set_level(logging.INFO, logger="bridle")
         runner = CountingFakeRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="active-parent")
         (candidate / "project" / "tests").mkdir(parents=True, exist_ok=True)
         (candidate / "diagnostics" / "test-request.json").write_text(
@@ -382,7 +906,7 @@ class TestContainerOrchestrator:
             exec_environment={"BRIDLE_ACTIVE_SLOT": "1"},
         )
         outside = test_workspace / "outside-active-orchestrator"
-        for name in ("project", "baseline", "mocks", "output", "diagnostics"):
+        for name in ("project", "baseline", "contracts", "output", "diagnostics"):
             (outside / name).mkdir(parents=True, exist_ok=True)
         (outside / "project" / "sentinel.txt").write_text("keep\n", encoding="utf-8")
         slot = module_root / "_active"
@@ -409,7 +933,7 @@ class TestContainerOrchestrator:
         assert len(runner._containers) == 1
         record = orch.module_manager.registry.get(
             ModuleContainerRegistry.registry_key(
-                project_id=str(test_workspace.resolve()),
+            project_id=_project_id(test_workspace),
                 module_id=request.module_id,
                 boundary_fingerprint=request.boundary_fingerprint,
                 image_version=request.image_version,
@@ -453,7 +977,7 @@ class TestContainerOrchestrator:
 
         caplog.set_level(logging.INFO, logger="bridle")
         runner = CountingFakeRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="dangling-project")
         (candidate / "project" / "tests").mkdir(parents=True, exist_ok=True)
         (candidate / "diagnostics" / "test-request.json").write_text(
@@ -499,7 +1023,7 @@ class TestContainerOrchestrator:
         assert runner.create_calls == 1
         record = orch.module_manager.registry.get(
             ModuleContainerRegistry.registry_key(
-                project_id=str(test_workspace.resolve()),
+            project_id=_project_id(test_workspace),
                 module_id=request.module_id,
                 boundary_fingerprint=request.boundary_fingerprint,
                 image_version=request.image_version,
@@ -534,7 +1058,7 @@ class TestContainerOrchestrator:
                 )
 
         runner = CountingFakeRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, rel_a, cand_a = _module_layout(test_workspace, candidate_id="perm-a")
         _, rel_b, cand_b = _module_layout(test_workspace, candidate_id="perm-b")
         for candidate in (cand_a, cand_b):
@@ -610,7 +1134,7 @@ class TestContainerOrchestrator:
 
         caplog.set_level(logging.INFO, logger="bridle")
         runner = CountingFakeRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="perm-fail")
         (candidate / "project" / "tests").mkdir(parents=True, exist_ok=True)
         (candidate / "diagnostics" / "test-request.json").write_text(
@@ -662,7 +1186,7 @@ class TestContainerOrchestrator:
         assert runner.create_calls == 1
         record = orch.module_manager.registry.get(
             ModuleContainerRegistry.registry_key(
-                project_id=str(test_workspace.resolve()),
+            project_id=_project_id(test_workspace),
                 module_id=request.module_id,
                 boundary_fingerprint=request.boundary_fingerprint,
                 image_version=request.image_version,
@@ -679,7 +1203,7 @@ class TestContainerOrchestrator:
 
     def test_ab_candidates_isolated_under_same_container(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, rel_a, cand_a = _module_layout(test_workspace, candidate_id="cand-a")
         _, rel_b, cand_b = _module_layout(test_workspace, candidate_id="cand-b")
         for candidate, marker in ((cand_a, "alpha"), (cand_b, "beta")):
@@ -717,7 +1241,7 @@ class TestContainerOrchestrator:
 
     def test_adopt_rejects_wrong_mount_identity(self, test_workspace: Path) -> None:
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        orch = ContainerOrchestrator(runner, test_workspace)
+        orch = _orchestrator(runner, test_workspace)
         module_root, candidate_rel, candidate = _module_layout(test_workspace, candidate_id="adopt-bad")
         (candidate / "diagnostics" / "test-request.json").write_text(
             '{"schema":"bridle.container_test_request/v1","commands":[],"write_set":[]}',
@@ -740,6 +1264,7 @@ class TestContainerOrchestrator:
         bad_mount = ContainerMount(source=bad_slot, target="/workspace", readonly=False)
         bad_labels = build_container_labels(
             project_root=test_workspace,
+            owner_namespace=OWNER_NAMESPACE,
             module_id="mod-a",
             boundary_fingerprint="fp-same",
             image_version="local",
@@ -772,13 +1297,13 @@ class TestContainerOrchestrator:
 
     def test_registry_key_stable(self, test_workspace: Path) -> None:
         key_a = ModuleContainerRegistry.registry_key(
-            project_id=str(test_workspace),
+            project_id=_project_id(test_workspace),
             module_id="mod",
             boundary_fingerprint="abc",
             image_version="local",
         )
         key_b = ModuleContainerRegistry.registry_key(
-            project_id=str(test_workspace),
+            project_id=_project_id(test_workspace),
             module_id="mod",
             boundary_fingerprint="abc",
             image_version="local",

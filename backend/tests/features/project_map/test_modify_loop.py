@@ -52,11 +52,11 @@ def test_mock_path_is_readonly_for_patch_policy(test_workspace: Path) -> None:
         run_id="r1",
         node_id="n1",
         workspace_root=test_workspace,
-        allowed_files=["src/a.py", ".bridle/mocks/mod.json"],
+        allowed_files=["src/a.py", ".bridle/contracts/mod.json"],
         node_tests=[],
-    ).with_readonly_files({".bridle/mocks/mod.json"})
+    ).with_readonly_files({".bridle/contracts/mod.json"})
 
-    errors = policy.validate_patch_path(".bridle/mocks/mod.json")
+    errors = policy.validate_patch_path(".bridle/contracts/mod.json")
     assert errors
     assert "readonly" in errors[0].lower()
 
@@ -69,7 +69,7 @@ def test_consistency_gate_rejects_undeclared_exposed_symbols(test_workspace: Pat
         to_module="provider",
         symbol="fetch",
         signature={"params": []},
-        mock={"file_path": ".bridle/mocks/fetch.json", "returns": {}},
+        contract={"file_path": ".bridle/contracts/fetch.json", "returns": {}},
     )
 
     with pytest.raises(ConflictError) as error:
@@ -184,8 +184,14 @@ def test_dispatch_and_complete_node_flow(test_workspace: Path) -> None:
     finally:
         connection.close()
 
-    dispatched = store.dispatch_child_agent("svc", target_role="executing")
-    assert dispatched["status"] == "executing"
+    dispatched = store.dispatch_child_agent(
+        "svc",
+        target_role="executing",
+        parent_turn_id="turn-flow",
+        owner_session_id="session-flow",
+    )
+    assert dispatched["status"] == "queued"
+    assert store.get_node("svc")["status"] == "executing"
 
     _advance_modification(
         store,
@@ -230,25 +236,41 @@ def test_dispatch_persists_plan_state_and_spawn_fact_atomically(
 
     monkeypatch.setattr(store, "_record_change", fail_record_change)
     with pytest.raises(RuntimeError, match="commit_failed"):
-        store.dispatch_child_agent("worker", target_role="executing")
+        store.dispatch_child_agent(
+            "worker",
+            target_role="executing",
+            parent_turn_id="turn-atomic",
+            owner_session_id="session-atomic",
+        )
     with closing(sqlite3.connect(store.database_path)) as connection:
         assert connection.execute(
             "SELECT status FROM plan_nodes WHERE id='worker'"
         ).fetchone()[0] == "ready"
         assert connection.execute(
-            "SELECT COUNT(*) FROM child_spawn_facts WHERE node_id='worker'"
+            "SELECT COUNT(*) FROM child_attempts WHERE node_id='worker'"
         ).fetchone()[0] == 0
     assert store.latest_change_seq() == before_seq
 
     monkeypatch.setattr(store, "_record_change", original_record_change)
-    dispatched = store.dispatch_child_agent("worker", target_role="executing")
+    dispatched = store.dispatch_child_agent(
+        "worker",
+        target_role="executing",
+        parent_turn_id="turn-atomic",
+        owner_session_id="session-atomic",
+    )
     with closing(sqlite3.connect(store.database_path)) as connection:
         fact = connection.execute(
-            "SELECT message_id, target_role FROM child_spawn_facts WHERE node_id='worker'"
+            "SELECT attempt_id, target_role, parent_turn_id, owner_session_id, status "
+            "FROM child_attempts WHERE node_id='worker'"
         ).fetchone()
-    assert dispatched["status"] == "executing"
-    assert dispatched["spawn_message_id"] == fact[0]
-    assert fact[1] == "executing"
+    assert dispatched["status"] == "queued"
+    assert tuple(fact) == (
+        dispatched["attempt_id"],
+        "executing",
+        "turn-atomic",
+        "session-atomic",
+        "queued",
+    )
     assert store.latest_change_seq() == before_seq + 1
 
 
@@ -265,7 +287,23 @@ def test_child_result_updates_plan_and_receipt_atomically_and_idempotently(
             "VALUES ('child', 'module', 'child', 'run', '{}', 'ready')"
         )
         connection.commit()
-    spawn = store.dispatch_child_agent("child", target_role="executing")
+    attempt = store.dispatch_child_agent(
+        "child",
+        target_role="executing",
+        parent_turn_id="turn-result",
+        owner_session_id="session-result",
+    )
+    assert store.mark_child_provider_started(
+        attempt["attempt_id"],
+        owner_parent_active=True,
+    )
+    result_message_id = f"child-result-{attempt['attempt_id']}"
+    store.persist_child_result(
+        attempt["attempt_id"],
+        result_message_id=result_message_id,
+        status="completed",
+        result={"summary": "done"},
+    )
     before_seq = store.latest_change_seq()
 
     original_record_change = store._record_change
@@ -275,45 +313,45 @@ def test_child_result_updates_plan_and_receipt_atomically_and_idempotently(
 
     monkeypatch.setattr(store, "_record_change", fail_record_change)
     with pytest.raises(RuntimeError, match="result_commit_failed"):
-        store.apply_child_result(
-            message_id=f"child-result-{spawn['spawn_message_id']}",
-            node_id="child",
-            status="completed",
+        store.resolve_child_result(
+            attempt["attempt_id"],
+            owner_parent_status="running",
         )
     with closing(sqlite3.connect(store.database_path)) as connection:
         assert connection.execute(
             "SELECT status FROM plan_nodes WHERE id='child'"
         ).fetchone()[0] == "executing"
         assert connection.execute(
-            "SELECT COUNT(*) FROM child_result_receipts"
-        ).fetchone()[0] == 0
+            "SELECT node_resolution FROM child_attempt_results WHERE attempt_id = ?",
+            (attempt["attempt_id"],),
+        ).fetchone()[0] == "pending"
 
     monkeypatch.setattr(store, "_record_change", original_record_change)
-    first = store.apply_child_result(
-        message_id=f"child-result-{spawn['spawn_message_id']}",
-        node_id="child",
-        status="completed",
+    first = store.resolve_child_result(
+        attempt["attempt_id"],
+        owner_parent_status="running",
     )
-    duplicate = store.apply_child_result(
-        message_id=f"child-result-{spawn['spawn_message_id']}",
-        node_id="child",
-        status="completed",
+    duplicate = store.resolve_child_result(
+        attempt["attempt_id"],
+        owner_parent_status="interrupted",
     )
 
-    assert first == {"node_id": "child", "status": "completed", "applied": True}
-    assert duplicate == {"node_id": "child", "status": "completed", "applied": False}
+    assert first["node_resolution"] == "applied"
+    assert duplicate["node_resolution"] == "applied"
     assert store.get_node("child")["status"] == "completed"
     assert store.latest_change_seq() == before_seq + 1
     with closing(sqlite3.connect(store.database_path)) as connection:
         assert connection.execute(
-            "SELECT message_id, node_id, result_status FROM child_result_receipts"
+            "SELECT attempt_id, result_message_id, result_status, node_resolution "
+            "FROM child_attempt_results"
         ).fetchone() == (
-            f"child-result-{spawn['spawn_message_id']}",
-            "child",
+            attempt["attempt_id"],
+            result_message_id,
             "completed",
+            "applied",
         )
         assert connection.execute(
-            "SELECT status FROM child_spawn_facts WHERE node_id='child'"
+            "SELECT status FROM child_attempts WHERE node_id='child'"
         ).fetchone()[0] == "completed"
 
 

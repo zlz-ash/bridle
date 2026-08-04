@@ -17,12 +17,13 @@ from bridle.agent.container.container_control import (
     build_control_envelope,
     format_control_envelope_line,
 )
-from bridle.agent.container.runner import ContainerResult, FakeContainerRunner
+from bridle.agent.container.runner import ContainerResult
 from bridle.agent.container.test_command_compiler import TestCommandCompiler
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
     ModificationWorkflow,
 )
+from tests.helpers.container_runner import FakeContainerRunner
 
 
 class PassingStructuredRunner(FakeContainerRunner):
@@ -41,7 +42,7 @@ class PassingStructuredRunner(FakeContainerRunner):
         environment: dict[str, str] | None = None,
     ) -> ContainerResult:
         del command, timeout_seconds
-        request, current = self._load(container_id)
+        request, current = self._load(container_id, operation="exec")
         slot_root = Path(str(request.module_mount_root))
         test_request = json.loads(
             (slot_root / "diagnostics" / "test-request.json").read_text(

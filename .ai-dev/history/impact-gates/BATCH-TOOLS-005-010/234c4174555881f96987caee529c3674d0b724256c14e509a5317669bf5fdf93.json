@@ -1,0 +1,39 @@
+{
+  "batch_id": "BATCH-TOOLS-005-010",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/agent/context/template.py",
+        "untraced-changed-file:backend/src/bridle/agent/memory/short_term_memory.py",
+        "untraced-changed-file:backend/src/bridle/agent/providers/deepseek_agent_provider.py"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "234c4174555881f96987caee529c3674d0b724256c14e509a5317669bf5fdf93",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "a2a871a271e16babb6366273701bbf3509aea4b5479fdd42d348b56060b2ab80",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "179a2578ae9065c8494e1c5c7567ce6eecb0f1abaf9409f00c6a914fa231d707",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-TOOLS-005-010/234c4174555881f96987caee529c3674d0b724256c14e509a5317669bf5fdf93.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/agent/context/template.py",
+        "untraced-changed-file:backend/src/bridle/agent/memory/short_term_memory.py",
+        "untraced-changed-file:backend/src/bridle/agent/providers/deepseek_agent_provider.py"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

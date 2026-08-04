@@ -1,0 +1,126 @@
+{
+  "batch_id": "BATCH-REAL-API-FAIL-CLOSED-V1",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:.github/workflows/container-contract.yml",
+        "untraced-changed-file:.github/workflows/project-map.yml",
+        "untraced-changed-file:README.md",
+        "untraced-changed-file:docs/agent测评综述.md",
+        "untraced-changed-file:docs/architecture/patterns_catalog.md",
+        "untraced-changed-file:docs/project/agent_runtime.md",
+        "untraced-changed-file:docs/project/api_spec.md",
+        "untraced-changed-file:docs/project/architecture.md",
+        "untraced-changed-file:docs/project/database_schema.md",
+        "untraced-changed-file:docs/project/implementation_status.md",
+        "untraced-changed-file:docs/project/infrastructure.md",
+        "untraced-changed-file:docs/project/requirements.md",
+        "untraced-changed-file:docs/project/runbook.md",
+        "untraced-changed-file:docs/project/tech_stack.md",
+        "untraced-changed-file:docs/reference/README.md",
+        "untraced-changed-file:docs/reference/adrs/adr-001-fastapi-backend.md",
+        "untraced-changed-file:docs/reference/adrs/adr-002-local-sqlite-sqlalchemy.md",
+        "untraced-changed-file:docs/reference/adrs/adr-003-react-vite-frontend.md",
+        "untraced-changed-file:docs/reference/adrs/adr-004-langfuse-v4-observability.md",
+        "untraced-changed-file:docs/reference/adrs/adr-005-trusted-docker-gate.md",
+        "untraced-changed-file:docs/reference/guides/project-pitfalls.md",
+        "untraced-changed-file:docs/reference/guides/testing-strategy.md",
+        "untraced-changed-file:docs/reference/guides/workspace-runtime-patterns.md",
+        "untraced-changed-file:docs/tasks/README.md"
+      ]
+    },
+    {
+      "action": "request explicit authorization for exact full commands",
+      "category": "full-scope-authorization",
+      "code": "CROSS_DOMAIN_RISK",
+      "fixable": false,
+      "reasons": [
+        "high-risk-change:security",
+        "high-risk-change:workflow",
+        "workflow-or-test-rules-changed"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "gate_hash": "3b6326d5a3eabc0f81e19ec4de4eb09a5a2fda95c45d3b0b436cce8a6889d09c",
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "3232f7d6d39bd8bd65f22f1c57d6a6cb2735bb261d0b818a9d0cb6095ebc0175",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "f97e908c34f6714bc2f816b7cf1de69889eb17273c1acc56b470fe49dbc70f1a",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-REAL-API-FAIL-CLOSED-V1/3b6326d5a3eabc0f81e19ec4de4eb09a5a2fda95c45d3b0b436cce8a6889d09c.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:.github/workflows/container-contract.yml",
+        "untraced-changed-file:.github/workflows/project-map.yml",
+        "untraced-changed-file:README.md",
+        "untraced-changed-file:docs/agent测评综述.md",
+        "untraced-changed-file:docs/architecture/patterns_catalog.md",
+        "untraced-changed-file:docs/project/agent_runtime.md",
+        "untraced-changed-file:docs/project/api_spec.md",
+        "untraced-changed-file:docs/project/architecture.md",
+        "untraced-changed-file:docs/project/database_schema.md",
+        "untraced-changed-file:docs/project/implementation_status.md",
+        "untraced-changed-file:docs/project/infrastructure.md",
+        "untraced-changed-file:docs/project/requirements.md",
+        "untraced-changed-file:docs/project/runbook.md",
+        "untraced-changed-file:docs/project/tech_stack.md",
+        "untraced-changed-file:docs/reference/README.md",
+        "untraced-changed-file:docs/reference/adrs/adr-001-fastapi-backend.md",
+        "untraced-changed-file:docs/reference/adrs/adr-002-local-sqlite-sqlalchemy.md",
+        "untraced-changed-file:docs/reference/adrs/adr-003-react-vite-frontend.md",
+        "untraced-changed-file:docs/reference/adrs/adr-004-langfuse-v4-observability.md",
+        "untraced-changed-file:docs/reference/adrs/adr-005-trusted-docker-gate.md",
+        "untraced-changed-file:docs/reference/guides/project-pitfalls.md",
+        "untraced-changed-file:docs/reference/guides/testing-strategy.md",
+        "untraced-changed-file:docs/reference/guides/workspace-runtime-patterns.md",
+        "untraced-changed-file:docs/tasks/README.md"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}
