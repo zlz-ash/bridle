@@ -23,7 +23,7 @@ def _blind_spots(store: ProjectPlanStore) -> list[dict]:
     connection.row_factory = sqlite3.Row
     try:
         rows = connection.execute(
-            "SELECT kind, file_path, status, source, detail FROM map_blind_spots"
+            "SELECT id, kind, file_path, range, status, source, detail FROM map_blind_spots"
         ).fetchall()
         return [dict(row) for row in rows]
     finally:
@@ -48,6 +48,38 @@ def test_dynamic_dispatch_and_unresolved_import_create_open_blind_spots(test_wor
     unresolved = next(s for s in spots if s["kind"] == "unresolved_ref")
     detail = json.loads(unresolved["detail"])
     assert "missing_pkg" in detail.get("module", "")
+
+
+def test_static_blind_spot_ids_remain_stable_across_rescan(test_workspace: Path) -> None:
+    _write(
+        test_workspace,
+        "dyn.py",
+        (
+            "from missing_pkg import thing\n"
+            "from missing_pkg import other\n"
+            "import mod\n\n\n"
+            "def run(name):\n"
+            "    return getattr(mod, name)()\n"
+        ),
+    )
+    store = ProjectPlanStore(test_workspace, project_id="stable-blind-spots")
+    store.initialize()
+
+    before = {
+        (spot["kind"], spot["file_path"], spot["range"], spot["detail"]): spot["id"]
+        for spot in _blind_spots(store)
+        if spot["source"] == "static"
+    }
+    store.rescan()
+    after = {
+        (spot["kind"], spot["file_path"], spot["range"], spot["detail"]): spot["id"]
+        for spot in _blind_spots(store)
+        if spot["source"] == "static"
+    }
+
+    assert before
+    assert len(set(before.values())) == len(before)
+    assert after == before
 
 
 def _seed_open_blind_spots(store: ProjectPlanStore, file_path: str, count: int) -> None:

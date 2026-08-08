@@ -128,6 +128,41 @@
         "REQ-TOOL-001", "REQ-TERM-001", "REQ-CLEAN-001",
         "NFR-PERF-001", "OPS-OBS-001", "SEC-LOCAL-001"
       ]
+    },
+    {
+      "test_id": "test:frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+      "source_path": "frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+      "covers": ["REQ-FRONTEND-LAST-SESSION-001", "OPS-FRONTEND-SESSION-LOG-001"]
+    },
+    {
+      "test_id": "test:frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+      "source_path": "frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+      "covers": ["REQ-FRONTEND-PROJECT-GATES-001"]
+    },
+    {
+      "test_id": "test:frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+      "source_path": "frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+      "covers": ["REQ-FRONTEND-PROJECT-OPEN-002", "AC-FRONTEND-PROJECT-OPEN-002"]
+    },
+    {
+      "test_id": "test:frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+      "source_path": "frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+      "covers": ["REQ-FRONTEND-PROJECT-OPEN-002", "AC-FRONTEND-PROJECT-OPEN-002"]
+    },
+    {
+      "test_id": "test:frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts",
+      "source_path": "frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts",
+      "covers": ["REQ-FRONTEND-PROJECT-OPEN-002", "AC-FRONTEND-PROJECT-OPEN-002"]
+    },
+    {
+      "test_id": "test:frontend/src/api/__tests__/interfaceContracts.test.ts",
+      "source_path": "frontend/src/api/__tests__/interfaceContracts.test.ts",
+      "covers": ["REQ-FRONTEND-PROJECT-OPEN-002", "AC-FRONTEND-PROJECT-OPEN-002"]
+    },
+    {
+      "test_id": "test:backend/tests/features/projects/test_directory_picker_api.py",
+      "source_path": "backend/tests/features/projects/test_directory_picker_api.py",
+      "covers": ["REQ-FRONTEND-PROJECT-OPEN-002", "AC-FRONTEND-PROJECT-OPEN-002"]
     }
   ]
 }

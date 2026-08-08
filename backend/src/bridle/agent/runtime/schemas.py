@@ -131,12 +131,38 @@ class PlanningProposalSchema(AgentProposalBase):
     child_attempt_ids: list[str] = Field(default_factory=list)
 
 
+class MappingModuleGroup(BaseModel):
+    """One AI merge over immutable indexed entity facts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    module_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    member_ids: list[str] = Field(min_length=1)
+    evidence_entity_ids: list[str] = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class MappingInference(BaseModel):
+    """One AI-only inference grounded in indexed evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+    evidence_entity_ids: list[str] = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    blind_spot_id: str | None = None
+
+
 class MappingProposalSchema(AgentProposalBase):
-    """Mapping output contains semantic annotations and their evidence only."""
+    """Mapping output merges indexed facts and may add evidence-grounded inferences."""
 
     role: Literal["mapping"]
     annotations: list[MappingAnnotation] = Field(default_factory=list)
     evidence_refs: list[MappingEvidence] = Field(default_factory=list)
+    module_groups: list[MappingModuleGroup] = Field(default_factory=list)
+    inferences: list[MappingInference] = Field(default_factory=list)
 
 
 class ExecutingProposalSchema(AgentProposalBase):

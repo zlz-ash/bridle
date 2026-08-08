@@ -23,11 +23,15 @@ from bridle.features.project_map.map_query_service import SUPPORTED_RISKS, MapQu
 from bridle.features.project_map.modify_loop_service import TDD_GATE_ERROR, ModifyLoopService
 from bridle.features.project_map.patch_schemas import PlanPatchSchema
 from bridle.features.project_map.runtime_feedback import RuntimeFeedbackService
+from bridle.features.project_map.semantic_context_service import (
+    SemanticContextService,
+    SemanticCoverageError,
+)
 from bridle.features.project_map.semantic_synthesis_service import SemanticSynthesisService
 from bridle.features.workspace.overview_service import WorkspaceOverviewService
 from bridle.logging.facade import LoggingFacade, get_logging_facade
 
-SCHEMA_VERSION = "11"
+SCHEMA_VERSION = "12"
 MAX_PAGE_LIMIT = 200
 MAX_SUBGRAPH_DEPTH = 5
 NODE_STATUSES = {
@@ -284,6 +288,14 @@ CREATE TABLE IF NOT EXISTS module_candidate_files (
 );
 CREATE INDEX IF NOT EXISTS ix_module_candidate_files_path
     ON module_candidate_files(file_path);
+CREATE TABLE IF NOT EXISTS semantic_module_members (
+    candidate_id TEXT NOT NULL,
+    entity_id    TEXT NOT NULL,
+    evidence     TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (candidate_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS ix_semantic_module_members_entity
+    ON semantic_module_members(entity_id);
 CREATE TABLE IF NOT EXISTS module_edges (
     id                  TEXT PRIMARY KEY,
     run_id              TEXT NOT NULL,
@@ -2384,6 +2396,34 @@ class ProjectPlanStore:
             next_cursor = str(rows[page_limit - 1][0])
         return {"items": items, "next_cursor": next_cursor, "has_more": next_cursor is not None}
 
+    def list_blind_spots(self, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
+        """Page every open blind spot for token-bounded AI analysis."""
+        page_limit = self._bounded_limit(limit)
+        row_cursor = int(cursor) if cursor and str(cursor).isdigit() else 0
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid, id, kind, file_path, range, detail, source, status "
+                "FROM map_blind_spots WHERE status = 'open' AND rowid > ? "
+                "ORDER BY rowid LIMIT ?",
+                (row_cursor, page_limit + 1),
+            ).fetchall()
+        items = [
+            {
+                "id": str(row[1]),
+                "kind": str(row[2]),
+                "file_path": str(row[3]),
+                "range": json.loads(row[4] or "{}"),
+                "detail": json.loads(row[5] or "{}"),
+                "source": str(row[6]),
+                "status": str(row[7]),
+            }
+            for row in rows[:page_limit]
+        ]
+        next_cursor = None
+        if len(rows) > page_limit and items:
+            next_cursor = str(rows[page_limit - 1][0])
+        return {"items": items, "next_cursor": next_cursor, "has_more": next_cursor is not None}
+
     def list_semantic_annotations(
         self,
         *,
@@ -3896,10 +3936,421 @@ class ProjectPlanStore:
                 params,
             ).fetchall()
             items = [self._module_candidate_from_row(row) for row in rows]
-            if include_files:
-                for item in items:
+            for item in items:
+                evidence_row = connection.execute(
+                    "SELECT kind FROM semantic_evidence_bundles WHERE id = ?",
+                    (item["evidence_id"],),
+                ).fetchone()
+                item["source"] = "ai" if evidence_row and evidence_row["kind"] == "ai_merge" else "static"
+                member_rows = connection.execute(
+                    "SELECT entity_id FROM semantic_module_members WHERE candidate_id = ? ORDER BY entity_id",
+                    (item["id"],),
+                ).fetchall()
+                item["member_entity_ids"] = [str(row["entity_id"]) for row in member_rows]
+                if include_files:
                     item["files"] = self._module_candidate_files(connection, item["id"])
-            return {"items": items}
+            candidate_ids = {str(item["id"]) for item in items}
+            edge_rows = connection.execute(
+                "SELECT * FROM module_edges ORDER BY source_module, target_module, kind, id"
+            ).fetchall()
+            edges = [
+                {
+                    "id": row["id"],
+                    "run_id": row["run_id"],
+                    "source_candidate_id": row["source_candidate_id"],
+                    "target_candidate_id": row["target_candidate_id"],
+                    "source_module": row["source_module"],
+                    "target_module": row["target_module"],
+                    "kind": row["kind"],
+                    "weight": float(row["weight"]),
+                    "evidence": json.loads(row["evidence"] or "{}"),
+                }
+                for row in edge_rows
+                if str(row["source_candidate_id"]) in candidate_ids
+                and str(row["target_candidate_id"]) in candidate_ids
+            ]
+            return {"items": items, "edges": edges}
+
+    def apply_ai_semantic_map(
+        self,
+        proposal: dict[str, Any],
+        *,
+        expected_entity_ids: list[str],
+        expected_blind_spot_owners: dict[str, str] | None = None,
+        model: str,
+        correlation_id: str,
+        job_id: str,
+    ) -> dict[str, Any]:
+        """Persist one fully covered AI merge without changing indexed fact rows."""
+        started = time.perf_counter()
+        groups = list(proposal.get("module_groups") or [])
+        inferences = [dict(item) for item in proposal.get("inferences") or []]
+        expected_spot_owners = {
+            str(spot_id): str(owner_id)
+            for spot_id, owner_id in (expected_blind_spot_owners or {}).items()
+        }
+        self._log(
+            "semantic_ai_map",
+            "started",
+            detail={
+                "correlation_id": correlation_id,
+                "job_id": job_id,
+                "expected_entity_count": len(expected_entity_ids),
+                "group_count": len(groups),
+                "inference_count": len(inferences),
+            },
+        )
+        try:
+            with self._connect() as connection:
+                entity_rows = connection.execute(
+                    "SELECT id, path, kind, payload FROM code_entities ORDER BY id"
+                ).fetchall()
+                entity_by_id = {str(row["id"]): dict(row) for row in entity_rows}
+                actual_ids = set(entity_by_id)
+                expected_ids = set(str(item) for item in expected_entity_ids)
+                if actual_ids != expected_ids:
+                    raise SemanticCoverageError(
+                        missing_ids=actual_ids - expected_ids,
+                        unexpected_ids=expected_ids - actual_ids,
+                    )
+                coverage = SemanticContextService().validate_coverage(
+                    expected_entity_ids=expected_entity_ids,
+                    assignments=groups,
+                )
+
+                module_ids = [str(group.get("module_id", "")) for group in groups]
+                duplicate_modules = sorted(
+                    module_id for module_id in set(module_ids) if module_ids.count(module_id) > 1
+                )
+                if duplicate_modules:
+                    raise ValueError(f"duplicate semantic module IDs: {duplicate_modules}")
+                for item in [*groups, *inferences]:
+                    evidence_ids = {str(value) for value in item.get("evidence_entity_ids", [])}
+                    invalid_evidence = evidence_ids - actual_ids
+                    if invalid_evidence:
+                        raise SemanticCoverageError(unexpected_ids=invalid_evidence)
+
+                resolved_spot_ids: set[str] = set()
+                normalized_spot_ids: list[str] = []
+                for inference in inferences:
+                    source_id = str(inference["source_id"])
+                    evidence_ids = {
+                        str(value) for value in inference.get("evidence_entity_ids", [])
+                    }
+                    blind_spot_id = inference.get("blind_spot_id")
+                    if blind_spot_id:
+                        spot_id = str(blind_spot_id)
+                        expected_owner_id = expected_spot_owners.get(spot_id)
+                        if (
+                            source_id == f"infer-{spot_id}"
+                            and expected_owner_id is not None
+                            and expected_owner_id in evidence_ids
+                        ):
+                            inference["source_id"] = expected_owner_id
+                            source_id = expected_owner_id
+                            normalized_spot_ids.append(spot_id)
+                    if source_id not in actual_ids:
+                        raise SemanticCoverageError(unexpected_ids={source_id})
+                    if source_id not in evidence_ids:
+                        raise ValueError(
+                            f"semantic inference source must be evidence: {source_id}"
+                        )
+                    if not blind_spot_id:
+                        continue
+                    spot_id = str(blind_spot_id)
+                    if spot_id in resolved_spot_ids:
+                        raise ValueError(f"duplicate semantic blind spot resolution: {spot_id}")
+                    expected_owner_id = expected_spot_owners.get(spot_id)
+                    if expected_owner_id is None:
+                        raise ValueError(f"semantic blind spot was not planned: {spot_id}")
+                    if source_id != expected_owner_id:
+                        raise ValueError(
+                            "semantic blind spot owner mismatch: "
+                            f"{spot_id} expected {expected_owner_id}, received {source_id}"
+                        )
+                    spot_row = connection.execute(
+                        "SELECT file_path, status FROM map_blind_spots WHERE id = ?",
+                        (spot_id,),
+                    ).fetchone()
+                    if spot_row is None or str(spot_row["status"]) != "open":
+                        raise ValueError(f"semantic blind spot is not open: {spot_id}")
+                    source_path = (
+                        str(entity_by_id[source_id]["path"])
+                        .replace("\\", "/")
+                        .split("::", 1)[0]
+                        .removeprefix("./")
+                    )
+                    spot_path = (
+                        str(spot_row["file_path"] or "")
+                        .replace("\\", "/")
+                        .split("::", 1)[0]
+                        .removeprefix("./")
+                    )
+                    if source_path != spot_path:
+                        raise ValueError(
+                            "semantic blind spot file mismatch: "
+                            f"{spot_id} expected {spot_path}, received {source_path}"
+                        )
+                    resolved_spot_ids.add(spot_id)
+                if normalized_spot_ids:
+                    self._log(
+                        "semantic_ai_map_source_normalized",
+                        "progress",
+                        detail={
+                            "correlation_id": correlation_id,
+                            "job_id": job_id,
+                            "normalized_count": len(normalized_spot_ids),
+                            "blind_spot_ids": sorted(normalized_spot_ids),
+                        },
+                    )
+
+                run_id = f"semmap-ai-{uuid.uuid4().hex}"
+                evidence_payload = {
+                    "source": "ai",
+                    "model": model,
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "expected_entity_ids": sorted(expected_ids),
+                }
+                evidence_id = "ai-evidence-" + hashlib.sha256(
+                    json.dumps(evidence_payload, sort_keys=True).encode("utf-8")
+                ).hexdigest()[:24]
+                connection.execute(
+                    "INSERT INTO semantic_map_runs(id, status, reason, payload) "
+                    "VALUES (?, 'running', 'ai_merge', ?)",
+                    (run_id, json.dumps(evidence_payload, ensure_ascii=False)),
+                )
+                connection.execute(
+                    "INSERT OR REPLACE INTO semantic_evidence_bundles(id, run_id, kind, payload) "
+                    "VALUES (?, ?, 'ai_merge', ?)",
+                    (evidence_id, run_id, json.dumps(evidence_payload, ensure_ascii=False)),
+                )
+
+                previous_ai_rows = connection.execute(
+                    "SELECT mc.id, mc.run_id FROM module_candidates mc "
+                    "JOIN semantic_evidence_bundles eb ON eb.id = mc.evidence_id "
+                    "WHERE eb.kind = 'ai_merge'"
+                ).fetchall()
+                previous_ai_ids = [str(row["id"]) for row in previous_ai_rows]
+                previous_ai_runs = {str(row["run_id"]) for row in previous_ai_rows}
+                for candidate_id in previous_ai_ids:
+                    connection.execute(
+                        "DELETE FROM semantic_module_members WHERE candidate_id = ?",
+                        (candidate_id,),
+                    )
+                    connection.execute(
+                        "UPDATE module_candidates SET status = 'stale' WHERE id = ?",
+                        (candidate_id,),
+                    )
+                for previous_run_id in previous_ai_runs:
+                    connection.execute("DELETE FROM module_edges WHERE run_id = ?", (previous_run_id,))
+
+                candidate_by_entity: dict[str, dict[str, str]] = {}
+                candidate_by_module: dict[str, dict[str, str]] = {}
+                for group in groups:
+                    member_ids = sorted(str(value) for value in group["member_ids"])
+                    module_id = str(group["module_id"])
+                    candidate_id = "ai-module-" + hashlib.sha256(
+                        json.dumps([module_id, member_ids], ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()[:24]
+                    files = sorted(
+                        {
+                            str(entity_by_id[entity_id]["path"]).split("::", 1)[0]
+                            for entity_id in member_ids
+                            if (self.project_root / str(entity_by_id[entity_id]["path"]).split("::", 1)[0]).is_file()
+                        }
+                    )
+                    file_hashes = {
+                        path: hashlib.sha256((self.project_root / path).read_bytes()).hexdigest()
+                        for path in files
+                    }
+                    fingerprint = hashlib.sha256(
+                        json.dumps(file_hashes, sort_keys=True).encode("utf-8")
+                    ).hexdigest()
+                    connection.execute(
+                        "INSERT OR REPLACE INTO module_candidates("
+                        "id, run_id, module_id, name, status, confidence, evidence_id, metrics, file_fingerprint"
+                        ") VALUES (?, ?, ?, ?, 'candidate', ?, ?, ?, ?)",
+                        (
+                            candidate_id,
+                            run_id,
+                            module_id,
+                            str(group["name"]),
+                            float(group["confidence"]),
+                            evidence_id,
+                            json.dumps({"fact_count": len(member_ids)}, ensure_ascii=False),
+                            fingerprint,
+                        ),
+                    )
+                    connection.execute(
+                        "DELETE FROM module_candidate_files WHERE candidate_id = ?",
+                        (candidate_id,),
+                    )
+                    connection.execute(
+                        "DELETE FROM semantic_module_members WHERE candidate_id = ?",
+                        (candidate_id,),
+                    )
+                    for entity_id in member_ids:
+                        member_evidence = {
+                            "source": "ai",
+                            "evidence_entity_ids": list(group["evidence_entity_ids"]),
+                        }
+                        connection.execute(
+                            "INSERT INTO semantic_module_members(candidate_id, entity_id, evidence) "
+                            "VALUES (?, ?, ?)",
+                            (candidate_id, entity_id, json.dumps(member_evidence, ensure_ascii=False)),
+                        )
+                        candidate_by_entity[entity_id] = {
+                            "candidate_id": candidate_id,
+                            "module_id": module_id,
+                        }
+                    for path in files:
+                        connection.execute(
+                            "INSERT INTO module_candidate_files(candidate_id, file_path, role, file_hash, evidence) "
+                            "VALUES (?, ?, 'implementation', ?, ?)",
+                            (
+                                candidate_id,
+                                path,
+                                file_hashes[path],
+                                json.dumps({"source": "ai"}, ensure_ascii=False),
+                            ),
+                        )
+                    candidate_by_module[module_id] = {
+                        "candidate_id": candidate_id,
+                        "module_id": module_id,
+                    }
+
+                edge_counts: dict[tuple[str, str, str], int] = {}
+                relation_rows = connection.execute(
+                    "SELECT source_id, target_id, kind FROM code_relations"
+                ).fetchall()
+                for relation in relation_rows:
+                    source = candidate_by_entity[str(relation["source_id"])]
+                    target = candidate_by_entity[str(relation["target_id"])]
+                    if source["candidate_id"] == target["candidate_id"]:
+                        continue
+                    key = (source["module_id"], target["module_id"], str(relation["kind"]))
+                    edge_counts[key] = edge_counts.get(key, 0) + 1
+                for (source_module, target_module, kind), weight in sorted(edge_counts.items()):
+                    source = candidate_by_module[source_module]
+                    target = candidate_by_module[target_module]
+                    edge_id = "ai-edge-" + hashlib.sha256(
+                        json.dumps([run_id, source_module, target_module, kind]).encode("utf-8")
+                    ).hexdigest()[:24]
+                    connection.execute(
+                        "INSERT INTO module_edges("
+                        "id, run_id, source_candidate_id, target_candidate_id, source_module, "
+                        "target_module, kind, weight, evidence"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            edge_id,
+                            run_id,
+                            source["candidate_id"],
+                            target["candidate_id"],
+                            source_module,
+                            target_module,
+                            kind,
+                            float(weight),
+                            json.dumps({"source": "indexed_relation"}),
+                        ),
+                    )
+
+                for inference in inferences:
+                    source_id = str(inference["source_id"])
+                    source_row = entity_by_id.get(source_id)
+                    file_hash = ""
+                    if source_row is not None:
+                        source_path = str(source_row["path"]).split("::", 1)[0]
+                        source_file = self.project_root / source_path
+                        if source_file.is_file():
+                            file_hash = hashlib.sha256(source_file.read_bytes()).hexdigest()
+                    annotation_id = "ai-annotation-" + hashlib.sha256(
+                        json.dumps([run_id, source_id, inference["summary"]], ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()[:24]
+                    inference_evidence = {
+                        "source": "ai",
+                        "evidence_entity_ids": list(inference["evidence_entity_ids"]),
+                        "blind_spot_id": inference.get("blind_spot_id"),
+                        "correlation_id": correlation_id,
+                        "job_id": job_id,
+                    }
+                    connection.execute(
+                        "INSERT INTO semantic_annotations("
+                        "id, source_id, summary, evidence, model, confidence, file_hash, status"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, 'active')",
+                        (
+                            annotation_id,
+                            source_id,
+                            str(inference["summary"]),
+                            json.dumps(inference_evidence, ensure_ascii=False),
+                            model,
+                            float(inference["confidence"]),
+                            file_hash,
+                        ),
+                    )
+                    if inference.get("blind_spot_id"):
+                        cursor = connection.execute(
+                            "UPDATE map_blind_spots SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP "
+                            "WHERE id = ? AND status = 'open'",
+                            (str(inference["blind_spot_id"]),),
+                        )
+                        if cursor.rowcount != 1:
+                            raise ValueError(
+                                "semantic blind spot resolution lost atomicity: "
+                                f"{inference['blind_spot_id']}"
+                            )
+
+                result_payload = {
+                    "module_candidates": len(groups),
+                    "inferences": len(inferences),
+                    "expected_entity_count": len(coverage.expected_ids),
+                    "covered_entity_count": len(coverage.covered_ids),
+                }
+                connection.execute(
+                    "UPDATE semantic_map_runs SET status = 'ready', payload = ?, completed_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ?",
+                    (json.dumps(result_payload, ensure_ascii=False), run_id),
+                )
+                self._record_change(connection, "semantic_map_run", run_id, "ready", result_payload)
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            self._log(
+                "semantic_ai_map",
+                "completed",
+                duration_ms=duration_ms,
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "run_id": run_id,
+                    **result_payload,
+                },
+            )
+            return {
+                "run_id": run_id,
+                "status": "ready",
+                "coverage": {
+                    "expected": len(coverage.expected_ids),
+                    "covered": len(coverage.covered_ids),
+                    "missing": [],
+                    "duplicates": [],
+                    "unexpected": [],
+                },
+                **result_payload,
+            }
+        except Exception as exc:
+            self._log(
+                "semantic_ai_map",
+                "failed",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "failure_stage": "coverage_validation"
+                    if isinstance(exc, SemanticCoverageError)
+                    else "persistence",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise
 
     def set_module_candidate_status(self, candidate_id: str, *, status: str, actor: str = "human") -> dict[str, Any]:
         """Confirm or reject one module candidate; only confirmed candidates can drive execution boundaries."""

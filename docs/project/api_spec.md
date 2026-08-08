@@ -7,7 +7,7 @@
 <!-- PRIMARY_SOURCES: backend/src/bridle/app.py, backend/src/bridle/features/*/controller.py, backend/src/bridle/features/system/*_controller.py, backend/src/bridle/features/workspace/files_controller.py, backend/src/bridle/schemas/common.py -->
 
 > **状态：** 当前源码事实基线
-> **最后更新：** 2026-08-02
+> **最后更新：** 2026-08-06
 
 ## 1. 契约元数据
 
@@ -40,8 +40,11 @@ SSE 事件使用递增 `id`、事件 `type` 和 JSON `data`。`types` 是逗号�
 | Method | Path | 请求 | 用途 |
 |---|---|---|---|
 | `GET` | `/api/v1/projects` | — | 列举已登记项目。 |
+| `POST` | `/api/v1/projects/pick-directory` | 空 JSON 对象 | 在后端所在机器打开系统目录选择框；返回 `picked + name + path` 或 `cancelled`，不登记项目。 |
 | `POST` | `/api/v1/projects/open` | `ProjectOpenSchema` | 打开或登记项目。 |
 | `POST` | `/api/v1/projects/{project_id}/rescan` | — | 重新扫描指定项目。 |
+
+`POST /api/v1/projects/pick-directory` 是用户控制时长的本机系统交互。前端调用该接口时不得沿用普通请求的 15 秒超时，必须等待用户选中目录、主动取消，或后端明确返回失败；该例外不改变其他 API 的默认超时。
 
 ### 2.3 Sessions
 

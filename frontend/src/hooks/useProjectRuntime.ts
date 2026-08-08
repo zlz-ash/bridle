@@ -39,6 +39,74 @@ type SubmitUiState = {
   error: ApiError | null;
 };
 
+const LAST_SESSION_STORAGE_KEY = 'bridle:last-session-by-project:v1';
+
+function readRememberedSessionId(projectId: string): string | null {
+  logTurnClientEvent({
+    action: 'session.preference.read',
+    status: 'started',
+    projectId,
+    sessionId: '',
+  });
+  try {
+    const raw = globalThis.localStorage.getItem(LAST_SESSION_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const sessionId = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)[projectId]
+      : null;
+    const remembered = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null;
+    logTurnClientEvent({
+      action: 'session.preference.read',
+      status: 'completed',
+      projectId,
+      sessionId: remembered ?? '',
+      reason: remembered ? 'found' : 'not_set',
+    });
+    return remembered;
+  } catch {
+    logTurnClientEvent({
+      action: 'session.preference.read',
+      status: 'failed',
+      projectId,
+      sessionId: '',
+      reason: 'storage_unavailable',
+    });
+    return null;
+  }
+}
+
+function rememberSession(projectId: string, sessionId: string): void {
+  logTurnClientEvent({
+    action: 'session.preference.write',
+    status: 'started',
+    projectId,
+    sessionId,
+  });
+  try {
+    const raw = globalThis.localStorage.getItem(LAST_SESSION_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const preferences = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? { ...(parsed as Record<string, unknown>) }
+      : {};
+    preferences[projectId] = sessionId;
+    globalThis.localStorage.setItem(LAST_SESSION_STORAGE_KEY, JSON.stringify(preferences));
+    logTurnClientEvent({
+      action: 'session.preference.write',
+      status: 'completed',
+      projectId,
+      sessionId,
+    });
+  } catch {
+    logTurnClientEvent({
+      action: 'session.preference.write',
+      status: 'failed',
+      projectId,
+      sessionId,
+      reason: 'storage_unavailable',
+    });
+  }
+}
+
 function createIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
   return `turn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -77,6 +145,22 @@ export function useProjectRuntime() {
     enabled: activeProject !== null,
     retry: false,
   });
+  useEffect(() => {
+    if (!activeProjectId || !sessionsQuery.isSuccess) return;
+    if (activeSession?.project_id === activeProjectId) return;
+
+    const projectSessions = (sessionsQuery.data ?? []).filter(
+      (session) => session.project_id === activeProjectId,
+    );
+    const rememberedSessionId = readRememberedSessionId(activeProjectId);
+    const nextSession = projectSessions.find((session) => session.id === rememberedSessionId)
+      ?? projectSessions[0]
+      ?? null;
+    setActiveSession(nextSession);
+    if (nextSession && nextSession.id !== rememberedSessionId) {
+      rememberSession(activeProjectId, nextSession.id);
+    }
+  }, [activeProjectId, activeSession, sessionsQuery.data, sessionsQuery.isSuccess]);
   const messagesQuery = useQuery({
     queryKey: ['project-messages', activeSessionId],
     queryFn: () => projectSessionsApi.messages(activeSession!.id),
@@ -148,6 +232,7 @@ export function useProjectRuntime() {
     mutationFn: () => projectSessionsApi.create(activeProject!.id),
     onSuccess: (session) => {
       setActiveSession(session);
+      rememberSession(session.project_id, session.id);
       void queryClient.invalidateQueries({ queryKey: ['project-sessions', session.project_id] });
     },
   });
@@ -231,8 +316,11 @@ export function useProjectRuntime() {
   };
   /** Select one history item; session ID input exits as the active shared conversation. */
   const selectSession = (sessionId: string) => {
-    const session = sessionsQuery.data?.find((item) => item.id === sessionId) ?? null;
+    const session = sessionsQuery.data?.find(
+      (item) => item.id === sessionId && item.project_id === activeProjectId,
+    ) ?? null;
     setActiveSession(session);
+    if (session) rememberSession(session.project_id, session.id);
   };
 
   const openProject = (path: string) => {

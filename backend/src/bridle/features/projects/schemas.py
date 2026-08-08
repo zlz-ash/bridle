@@ -14,6 +14,14 @@ class ProjectOpenSchema(BaseModel):
     path: str = Field(min_length=1, max_length=2000)
 
 
+class ProjectDirectoryPickSchema(BaseModel):
+    """Serialize a native directory preview without registering a project."""
+
+    status: Literal["picked", "cancelled"]
+    name: str | None = None
+    path: str | None = None
+
+
 class ProjectReadSchema(BaseModel):
     """Serialize one registered project; ORM/store input exits as frontend-safe state."""
 

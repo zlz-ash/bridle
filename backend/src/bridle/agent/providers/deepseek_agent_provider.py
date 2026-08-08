@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 
 from bridle.agent.context.template import ContextTemplateBuilder
@@ -525,6 +525,11 @@ class DeepSeekAgentProvider:
                         model=self._model,
                         tools=tools,
                         timeout_seconds=self._timeout_seconds,
+                        response_format=(
+                            {"type": "json_object"}
+                            if context.role == "mapping"
+                            else None
+                        ),
                     )
                 )
                 duration_ms = int((time.monotonic() - start) * 1000)
@@ -725,7 +730,11 @@ class DeepSeekAgentProvider:
                             "completed",
                             run_id=policy.run_id,
                             node_id=policy.node_id,
-                            detail={"error_code": exc.error_code},
+                            detail={
+                                "error_code": exc.error_code,
+                                "finish_reason": finish_reason,
+                                **exc.response_debug,
+                            },
                         )
                         continue
                     _validate_proposal(
@@ -903,6 +912,24 @@ def parse_proposal_content(content: str) -> AgentProposalSchema:
         ) from exc
     try:
         return _PROPOSAL_ADAPTER.validate_python(data)
+    except ValidationError as exc:
+        validation_errors = [
+            {
+                "location": list(error.get("loc", ())),
+                "type": str(error.get("type", "validation_error")),
+            }
+            for error in exc.errors(
+                include_url=False,
+                include_context=False,
+                include_input=False,
+            )[:20]
+        ]
+        raise DeepSeekProviderError(
+            "invalid_agent_proposal",
+            str(exc),
+            model_final_response_preview=preview_model_response(content),
+            response_debug={"validation_errors": validation_errors},
+        ) from exc
     except Exception as exc:
         raise DeepSeekProviderError(
             "invalid_agent_proposal",

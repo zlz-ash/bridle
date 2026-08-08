@@ -7,8 +7,15 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bridle.api.deps import get_db, get_map_scan_job_coordinator
+from bridle.api.errors import BridleError
+from bridle.features.projects.directory_picker import pick_project_directory
 from bridle.features.projects.scan_jobs import MapScanJobCoordinator
-from bridle.features.projects.schemas import MapScanJobSchema, ProjectListSchema, ProjectOpenSchema
+from bridle.features.projects.schemas import (
+    MapScanJobSchema,
+    ProjectDirectoryPickSchema,
+    ProjectListSchema,
+    ProjectOpenSchema,
+)
 from bridle.features.projects.service import ProjectService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -29,6 +36,28 @@ async def open_project(
     """Open a selected directory; request path input exits as registered project/map state."""
     project = await ProjectService.open_project(db, data.path)
     return project.model_dump(mode="json")
+
+
+@router.post("/pick-directory")
+async def pick_directory() -> dict:
+    """Open the local system picker; dialog output exits as an unpersisted preview."""
+    try:
+        selected = await pick_project_directory()
+    except Exception as exc:
+        raise BridleError(
+            code="directory_picker_unavailable",
+            message="Could not open the local folder picker",
+            status_code=503,
+            details={"error_type": type(exc).__name__},
+            resource="project",
+        ) from exc
+    if selected is None:
+        return ProjectDirectoryPickSchema(status="cancelled").model_dump(mode="json")
+    return ProjectDirectoryPickSchema(
+        status="picked",
+        name=selected.name or selected.anchor,
+        path=str(selected),
+    ).model_dump(mode="json")
 
 
 @router.post("/{project_id}/scan-jobs", status_code=202)

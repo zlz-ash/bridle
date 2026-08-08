@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../client';
-import { projectMapApi } from '../endpoints';
+import { projectMapApi, projectsApi } from '../endpoints';
 
-describe('projectMapApi interface contracts', () => {
+describe('API interface contracts', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -15,5 +15,15 @@ describe('projectMapApi interface contracts', () => {
     expect(get).toHaveBeenCalledWith('/projects/project-1/map/interface-contracts', {
       params: { status: 'confirmed' },
     });
+  });
+
+  it('lets the user control how long the system directory picker stays open', async () => {
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { status: 'cancelled', name: null, path: null },
+    });
+
+    await projectsApi.pickDirectory();
+
+    expect(post).toHaveBeenCalledWith('/projects/pick-directory', {}, { timeout: 0 });
   });
 });

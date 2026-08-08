@@ -355,6 +355,89 @@
         "local-verification"
       ]
     },
+    "b02-frontend-project-flow-tests": {
+      "argv": [
+        "node",
+        "--eval=-(()=>{const{spawnSync}=require('node:child_process');const targets=process.argv.slice(1).filter(value=>value!=='test').map(value=>value.replace(/^frontend\\//,''));const result=spawnSync(process.execPath,['node_modules/vitest/vitest.mjs','run',...targets],{cwd:'frontend',stdio:'inherit'});if(typeof result.status==='number'){process.exit(result.status)}process.exit(1)})()",
+        "test",
+        "frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+        "frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+        "frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+        "frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts",
+        "frontend/src/api/__tests__/interfaceContracts.test.ts"
+      ],
+      "dependencies": [],
+      "stages": [
+        "red-tests",
+        "green-tests",
+        "targeted-tests",
+        "local-verification"
+      ]
+    },
+    "b02-frontend-project-flow-typecheck": {
+      "argv": [
+        "node",
+        "--eval=-(()=>{const ts=require('./frontend/node_modules/typescript');const configPath='frontend/tsconfig.json';const config=ts.readConfigFile(configPath,ts.sys.readFile);if(config.error){process.stderr.write(ts.formatDiagnostics([config.error],{getCanonicalFileName:value=>value,getCurrentDirectory:ts.sys.getCurrentDirectory,getNewLine:()=>ts.sys.newLine}));process.exit(1)}const parsed=ts.parseJsonConfigFileContent(config.config,ts.sys,'frontend');const roots=process.argv.slice(1).filter(value=>value!=='check');const program=ts.createProgram({rootNames:roots,options:parsed.options,projectReferences:parsed.projectReferences});const diagnostics=ts.getPreEmitDiagnostics(program);if(diagnostics.length){process.stderr.write(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:value=>value,getCurrentDirectory:ts.sys.getCurrentDirectory,getNewLine:()=>ts.sys.newLine}));process.exit(1)}})()",
+        "check",
+        "frontend/src/vite-env.d.ts",
+        "frontend/src/api/endpoints.ts",
+        "frontend/src/api/__tests__/interfaceContracts.test.ts",
+        "frontend/src/components/WorkspaceSwitcher.tsx",
+        "frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+        "frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+        "frontend/src/components/surfaces/Header.tsx",
+        "frontend/src/components/surfaces/InputBar.tsx",
+        "frontend/src/hooks/useProjectRuntime.ts",
+        "frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+        "frontend/src/layout/ProjectAppShell.tsx",
+        "frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "frontend/src/lib/workspaceDirectoryPicker.ts",
+        "frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts"
+      ],
+      "dependencies": [],
+      "stages": [
+        "typecheck",
+        "local-verification"
+      ]
+    },
+    "b02-project-directory-backend-tests": {
+      "argv": [
+        "{python}",
+        "-m",
+        "pytest",
+        "-q",
+        "--basetemp=.ai-dev-runtime/pytest/b02-project-directory-backend-tests",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_pick_directory_returns_preview_without_registering_project",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_pick_directory_returns_cancelled_without_path",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_pick_directory_reports_unavailable_dialog",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_directory_picker_logs_started_and_completed_without_path",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_directory_picker_logs_cancelled_without_path",
+        "backend/tests/features/projects/test_directory_picker_api.py::test_directory_picker_logs_failed_without_path"
+      ],
+      "dependencies": [],
+      "stages": [
+        "red-tests",
+        "green-tests",
+        "targeted-tests",
+        "local-verification"
+      ]
+    },
+    "b02-project-directory-backend-lint": {
+      "argv": [
+        "ruff",
+        "check",
+        "backend/src/bridle/features/projects/controller.py",
+        "backend/src/bridle/features/projects/directory_picker.py",
+        "backend/src/bridle/features/projects/schemas.py",
+        "backend/tests/features/projects/test_directory_picker_api.py"
+      ],
+      "dependencies": [],
+      "stages": [
+        "lint",
+        "local-verification"
+      ]
+    },
     "b03-tool-authorization-tests": {
       "argv": [
         "{python}",

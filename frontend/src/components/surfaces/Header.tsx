@@ -35,6 +35,8 @@ export interface HeaderProps {
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomFit?: () => void;
+  projectControlsDisabled?: boolean;
+  projectControlsDisabledReason?: string;
   /** Optional workspace switcher slot (rendered between dot and stats). */
   workspaceSlot?: React.ReactNode;
   /** Destructive reset of Bridle runtime state for the active workspace. */
@@ -71,6 +73,8 @@ export function Header({
   onZoomIn,
   onZoomOut,
   onZoomFit,
+  projectControlsDisabled = false,
+  projectControlsDisabledReason,
   workspaceSlot,
   onReset,
   resetting = false,
@@ -206,13 +210,31 @@ export function Header({
           />
         </div>
         <div style={{ flex: 1 }} />
-        <IconButton label="Zoom out" size="sm" onClick={onZoomOut}>
+        <IconButton
+          label="Zoom out"
+          size="sm"
+          onClick={onZoomOut}
+          disabled={projectControlsDisabled}
+          title={projectControlsDisabledReason ?? 'Zoom out'}
+        >
           <ZoomOut />
         </IconButton>
-        <IconButton label="Zoom to fit" size="sm" onClick={onZoomFit}>
+        <IconButton
+          label="Zoom to fit"
+          size="sm"
+          onClick={onZoomFit}
+          disabled={projectControlsDisabled}
+          title={projectControlsDisabledReason ?? 'Zoom to fit'}
+        >
           <Maximize />
         </IconButton>
-        <IconButton label="Zoom in" size="sm" onClick={onZoomIn}>
+        <IconButton
+          label="Zoom in"
+          size="sm"
+          onClick={onZoomIn}
+          disabled={projectControlsDisabled}
+          title={projectControlsDisabledReason ?? 'Zoom in'}
+        >
           <ZoomIn />
         </IconButton>
         <div style={sepStyle} />
@@ -221,6 +243,8 @@ export function Header({
           size="sm"
           active={inspectorOpen}
           onClick={onToggleInspector}
+          disabled={projectControlsDisabled}
+          title={projectControlsDisabledReason ?? (inspectorOpen ? 'Collapse panel' : 'Open panel')}
         >
           {inspectorOpen ? <ChevronRight /> : <PanelRight />}
         </IconButton>

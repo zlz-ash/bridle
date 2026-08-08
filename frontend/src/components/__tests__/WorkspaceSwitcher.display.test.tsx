@@ -4,7 +4,7 @@ import { WorkspaceSwitcher } from '../WorkspaceSwitcher';
 import { LOCAL_BACKEND_ENTRY_PATH } from '../../lib/localWorkspaceDisplay';
 
 describe('WorkspaceSwitcher local path display', () => {
-  it('shows health workspace path in trigger and dropdown list for local entry', () => {
+  it('shows the project name in the trigger and keeps the path in the dropdown details', () => {
     const workspaces = [
       { id: 'local', name: 'local', path: 'D:\\Bridle-workspace' },
     ];
@@ -18,13 +18,14 @@ describe('WorkspaceSwitcher local path display', () => {
       />,
     );
 
-    expect(screen.getByTitle('Switch workspace').textContent).toContain('D:\\Bridle-workspace');
+    expect(screen.getByTitle('Switch workspace').textContent).toContain('local');
+    expect(screen.getByTitle('Switch workspace').textContent).not.toContain('D:\\Bridle-workspace');
 
     fireEvent.click(screen.getByTitle('Switch workspace'));
 
     const paths = screen.getAllByText('D:\\Bridle-workspace');
-    expect(paths).toHaveLength(2);
-    expect(document.querySelector('.ws-path')?.textContent).toBe('D:\\Bridle-workspace');
+    expect(paths).toHaveLength(1);
+    expect(document.querySelector('.ws-path')?.textContent).toBe('local');
     expect(document.querySelector('.ws-item-path')?.textContent).toBe('D:\\Bridle-workspace');
     expect(screen.queryByText(LOCAL_BACKEND_ENTRY_PATH)).toBeNull();
   });
@@ -43,6 +44,6 @@ describe('WorkspaceSwitcher local path display', () => {
       />,
     );
 
-    expect(screen.getByTitle('Switch workspace').textContent).toContain(LOCAL_BACKEND_ENTRY_PATH);
+    expect(screen.getByTitle('Switch workspace').textContent).toContain('local');
   });
 });

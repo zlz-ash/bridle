@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProgressivePlanMap, useProjectRuntime } from '../useProjectRuntime';
+import { logTurnClientEvent } from '../useTurnEvents';
 import { projectMapApi, projectSessionsApi, projectsApi } from '../../api/endpoints';
 import { ApiError, parseApiError } from '../../api/client';
 import type { ProjectRead, ProjectSession, Turn, TurnStatus } from '../../api/types';
@@ -134,6 +135,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+const LAST_SESSION_STORAGE_KEY = 'bridle:last-session-by-project:v1';
+
 async function activate(
   result: { current: ReturnType<typeof useProjectRuntime> },
   activeProject = project(),
@@ -148,6 +151,7 @@ async function activate(
 describe('useProjectRuntime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     vi.mocked(projectsApi.list).mockResolvedValue({ projects: [] });
     vi.mocked(projectSessionsApi.list).mockResolvedValue([]);
     vi.mocked(projectSessionsApi.messages).mockResolvedValue([]);
@@ -163,6 +167,100 @@ describe('useProjectRuntime', () => {
     expect(result.current.activeSession).toBeNull();
     expect(result.current.chatDisabled).toBe(true);
     expect(projectSessionsApi.listTurns).not.toHaveBeenCalled();
+  });
+
+  it('restores the remembered valid session for the selected project', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = session({ id: 'session-1', title: 'Newest' });
+    const remembered = session({
+      id: 'session-2',
+      title: 'Remembered',
+      updated_at: '2026-07-31T00:00:00Z',
+    });
+    const created = session({ id: 'session-3', title: 'Created' });
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project()] });
+    vi.mocked(projectSessionsApi.list).mockResolvedValue([first, remembered]);
+    vi.mocked(projectSessionsApi.create).mockResolvedValue(created);
+    localStorage.setItem(LAST_SESSION_STORAGE_KEY, JSON.stringify({
+      'project-1': 'session-2',
+    }));
+    const { result } = renderHook(() => useProjectRuntime(), { wrapper: wrapper(client) });
+    await waitFor(() => expect(result.current.projectsQuery.isSuccess).toBe(true));
+
+    act(() => result.current.selectProject('project-1'));
+
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('session-2'));
+    act(() => result.current.selectSession('session-1'));
+    expect(JSON.parse(localStorage.getItem(LAST_SESSION_STORAGE_KEY)!)).toEqual({
+      'project-1': 'session-1',
+    });
+
+    await act(async () => { await result.current.createSession(); });
+    expect(result.current.activeSession?.id).toBe('session-3');
+    expect(JSON.parse(localStorage.getItem(LAST_SESSION_STORAGE_KEY)!)).toEqual({
+      'project-1': 'session-3',
+    });
+  });
+
+  it('falls back safely without leaking remembered sessions across projects', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const projectA = project({ id: 'project-a', name: 'A', path: 'D:\\A' });
+    const projectB = project({ id: 'project-b', name: 'B', path: 'D:\\B' });
+    const projectC = project({ id: 'project-c', name: 'C', path: 'D:\\C' });
+    const sessionA = session({ id: 'session-a', project_id: 'project-a', project_path: 'D:\\A' });
+    const sessionB = session({ id: 'session-b', project_id: 'project-b', project_path: 'D:\\B' });
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [projectA, projectB, projectC] });
+    vi.mocked(projectSessionsApi.list).mockImplementation(async (projectId) => {
+      if (projectId === 'project-a') return [sessionA];
+      if (projectId === 'project-b') return [sessionB];
+      return [];
+    });
+    localStorage.setItem(LAST_SESSION_STORAGE_KEY, JSON.stringify({
+      'project-a': 'missing-session',
+      'project-b': 'session-b',
+    }));
+    const { result } = renderHook(() => useProjectRuntime(), { wrapper: wrapper(client) });
+    await waitFor(() => expect(result.current.projectsQuery.isSuccess).toBe(true));
+
+    act(() => result.current.selectProject('project-a'));
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('session-a'));
+
+    act(() => result.current.selectProject('project-b'));
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('session-b'));
+
+    act(() => result.current.selectProject('project-a'));
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('session-a'));
+
+    act(() => result.current.selectProject('project-c'));
+    await waitFor(() => expect(result.current.sessionsQuery.isSuccess).toBe(true));
+    expect(result.current.activeSession).toBeNull();
+  });
+
+  it('keeps session loading available and logs a sanitized storage read failure', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const fallback = session();
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project()] });
+    vi.mocked(projectSessionsApi.list).mockResolvedValue([fallback]);
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('D:\\private\\workspace secret-message');
+    });
+    const { result } = renderHook(() => useProjectRuntime(), { wrapper: wrapper(client) });
+    await waitFor(() => expect(result.current.projectsQuery.isSuccess).toBe(true));
+
+    act(() => result.current.selectProject('project-1'));
+
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('session-1'));
+    expect(logTurnClientEvent).toHaveBeenCalledWith({
+      action: 'session.preference.read',
+      status: 'failed',
+      projectId: 'project-1',
+      sessionId: '',
+      reason: 'storage_unavailable',
+    });
+    const serializedLogs = JSON.stringify(vi.mocked(logTurnClientEvent).mock.calls);
+    expect(serializedLogs).not.toContain('private');
+    expect(serializedLogs).not.toContain('secret-message');
+    getItem.mockRestore();
   });
 
   it('activates only after explicit open and creates a planning session', async () => {

@@ -468,6 +468,65 @@ def test_exit_after_ready_executes_the_described_plan_and_cleans_owned_processes
     assert state["failure_code"] is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows launcher contract")
+@pytest.mark.parametrize(
+    ("state_payload", "should_block"),
+    [
+        ({"status": "running", "launcher_pid": os.getpid()}, True),
+        ({"status": "running", "launcher_pid": 2_147_483_000}, False),
+        ("{not-json", False),
+    ],
+)
+def test_launcher_blocks_only_a_live_same_project_instance_before_starting_processes(
+    tmp_path: Path,
+    state_payload: dict[str, object] | str,
+    should_block: bool,
+) -> None:
+    root = tmp_path / "single-instance-project"
+    caller = tmp_path / "outside"
+    caller.mkdir()
+    staged = _stage_launcher_project(root)
+    previous_session = root / ".ai-dev-runtime" / "startup" / "previous-session"
+    previous_session.mkdir(parents=True)
+    state_file = previous_session / "state.json"
+    if isinstance(state_payload, str):
+        state_file.write_text(state_payload, encoding="utf-8")
+    else:
+        state_file.write_text(
+            json.dumps({
+                **state_payload,
+                "project_root": str(root),
+                "workspace": str(root),
+            }),
+            encoding="utf-8",
+        )
+
+    backend_port = _available_port()
+    frontend_port = _available_port()
+    while frontend_port == backend_port:
+        frontend_port = _available_port()
+    completed = _run_root_entry(
+        staged["entry"],
+        "-ValidateOnly",
+        "-NoBrowser",
+        "-BackendPort",
+        str(backend_port),
+        "-FrontendPort",
+        str(frontend_port),
+        cwd=caller,
+        env=staged["env"],
+        timeout=10,
+    )
+
+    if should_block:
+        assert completed.returncode == 1
+        assert "duplicate_launch_blocked" in completed.stdout + completed.stderr
+    else:
+        assert completed.returncode == 0, completed.stderr
+    assert not staged["backend_argv"].exists()
+    assert not staged["frontend_argv"].exists()
+
+
 def test_documentation_and_pipeline_make_one_click_start_reproducible() -> None:
     readme = _read(REPO_ROOT / "README.md")
     runbook = _read(REPO_ROOT / "docs" / "project" / "runbook.md")

@@ -19,7 +19,6 @@ from bridle.agent.providers.errors import UpstreamProviderError
 from bridle.logging.jsonl import log_event
 
 _MAX_ATTEMPTS = 3
-_ELAPSED_BUDGET_SECONDS = 30.0
 _BACKOFF_BASE_SECONDS = 0.5
 _BACKOFF_CAP_SECONDS = 8.0
 _RETRY_AFTER_MAX_SECONDS = 300.0
@@ -34,6 +33,7 @@ class OpenAICompatibleClient(Protocol):
         model: str,
         tools: list[dict] | None = None,
         timeout_seconds: float,
+        response_format: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         ...
 
@@ -74,10 +74,13 @@ class HttpOpenAICompatibleClient:
         model: str,
         tools: list[dict] | None = None,
         timeout_seconds: float,
+        response_format: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"model": model, "messages": messages}
         if tools:
             body["tools"] = tools
+        if response_format is not None:
+            body["response_format"] = dict(response_format)
         payload = json.dumps(body).encode("utf-8")
         url = f"{self._base_url}/chat/completions"
         logical_request_id = uuid4().hex
@@ -87,14 +90,16 @@ class HttpOpenAICompatibleClient:
             "X-Request-ID": logical_request_id,
         }
         started = self._clock()
+        elapsed_budget_seconds = max(1.0, float(timeout_seconds))
 
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             await self._wait_for_endpoint_limit(
                 started=started,
                 attempt=attempt,
                 request_id=logical_request_id,
+                elapsed_budget_seconds=elapsed_budget_seconds,
             )
-            remaining = _ELAPSED_BUDGET_SECONDS - (self._clock() - started)
+            remaining = elapsed_budget_seconds - (self._clock() - started)
             if remaining <= 0:
                 _log_attempt(
                     attempt=attempt,
@@ -117,7 +122,7 @@ class HttpOpenAICompatibleClient:
                     url,
                     content=payload,
                     headers=headers,
-                    timeout=httpx.Timeout(min(float(timeout_seconds), remaining)),
+                    timeout=httpx.Timeout(remaining),
                 )
             except asyncio.CancelledError:
                 _log_attempt(
@@ -139,7 +144,12 @@ class HttpOpenAICompatibleClient:
                     retryable=True,
                     error_code=type(exc).__name__,
                 )
-                if not self._can_retry(started, attempt, delay):
+                if not self._can_retry(
+                    started,
+                    attempt,
+                    delay,
+                    elapsed_budget_seconds,
+                ):
                     raise self._error(
                         code="provider_connection_error",
                         upstream_status=None,
@@ -224,7 +234,12 @@ class HttpOpenAICompatibleClient:
                 retryable=retryable,
                 error_code=code,
             )
-            if not retryable or not self._can_retry(started, attempt, delay):
+            if not retryable or not self._can_retry(
+                started,
+                attempt,
+                delay,
+                elapsed_budget_seconds,
+            ):
                 raise self._error(
                     code=code,
                     upstream_status=response.status_code,
@@ -238,10 +253,16 @@ class HttpOpenAICompatibleClient:
 
         raise AssertionError("unreachable retry loop")
 
-    def _can_retry(self, started: float, attempt: int, delay: float) -> bool:
+    def _can_retry(
+        self,
+        started: float,
+        attempt: int,
+        delay: float,
+        elapsed_budget_seconds: float,
+    ) -> bool:
         if attempt >= _MAX_ATTEMPTS:
             return False
-        return self._clock() - started + delay <= _ELAPSED_BUDGET_SECONDS
+        return self._clock() - started + delay <= elapsed_budget_seconds
 
     def _jitter(self, attempt: int) -> float:
         ceiling = min(
@@ -278,12 +299,13 @@ class HttpOpenAICompatibleClient:
         started: float,
         attempt: int,
         request_id: str,
+        elapsed_budget_seconds: float,
     ) -> None:
         while True:
             delay = _ENDPOINT_LIMIT_DEADLINES.get(self._endpoint_key, 0.0) - self._clock()
             if delay <= 0:
                 return
-            if self._clock() - started + delay > _ELAPSED_BUDGET_SECONDS:
+            if self._clock() - started + delay > elapsed_budget_seconds:
                 _log_attempt(
                     attempt=attempt,
                     backoff=delay,

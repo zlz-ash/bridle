@@ -1,16 +1,16 @@
 {
   "contract_binding": {
-    "analysis_hash": "7da062284089164dbd68a4a54b90d42acc0b8b3b90cedd47178043a99ad3a32c",
-    "binding_hash": "b490bf8d5ec6d427a301d66dcfc8e08c52c665a378ff11de613e0eae3b38926d",
-    "candidate_hash": "adbe75239a750598db6615960f3beec9d3db78f612d8c07defa62c4b5bfaa5bd",
-    "confirmation_checkpoint": "e2a4cc37aff8f70b27d8e852a95426abb98752cf9e4021a3acde830ea2559e72",
-    "confirmation_ref": "ash-message-2026-07-21-real-api-readiness-shared-confirmation-v1",
-    "default_profile_hash": null,
+    "schema_version": 1,
     "kind": "pipeline-contract-binding",
-    "profile_hash": "b80146c50fa0bed3005406929efb95ab3901b70ffe03169252e99d88adf6fd70",
-    "profile_receipt_hash": "93e5ae486a2a940daea701b8d9ebc326dea7c3ca0bfa9aa133b8c539df764168",
-    "requirements_receipt_hash": "ebcb887acb8978034f1afce274518dd734bc2e9f51b34eea5c9c8fdd679a4490",
-    "schema_version": 1
+    "candidate_hash": "89827bd8a7712735cd22ffd8dd2102d5277bd7d9a7d50dfbbd93afadedc8cf19",
+    "analysis_hash": "2741deadc879c91a608ee00cbc9abb74eff54086418e7c2ed490671e8066c562",
+    "confirmation_checkpoint": "1ab7052d3a255327e9043023390452b8981126185f7555fd596eb5c69241d8a4",
+    "confirmation_ref": "user:2026-08-07:start-after-updated-profile",
+    "requirements_receipt_hash": "90cc243718281651c85c009504ed579c8ccbedc0eda71abdef74ccf85e58f240",
+    "profile_hash": "23c5d8e72f3ef866614f2347beda8627c9d51b8694fdc03fdd8fcb5a8652eb91",
+    "default_profile_hash": null,
+    "profile_receipt_hash": "dc2e1af824992daa2103126607cf7e9bfcd59d1c840d1d6ff9bfbf3a94d89d4b",
+    "binding_hash": "09821e3425f2cdd6c54d28150a47a1ccb29aadccca246c308afab44132422f8f"
   },
   "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
   "impact_fingerprint": "619715f1b9e3a15b86e6762c3f0ffe13e41b1ed3e7dc8c06d24d80e4da3c1f37",
@@ -293,6 +293,6 @@
     "name": "Bridle 真实 API 就绪整改",
     "purpose": "按 2026-07-20 真实 API 就绪审计完成全部 26 项整改，使 open→scan→chat→tool→child→result→local trace 主链在失败、取消、重启和恢复场景下都返回真实、持久、可解释的状态。"
   },
-  "requirements_baseline_hash": "f019c0d6bacb27187b52afdc7f83efb7687848ee2db5e85fb448e9a120c7d0a1",
+  "requirements_baseline_hash": "1b293bf47999a34a186cc2f054f4593579b8ff9d5efb7d5844646db7335cb148",
   "schema_version": 1
 }

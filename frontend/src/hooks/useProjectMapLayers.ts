@@ -365,6 +365,7 @@ export function useProjectMapLayers(projectId: string | null) {
     blindSpots,
     boundaries,
     moduleCandidates,
+    moduleEdges: moduleCandidatesQuery.data?.edges ?? [],
     confirmedModuleCandidates: moduleCandidates.filter((item) => item.status === 'confirmed'),
     moduleInterfaceCandidates,
     interfaceContracts,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,11 @@ class MapScanJobCoordinator:
         *,
         owner_instance_id: str,
         facade: LoggingFacade | None = None,
+        mapping_runner: Callable[[Path, str], Awaitable[None]] | None = None,
     ) -> None:
         self.owner_instance_id = owner_instance_id
         self._facade = facade or get_logging_facade()
+        self._mapping_runner = mapping_runner
         self._tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._cancel_events: dict[tuple[str, str], threading.Event] = {}
         self._projects: dict[tuple[str, str], tuple[Path, str]] = {}
@@ -180,6 +183,8 @@ class MapScanJobCoordinator:
         key = self._key(root, job_id)
         store = self._store(root, project_id)
         started = time.perf_counter()
+        result: dict[str, Any] | None = None
+        failure_phase = "failed"
         try:
             claimed = await asyncio.to_thread(
                 store.claim_map_scan_job,
@@ -196,6 +201,34 @@ class MapScanJobCoordinator:
                     job_id,
                     cancel_event,
                 )
+                if (
+                    result.get("scan_status") == "structure_ready"
+                    and self._mapping_runner is not None
+                ):
+                    ai_progress = {
+                        **dict(result.get("progress") or {}),
+                        "stage": "provider",
+                    }
+                    ai_job = await asyncio.to_thread(
+                        store.update_map_scan_job_progress,
+                        job_id,
+                        owner_instance_id=self.owner_instance_id,
+                        phase="ai_analysis",
+                        progress=ai_progress,
+                        scan_status=str(result.get("scan_status") or "ready"),
+                        entity_count=int(result.get("entity_count") or 0),
+                    )
+                    failure_phase = "ai_analysis"
+                    self._log("progress", ai_job)
+                    await self._run_mapping(root, project_id, cancel_event)
+                if result.get("scan_status") == "structure_ready":
+                    failure_phase = "semantic"
+                    result = await asyncio.to_thread(
+                        self._execute_semantic_scan,
+                        store,
+                        job_id,
+                        cancel_event,
+                    )
             except MapScanCancelled:
                 terminal = await asyncio.to_thread(
                     store.finish_map_scan_job,
@@ -207,16 +240,48 @@ class MapScanJobCoordinator:
                 )
             except Exception as exc:
                 api_error = getattr(exc, "api_error", None)
-                error_code = getattr(api_error, "code", None) or "map_scan_failed"
+                upstream_error_code = getattr(api_error, "code", None)
+                error_code = (
+                    "ai_mapping_failed"
+                    if failure_phase == "ai_analysis"
+                    else upstream_error_code or "map_scan_failed"
+                )
+                self._facade.info_event(
+                    "project_map_scan_job",
+                    "exception",
+                    project_id=project_id,
+                    detail={
+                        "job_id": job_id,
+                        "phase": failure_phase,
+                        "error_type": type(exc).__name__,
+                        "upstream_error_code": upstream_error_code,
+                    },
+                )
                 terminal = await asyncio.to_thread(
                     store.finish_map_scan_job,
                     job_id,
                     owner_instance_id=self.owner_instance_id,
                     status="failed",
-                    phase="failed",
+                    phase=failure_phase,
+                    scan_status=(
+                        str(result.get("scan_status") or "ready")
+                        if result is not None and failure_phase == "ai_analysis"
+                        else None
+                    ),
+                    entity_count=(
+                        int(result.get("entity_count") or 0)
+                        if result is not None and failure_phase == "ai_analysis"
+                        else None
+                    ),
                     error_code=error_code,
+                    progress=(
+                        dict(result.get("progress") or {})
+                        if result is not None and failure_phase == "ai_analysis"
+                        else None
+                    ),
                 )
             else:
+                assert result is not None
                 failed = result.get("scan_status") == "failed"
                 terminal = await asyncio.to_thread(
                     store.finish_map_scan_job,
@@ -238,6 +303,31 @@ class MapScanJobCoordinator:
             self._tasks.pop(key, None)
             self._cancel_events.pop(key, None)
             self._projects.pop(key, None)
+
+    async def _run_mapping(
+        self,
+        root: Path,
+        project_id: str,
+        cancel_event: threading.Event,
+    ) -> None:
+        if self._mapping_runner is None:
+            return
+        if cancel_event.is_set():
+            raise MapScanCancelled("map_scan_cancelled")
+        task = asyncio.create_task(
+            self._mapping_runner(root, project_id),
+            name=f"project-map-ai:{project_id}",
+        )
+        try:
+            while not task.done():
+                if cancel_event.is_set():
+                    raise MapScanCancelled("map_scan_cancelled")
+                await asyncio.wait((task,), timeout=0.05)
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     def _execute_scan(
         self,
@@ -275,17 +365,55 @@ class MapScanJobCoordinator:
         )
         if structure.get("scan_status") != "structure_ready":
             return structure
+        with store._connect() as connection:
+            remaining = store._open_blind_spot_count(connection)
+        return {
+            **structure,
+            "entity_count": store._count("code_entities"),
+            "progress": {"processed": 0, "remaining": remaining},
+        }
+
+    def _execute_semantic_scan(
+        self,
+        store: ProjectPlanStore,
+        job_id: str,
+        cancel_event: threading.Event,
+    ) -> dict[str, Any]:
+        with store.map_scan_job_write_fence(
+            job_id=job_id,
+            owner_instance_id=self.owner_instance_id,
+        ):
+            return self._execute_owned_semantic_scan(store, job_id, cancel_event)
+
+    def _execute_owned_semantic_scan(
+        self,
+        store: ProjectPlanStore,
+        job_id: str,
+        cancel_event: threading.Event,
+    ) -> dict[str, Any]:
+        def update(detail: dict[str, Any]) -> None:
+            job = store.update_map_scan_job_progress(
+                job_id,
+                owner_instance_id=self.owner_instance_id,
+                phase="semantic",
+                progress=detail,
+                scan_status=store.readiness()["scan_status"],
+                entity_count=store._count("code_entities"),
+            )
+            if job["status"] in {"running", "cancelling"}:
+                self._log("progress", job)
+
         store.update_map_scan_job_progress(
             job_id,
             owner_instance_id=self.owner_instance_id,
             phase="semantic",
             progress={"processed": 0},
             scan_status="structure_ready",
-            entity_count=int(structure.get("entity_count") or 0),
+            entity_count=store._count("code_entities"),
         )
         semantic = store.run_semantic_scan(
             cancel_requested=cancel_event.is_set,
-            progress=lambda detail: update("semantic", detail),
+            progress=update,
         )
         return {
             **semantic,

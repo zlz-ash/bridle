@@ -354,7 +354,7 @@ class TestAgentProviderFactory:
         self._clean_env(monkeypatch)
         cfg = AgentProviderFactory.get_config()
         assert cfg["deepseek_strict_tools"] is False
-        assert cfg["deepseek_max_wall_seconds"] == 300.0
+        assert cfg["deepseek_max_wall_seconds"] == 900.0
 
     def test_strict_tools_cannot_be_enabled(self, monkeypatch) -> None:
         from bridle.agent.providers.agent_provider import (

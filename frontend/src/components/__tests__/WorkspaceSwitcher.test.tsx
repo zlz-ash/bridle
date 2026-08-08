@@ -39,7 +39,7 @@ describe('WorkspaceSwitcher directory flow', () => {
     await waitFor(() => {
       expect(pickSpy).toHaveBeenCalledTimes(1);
     });
-    expect(await screen.findByDisplayValue('bridle-workspace')).toBeTruthy();
+    expect(await screen.findByText('bridle-workspace')).toBeTruthy();
   });
 
   it('creates workspace from picked directory with full path', async () => {
@@ -61,7 +61,7 @@ describe('WorkspaceSwitcher directory flow', () => {
 
     openMenu();
     fireEvent.click(screen.getByRole('button', { name: /new workspace from local folder/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /^create workspace$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^open project$/i }));
 
     expect(onCreate).toHaveBeenCalledWith({ name: 'demo-ws', path: 'D:/work/demo-ws' });
   });
@@ -159,8 +159,8 @@ describe('WorkspaceSwitcher directory flow', () => {
     expect(pickSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('shows unsupported message and restores button when modern picker cannot resolve path', async () => {
-    vi.spyOn(picker, 'pickWorkspaceDirectory').mockResolvedValue({ status: 'unsupported' });
+  it('shows an actionable error and restores the button when the local picker fails', async () => {
+    vi.spyOn(picker, 'pickWorkspaceDirectory').mockRejectedValue(new Error('desktop session unavailable'));
     const onCreate = vi.fn();
 
     render(
@@ -175,9 +175,9 @@ describe('WorkspaceSwitcher directory flow', () => {
     openMenu();
     fireEvent.click(screen.getByRole('button', { name: /new workspace from local folder/i }));
 
-    expect(await screen.findByText(/does not support persisting local folder workspaces/i)).toBeTruthy();
+    expect(await screen.findByText(/could not open the local folder picker/i)).toBeTruthy();
     expect(onCreate).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: /^create workspace$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^open project$/i })).toBeNull();
     expect(screen.getByRole('button', { name: /new workspace from local folder/i }).hasAttribute('disabled')).toBe(false);
   });
 });

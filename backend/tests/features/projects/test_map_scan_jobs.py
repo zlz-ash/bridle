@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 import time
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import bridle.agent.runtime.gateway as gateway_module
 from bridle.agent.runtime.project_map_agent import ProjectRuntimeShutdownError
+from bridle.agent.runtime.schemas import MappingProposalSchema
 from bridle.api.errors import ConflictError
 from bridle.features.project_map.service import ProjectMapService
 from bridle.features.project_map.store import MapScanCancelled, ProjectPlanStore
@@ -28,6 +30,12 @@ class _RecordingFacade:
         self.events: list[tuple[str, str, dict[str, Any]]] = []
 
     def info_event(self, action: str, status: str, **fields: Any) -> None:
+        self.events.append((action, status, fields))
+
+    def warn_event(self, action: str, status: str, **fields: Any) -> None:
+        self.events.append((action, status, fields))
+
+    def error_event(self, action: str, status: str, **fields: Any) -> None:
         self.events.append((action, status, fields))
 
 
@@ -304,6 +312,331 @@ async def test_interrupted_job_fences_late_worker_writes_and_retry_completes(
     )
     assert completed["retry_of_job_id"] == created["job_id"]
     await restarted.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scan_mapping_pages_all_facts_then_uses_token_bounded_recursive_ai_merge(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "token-bounded-ai-map")
+    project_id = "project-token-bounded-ai-map"
+    store = ProjectPlanStore(root, project_id=project_id)
+    store.ensure_schema()
+    with store._connect() as connection:
+        connection.execute("DELETE FROM code_entities")
+        for index in range(244):
+            entity_id = f"entity-{index:03d}"
+            connection.execute(
+                "INSERT INTO code_entities(id, path, kind, name, parent_id, payload) "
+                "VALUES (?, ?, 'function', ?, NULL, ?)",
+                (
+                    entity_id,
+                    f"pkg/file_{index:03d}.py::symbol_{index:03d}",
+                    f"symbol_{index:03d}",
+                    json.dumps(
+                        {
+                            "signature": f"symbol_{index:03d}()",
+                            "docstring": "indexed semantic fact " * 8,
+                            "start_line": index * 3 + 1,
+                            "end_line": index * 3 + 2,
+                        }
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO map_blind_spots(id, kind, file_path, range, detail, source, status) "
+                "VALUES (?, 'dynamic_reference', ?, '{}', '{}', 'static', 'open')",
+                (f"blind-{index:03d}", f"pkg/file_{index:03d}.py"),
+            )
+
+    page_state = {
+        "entities_complete": False,
+        "relations_complete": False,
+        "blind_spots_complete": False,
+    }
+    original_entities = ProjectPlanStore.list_code_entities
+    original_relations = ProjectPlanStore.list_code_relations
+    original_blind_spots = ProjectPlanStore.list_blind_spots
+
+    def tracked_entities(self: ProjectPlanStore, *, cursor=None, limit=50):
+        page = original_entities(self, cursor=cursor, limit=limit)
+        if page["next_cursor"] is None:
+            page_state["entities_complete"] = True
+        return page
+
+    def tracked_relations(self: ProjectPlanStore, *, cursor=None, limit=50, kinds=None):
+        page = original_relations(self, cursor=cursor, limit=limit, kinds=kinds)
+        if page["next_cursor"] is None:
+            page_state["relations_complete"] = True
+        return page
+
+    def tracked_blind_spots(self: ProjectPlanStore, *, cursor=None, limit=50):
+        page = original_blind_spots(self, cursor=cursor, limit=limit)
+        if page["next_cursor"] is None:
+            page_state["blind_spots_complete"] = True
+        return page
+
+    monkeypatch.setattr(ProjectPlanStore, "list_code_entities", tracked_entities)
+    monkeypatch.setattr(ProjectPlanStore, "list_code_relations", tracked_relations)
+    monkeypatch.setattr(ProjectPlanStore, "list_blind_spots", tracked_blind_spots)
+
+    class MappingProvider:
+        name = "recording-semantic-mapper"
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def generate(self, context: object) -> MappingProposalSchema:
+            assert page_state == {
+                "entities_complete": True,
+                "relations_complete": True,
+                "blind_spots_complete": True,
+            }
+            semantic_batch = dict(context.accessible_context["semantic_batch"])
+            self.calls.append(semantic_batch)
+            entity_ids = list(dict.fromkeys(semantic_batch["entity_ids"]))
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="Merged the complete token-bounded semantic batch.",
+                module_groups=[
+                    {
+                        "module_id": "ai-project",
+                        "name": "AI project",
+                        "member_ids": entity_ids,
+                        "evidence_entity_ids": [entity_ids[0]],
+                        "confidence": 0.9,
+                    }
+                ],
+            )
+
+    provider = MappingProvider()
+
+    class MappingProviderFactory:
+        def create(self, context=None, *, budget_override=None, tool_registry=None):
+            del context, budget_override, tool_registry
+            return provider
+
+        def create_memory_optimizer(self):
+            async def optimize(summary: str, evicted: list[dict[str, Any]]) -> str:
+                del evicted
+                return summary
+
+            return optimize
+
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace / "token-bounded-ai-map-app",
+        provider_factory=MappingProviderFactory(),
+    )
+    monkeypatch.setenv("BRIDLE_AGENT_CONTEXT_TOKENS", "4096")
+
+    await app.state.run_scan_mapping(root, project_id)
+
+    assert len(provider.calls) > 1
+    assert all(
+        int(call["payload_token_count"]) <= int(call["available_tokens"])
+        for call in provider.calls
+    )
+    ai_candidates = [
+        item
+        for item in ProjectPlanStore.open_existing(root).list_module_candidates()["items"]
+        if item["source"] == "ai" and item["status"] == "candidate"
+    ]
+    covered = [entity_id for item in ai_candidates for entity_id in item["member_entity_ids"]]
+    assert sorted(covered) == [f"entity-{index:03d}" for index in range(244)]
+    assert len(covered) == len(set(covered))
+    attached_blind_spots = [
+        str(spot["id"])
+        for call in provider.calls
+        for spot in dict(call.get("payload") or {}).get("blind_spots", [])
+    ]
+    assert sorted(attached_blind_spots) == [f"blind-{index:03d}" for index in range(244)]
+    assert len(attached_blind_spots) == len(set(attached_blind_spots))
+
+
+@pytest.mark.asyncio
+async def test_scan_job_fails_without_persisting_ai_map_when_ai_omits_an_entity(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "ai-map-coverage-failure")
+    project_id = "project-ai-map-coverage-failure"
+    store = ProjectPlanStore(root, project_id=project_id)
+    store.ensure_schema()
+    with store._connect() as connection:
+        connection.execute("DELETE FROM code_entities")
+        for index in range(3):
+            connection.execute(
+                "INSERT INTO code_entities(id, path, kind, name, parent_id, payload) "
+                "VALUES (?, ?, 'function', ?, NULL, '{}')",
+                (f"entity-{index}", f"pkg/main.py::symbol_{index}", f"symbol_{index}"),
+            )
+
+    def preserve_structure(self: ProjectPlanStore, *, cancel_requested=None, progress=None):
+        del self, cancel_requested, progress
+        return {"scan_status": "structure_ready", "entity_count": 3}
+
+    def preserve_semantic(self: ProjectPlanStore, *, executor=None, cancel_requested=None, progress=None):
+        del self, executor, cancel_requested, progress
+        return {"scan_status": "ready", "can_chat": True, "can_edit_plan": True}
+
+    monkeypatch.setattr(ProjectPlanStore, "rescan", preserve_structure)
+    monkeypatch.setattr(ProjectPlanStore, "run_semantic_scan", preserve_semantic)
+
+    class IncompleteProvider:
+        name = "incomplete-semantic-mapper"
+
+        async def generate(self, context: object) -> MappingProposalSchema:
+            semantic_batch = context.accessible_context["semantic_batch"]
+            entity_ids = list(semantic_batch["entity_ids"])
+            assert [
+                spot["id"] for spot in semantic_batch["payload"].get("blind_spots", [])
+            ] == ["blind-main"]
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="Intentionally incomplete test proposal.",
+                module_groups=[
+                    {
+                        "module_id": "incomplete",
+                        "name": "Incomplete",
+                        "member_ids": entity_ids[:-1],
+                        "evidence_entity_ids": [entity_ids[0]],
+                        "confidence": 0.5,
+                    }
+                ],
+            )
+
+    class IncompleteProviderFactory:
+        def create(self, context=None, *, budget_override=None, tool_registry=None):
+            del context, budget_override, tool_registry
+            return IncompleteProvider()
+
+        def create_memory_optimizer(self):
+            async def optimize(summary: str, evicted: list[dict[str, Any]]) -> str:
+                del evicted
+                return summary
+
+            return optimize
+
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace / "ai-map-coverage-failure-app",
+        provider_factory=IncompleteProviderFactory(),
+    )
+    coordinator = app.state.map_scan_job_coordinator
+    created = await coordinator.start(root, project_id)
+    failed = await _wait_for_status(coordinator, root, project_id, created["job_id"], {"failed"})
+
+    assert failed["status"] == "failed"
+    assert failed["phase"] == "ai_analysis"
+    assert failed["error_code"] == "ai_mapping_failed"
+    assert not any(
+        item["source"] == "ai"
+        for item in ProjectPlanStore.open_existing(root).list_module_candidates()["items"]
+    )
+    await coordinator.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scan_job_runs_ai_before_routing_only_unresolved_blind_spots_to_review(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "ai-before-review-routing")
+    project_id = "project-ai-before-review-routing"
+    store = ProjectPlanStore(root, project_id=project_id)
+    store.ensure_schema()
+    with store._connect() as connection:
+        connection.execute("DELETE FROM code_entities")
+        connection.execute(
+            "INSERT INTO code_entities(id, path, kind, name, parent_id, payload) "
+            "VALUES ('entity-main', 'main.py', 'file', 'main.py', NULL, '{}')"
+        )
+        connection.execute(
+            "INSERT INTO map_blind_spots(id, kind, file_path, range, detail, source, status) "
+            "VALUES ('blind-main', 'dynamic_reference', 'main.py', '{}', '{}', 'static', 'open')"
+        )
+        store._set_map_status(connection, "structure_ready", reason="test_structure_ready")
+        store._set_metadata(connection, "semantic_scan_status", "pending")
+
+    def preserve_structure(self: ProjectPlanStore, *, cancel_requested=None, progress=None):
+        del self, cancel_requested, progress
+        return {"scan_status": "structure_ready", "entity_count": 1}
+
+    monkeypatch.setattr(ProjectPlanStore, "rescan", preserve_structure)
+
+    class ResolvingProvider:
+        name = "resolving-semantic-mapper"
+
+        async def generate(self, context: object) -> MappingProposalSchema:
+            entity_ids = list(context.accessible_context["semantic_batch"]["entity_ids"])
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="Resolved the blind spot from indexed evidence.",
+                module_groups=[
+                    {
+                        "module_id": "main",
+                        "name": "Main",
+                        "member_ids": entity_ids,
+                        "evidence_entity_ids": entity_ids,
+                        "confidence": 0.9,
+                    }
+                ],
+                inferences=[
+                    {
+                        "source_id": "entity-main",
+                        "summary": "The dynamic reference belongs to the main module.",
+                        "evidence_entity_ids": ["entity-main"],
+                        "confidence": 0.85,
+                        "blind_spot_id": "blind-main",
+                    }
+                ],
+            )
+
+    class ResolvingProviderFactory:
+        def create(self, context=None, *, budget_override=None, tool_registry=None):
+            del context, budget_override, tool_registry
+            return ResolvingProvider()
+
+        def create_memory_optimizer(self):
+            async def optimize(summary: str, evicted: list[dict[str, Any]]) -> str:
+                del evicted
+                return summary
+
+            return optimize
+
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace / "ai-before-review-routing-app",
+        provider_factory=ResolvingProviderFactory(),
+    )
+    coordinator = app.state.map_scan_job_coordinator
+    created = await coordinator.start(root, project_id)
+    completed = await _wait_for_status(
+        coordinator,
+        root,
+        project_id,
+        created["job_id"],
+        {"completed"},
+    )
+
+    reopened = ProjectPlanStore.open_existing(root)
+    with reopened._connect() as connection:
+        blind_status = connection.execute(
+            "SELECT status FROM map_blind_spots WHERE id = 'blind-main'"
+        ).fetchone()[0]
+        review_count = int(connection.execute("SELECT COUNT(*) FROM map_objections").fetchone()[0])
+    assert completed["scan_status"] == "ready"
+    assert blind_status == "resolved"
+    assert review_count == 0
+    await coordinator.shutdown()
 
 
 def test_map_scan_job_store_persists_authoritative_lifecycle(test_workspace: Path) -> None:
@@ -922,3 +1255,129 @@ async def test_retry_creates_new_attempt_without_mutating_failed_job(
     assert retried["attempt"] == 2
     assert original["status"] == "failed"
     assert original["attempt"] == 1
+
+
+@pytest.mark.asyncio
+async def test_scan_job_waits_for_ai_mapping_before_completing(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "waits-for-ai-mapping")
+    recorder = _RecordingFacade()
+    mapping_started = asyncio.Event()
+    allow_mapping_to_finish = asyncio.Event()
+    mapping_calls: list[tuple[Path, str]] = []
+
+    async def run_mapping(project_root: Path, project_id: str) -> None:
+        mapping_calls.append((project_root, project_id))
+        mapping_started.set()
+        await allow_mapping_to_finish.wait()
+
+    def static_scan_succeeds(
+        _self: MapScanJobCoordinator,
+        _store: ProjectPlanStore,
+        _job_id: str,
+        _cancel_event: threading.Event,
+    ) -> dict[str, Any]:
+        return {
+            "scan_status": "ready",
+            "entity_count": 1,
+            "progress": {"processed": 1, "remaining": 0},
+        }
+
+    monkeypatch.setattr(MapScanJobCoordinator, "_execute_scan", static_scan_succeeds)
+
+    coordinator = MapScanJobCoordinator(
+        owner_instance_id="app-ai-wait",
+        facade=recorder,
+        mapping_runner=run_mapping,
+    )
+    started = await coordinator.start(root, "project-ai-wait")
+
+    try:
+        await asyncio.wait_for(mapping_started.wait(), timeout=2.0)
+    except TimeoutError:
+        pytest.fail(f"mapping runner did not start; events={recorder.events!r}")
+    during_mapping = await coordinator.status(
+        root,
+        "project-ai-wait",
+        started["job_id"],
+    )
+
+    assert during_mapping["status"] == "running"
+    assert during_mapping["phase"] == "ai_analysis"
+    assert during_mapping["scan_status"] == "ready"
+    assert during_mapping["entity_count"] > 0
+    assert mapping_calls == [(root, "project-ai-wait")]
+    assert not any(
+        action == "project_map_scan_job" and status == "completed"
+        for action, status, _fields in recorder.events
+    )
+
+    allow_mapping_to_finish.set()
+    completed = await _wait_for_status(
+        coordinator,
+        root,
+        "project-ai-wait",
+        started["job_id"],
+        {"completed"},
+    )
+
+    assert completed["phase"] == "completed"
+    progress_phases = [
+        fields["detail"]["phase"]
+        for action, status, fields in recorder.events
+        if action == "project_map_scan_job" and status == "progress"
+    ]
+    assert "ai_analysis" in progress_phases
+    await coordinator.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scan_job_ai_failure_preserves_static_semantic_map(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "ai-failure-keeps-map")
+    recorder = _RecordingFacade()
+
+    async def fail_mapping(_project_root: Path, _project_id: str) -> None:
+        raise RuntimeError("provider_unavailable")
+
+    def static_scan_succeeds(
+        _self: MapScanJobCoordinator,
+        _store: ProjectPlanStore,
+        _job_id: str,
+        _cancel_event: threading.Event,
+    ) -> dict[str, Any]:
+        return {
+            "scan_status": "ready",
+            "entity_count": 1,
+            "progress": {"processed": 1, "remaining": 0},
+        }
+
+    monkeypatch.setattr(MapScanJobCoordinator, "_execute_scan", static_scan_succeeds)
+
+    coordinator = MapScanJobCoordinator(
+        owner_instance_id="app-ai-failure",
+        facade=recorder,
+        mapping_runner=fail_mapping,
+    )
+    started = await coordinator.start(root, "project-ai-failure")
+    failed = await _wait_for_status(
+        coordinator,
+        root,
+        "project-ai-failure",
+        started["job_id"],
+        {"failed"},
+    )
+
+    assert failed["phase"] == "ai_analysis", recorder.events
+    assert failed["error_code"] == "ai_mapping_failed"
+    assert failed["scan_status"] == "ready"
+    assert failed["entity_count"] > 0
+    assert not any(
+        action == "project_map_scan_job" and status == "completed"
+        for action, status, _fields in recorder.events
+    )
+    await coordinator.shutdown()

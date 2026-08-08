@@ -8,6 +8,8 @@ export interface InputBarProps {
   onSend: (text: string) => void;
   onToggleHistory: () => void;
   historyExpanded: boolean;
+  historyDisabled?: boolean;
+  historyDisabledReason?: string;
   disabled?: boolean;
   disabledReason?: string;
   placeholder?: string;
@@ -22,6 +24,8 @@ export function InputBar({
   onSend,
   onToggleHistory,
   historyExpanded,
+  historyDisabled = false,
+  historyDisabledReason,
   disabled = false,
   disabledReason,
   placeholder,
@@ -57,12 +61,15 @@ export function InputBar({
               : (placeholder ?? 'Describe a task. Bridle will plan it.')
           }
           disabled={disabled}
+          wrapperAriaDisabled={false}
           icon={
             <button
+              className="brd-input-history"
               type="button"
               onClick={onToggleHistory}
+              disabled={historyDisabled}
               aria-label={historyExpanded ? 'Collapse conversation' : 'Expand conversation'}
-              title="Conversation history (Ctrl+K)"
+              title={historyDisabledReason ?? 'Conversation history (Ctrl+K)'}
               style={{
                 display: 'grid',
                 placeItems: 'center',
@@ -71,10 +78,11 @@ export function InputBar({
                 marginLeft: -4,
                 border: 'none',
                 borderRadius: 'var(--radius-xs)',
-                cursor: 'pointer',
+                cursor: historyDisabled ? 'not-allowed' : 'pointer',
                 background: historyExpanded ? 'rgba(26,22,18,0.10)' : 'transparent',
                 color: historyExpanded ? 'var(--text-ink-1)' : 'var(--text-ink-2)',
                 transition: 'var(--transition-hover)',
+                opacity: historyDisabled ? 0.45 : 1,
               }}
             >
               <Messages size={17} />

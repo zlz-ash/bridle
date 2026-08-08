@@ -1,8 +1,8 @@
 """Detect static blind spots during structural indexing."""
 from __future__ import annotations
 
+import hashlib
 import json
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,8 +36,25 @@ class BlindSpotScanResult:
     spots: list[BlindSpotRecord] = field(default_factory=list)
 
 
-def _spot_id() -> str:
-    return f"blind-{uuid.uuid4().hex}"
+def _spot_id(
+    *,
+    kind: str,
+    file_path: str,
+    range_payload: dict[str, int],
+    detail: dict[str, Any],
+) -> str:
+    identity = json.dumps(
+        {
+            "kind": kind,
+            "file_path": file_path.replace("\\", "/"),
+            "range": range_payload,
+            "detail": detail,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "blind-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
 
 
 def _range_payload(node) -> dict[str, int]:
@@ -86,13 +103,20 @@ class BlindSpotDetector:
         if node.type == "import_from_statement" or node.type == "import_statement":
             for module in _python_import_modules(node):
                 if module and _resolve_python_import(rel_path, module, nontest_files) is None:
+                    spot_range = _range_payload(node)
+                    spot_detail = {"module": module, "candidates": []}
                     spots.append(
                         BlindSpotRecord(
-                            id=_spot_id(),
+                            id=_spot_id(
+                                kind="unresolved_ref",
+                                file_path=rel_path,
+                                range_payload=spot_range,
+                                detail=spot_detail,
+                            ),
                             kind="unresolved_ref",
                             file_path=rel_path,
-                            range=_range_payload(node),
-                            detail={"module": module, "candidates": []},
+                            range=spot_range,
+                            detail=spot_detail,
                         )
                     )
         if node.type == "call":
@@ -100,23 +124,37 @@ class BlindSpotDetector:
             if func is not None and func.type == "call":
                 inner = func.child_by_field_name("function")
                 if inner is not None and _text(inner) == "getattr":
+                    spot_range = _range_payload(node)
+                    spot_detail = {"pattern": "getattr", "expression": _text(node)[:200]}
                     spots.append(
                         BlindSpotRecord(
-                            id=_spot_id(),
+                            id=_spot_id(
+                                kind="dynamic_dispatch",
+                                file_path=rel_path,
+                                range_payload=spot_range,
+                                detail=spot_detail,
+                            ),
                             kind="dynamic_dispatch",
                             file_path=rel_path,
-                            range=_range_payload(node),
-                            detail={"pattern": "getattr", "expression": _text(node)[:200]},
+                            range=spot_range,
+                            detail=spot_detail,
                         )
                     )
             elif func is not None and func.type == "attribute" and _text(func).endswith("import_module"):
+                spot_range = _range_payload(node)
+                spot_detail = {"pattern": "import_module", "expression": _text(node)[:200]}
                 spots.append(
                     BlindSpotRecord(
-                        id=_spot_id(),
+                        id=_spot_id(
+                            kind="dynamic_dispatch",
+                            file_path=rel_path,
+                            range_payload=spot_range,
+                            detail=spot_detail,
+                        ),
                         kind="dynamic_dispatch",
                         file_path=rel_path,
-                        range=_range_payload(node),
-                        detail={"pattern": "import_module", "expression": _text(node)[:200]},
+                        range=spot_range,
+                        detail=spot_detail,
                     )
                 )
         for child in node.children:
@@ -131,13 +169,20 @@ class BlindSpotDetector:
         if node.type == "import_statement":
             specifier = _ts_import_specifier(node)
             if specifier and not (specifier.startswith(".") or specifier.startswith("/")):
+                spot_range = _range_payload(node)
+                spot_detail = {"module": specifier, "candidates": []}
                 spots.append(
                     BlindSpotRecord(
-                        id=_spot_id(),
+                        id=_spot_id(
+                            kind="unresolved_ref",
+                            file_path=rel_path,
+                            range_payload=spot_range,
+                            detail=spot_detail,
+                        ),
                         kind="unresolved_ref",
                         file_path=rel_path,
-                        range=_range_payload(node),
-                        detail={"module": specifier, "candidates": []},
+                        range=spot_range,
+                        detail=spot_detail,
                     )
                 )
         for child in node.children:

@@ -113,11 +113,11 @@ class AgentProviderFactory:
     - BRIDLE_AGENT_PROXY: provider-specific proxy override
     - HTTPS_PROXY / HTTP_PROXY: standard proxy fallback
     - BRIDLE_DEEPSEEK_STRICT_TOOLS: must remain disabled
-    - BRIDLE_DEEPSEEK_MAX_WALL_SECONDS: wall-clock budget per generate (default: 300)
+    - BRIDLE_DEEPSEEK_MAX_WALL_SECONDS: wall-clock budget per generate (default: 900)
     """
 
     DEFAULT_TIMEOUT = 120
-    DEFAULT_MAX_WALL_SECONDS = 300.0
+    DEFAULT_MAX_WALL_SECONDS = 900.0
     SUPPORTED_PROVIDERS = frozenset({"deepseek", "openai_compatible"})
     DEEPSEEK_MODEL = "deepseek-v4-flash"
     DEEPSEEK_UNVERSIONED_ALIASES = frozenset({"chat", "reasoner"})

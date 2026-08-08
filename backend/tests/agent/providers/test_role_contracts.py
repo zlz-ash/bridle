@@ -396,6 +396,31 @@ def test_execution_evidence_ref_rejects_model_declared_green_facts() -> None:
     assert exc_info.value.error_code == "invalid_agent_proposal"
 
 
+def test_invalid_mapping_proposal_reports_only_safe_field_diagnostics() -> None:
+    payload = _role_payload("mapping")
+    payload["module_groups"] = [
+        {
+            "module_id": "module-a",
+            "name": "Module A",
+            "member_ids": "sensitive-model-value",
+            "evidence_entity_ids": ["entity-1"],
+            "confidence": 0.9,
+        }
+    ]
+
+    with pytest.raises(DeepSeekProviderError) as exc_info:
+        parse_proposal_content(json.dumps(payload))
+
+    debug = exc_info.value.response_debug
+    assert debug["validation_errors"] == [
+        {
+            "location": ["mapping", "module_groups", 0, "member_ids"],
+            "type": "list_type",
+        }
+    ]
+    assert "sensitive-model-value" not in json.dumps(debug)
+
+
 def test_context_builder_uses_four_independent_role_prompts(
     test_workspace: Path,
 ) -> None:
@@ -410,6 +435,40 @@ def test_context_builder_uses_four_independent_role_prompts(
         prompts[role] = system_prompt
 
     assert len(set(prompts.values())) == 4
+    mapping_prompt = prompts["mapping"].casefold()
+    assert all(
+        field in mapping_prompt
+        for field in (
+            "module_groups",
+            "module_id",
+            "member_ids",
+            "evidence_entity_ids",
+            "confidence",
+            "inferences",
+            "source_id",
+            "blind_spot_id",
+        )
+    )
+    assert "smallest coherent architecture-level modules" in mapping_prompt
+    assert "do not preserve child batch" in mapping_prompt
+    assert "no predetermined module count" in mapping_prompt
+    assert "must not be standalone modules" in mapping_prompt
+    assert "independently usable public boundary" in mapping_prompt
+
+
+@pytest.mark.asyncio
+async def test_mapping_provider_requests_json_object_output(
+    test_workspace: Path,
+) -> None:
+    client = _ScriptedClient([_terminal_response(_role_payload("mapping"))])
+    provider = _provider(
+        client,
+        _registry(test_workspace, role="mapping"),
+    )
+
+    await provider.generate(_context(test_workspace, role="mapping"))
+
+    assert client.requests[0]["response_format"] == {"type": "json_object"}
 
 
 @pytest.mark.asyncio

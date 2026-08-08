@@ -319,10 +319,25 @@ export interface ModuleCandidate {
   created_at: string;
   confirmed_at: string | null;
   files?: ModuleCandidateFile[];
+  source?: 'static' | 'ai';
+  member_entity_ids?: string[];
+}
+
+export interface ModuleEdge {
+  id: string;
+  run_id?: string;
+  source_candidate_id: string;
+  target_candidate_id: string;
+  source_module?: string;
+  target_module?: string;
+  kind: string;
+  weight: number;
+  evidence?: Record<string, unknown>;
 }
 
 export interface ModuleCandidatePage {
   items: ModuleCandidate[];
+  edges?: ModuleEdge[];
 }
 
 export interface ModuleInterfaceCandidate {

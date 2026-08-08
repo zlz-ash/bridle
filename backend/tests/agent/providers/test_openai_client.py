@@ -134,6 +134,34 @@ async def test_generic_function_tools_are_forwarded_unchanged() -> None:
 
 
 @pytest.mark.asyncio
+async def test_json_response_format_is_forwarded_unchanged() -> None:
+    runtime = _DeterministicRuntime()
+    captured_body: dict[str, Any] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content))
+        return httpx.Response(200, json=_OK_RESPONSE, request=request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    ) as http_client:
+        result = await _adapter(
+            http_client,
+            runtime,
+            base_url="https://json-output.example.test/v1",
+        ).chat_completion(
+            messages=[{"role": "user", "content": "Return json."}],
+            model="deepseek-v4-flash",
+            timeout_seconds=120,
+            response_format={"type": "json_object"},
+        )
+
+    assert result == _OK_RESPONSE
+    assert captured_body["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("retry_after", "expected_delay"),
     [
@@ -221,7 +249,7 @@ async def test_http_500_retries_once_then_succeeds_with_full_jitter() -> None:
     ("headers", "expected_attempts", "expected_sleeps"),
     [
         ({}, 3, [0.25, 0.5]),
-        ({"Retry-After": "31"}, 1, []),
+        ({"Retry-After": "121"}, 1, []),
     ],
     ids=("attempt-budget", "elapsed-budget"),
 )
@@ -631,7 +659,7 @@ async def test_insufficient_system_resource_retries_without_changing_json() -> N
 @pytest.mark.parametrize(
     ("retry_after_values", "expected_attempts", "expected_shared_delay"),
     [
-        (["31"], 1, 31.0),
+        (["121"], 1, 121.0),
         (["1", "1", "7"], 3, 7.0),
     ],
     ids=("over-budget-429", "final-attempt-429"),
@@ -687,7 +715,7 @@ async def test_terminal_429_still_updates_process_shared_endpoint_deadline(
         with pytest.raises(LLMHttpError):
             await _complete(_adapter(first_http, runtime, base_url=endpoint))
 
-        if expected_shared_delay > 30.0:
+        if expected_shared_delay > 120.0:
             with pytest.raises(LLMHttpError):
                 await _complete(
                     _adapter(
@@ -711,7 +739,7 @@ async def test_terminal_429_still_updates_process_shared_endpoint_deadline(
     assert first_attempts == expected_attempts
     assert second_attempts == 0
     assert observed_delays == (
-        [] if expected_shared_delay > 30.0 else [expected_shared_delay]
+        [] if expected_shared_delay > 120.0 else [expected_shared_delay]
     )
 
 
@@ -800,8 +828,8 @@ async def test_non_finite_retry_after_cannot_permanently_poison_endpoint_deadlin
 
 
 @pytest.mark.asyncio
-async def test_http_timeout_is_capped_by_remaining_elapsed_budget() -> None:
-    """Each POST timeout must fit inside the transport's remaining 30s budget."""
+async def test_http_timeout_uses_configured_logical_request_budget() -> None:
+    """The transport must not shorten the caller's configured logical request budget."""
     runtime = _DeterministicRuntime()
     observed_timeouts: list[httpx.Timeout] = []
 
@@ -821,8 +849,8 @@ async def test_http_timeout_is_capped_by_remaining_elapsed_budget() -> None:
 
     assert result == _OK_RESPONSE
     assert len(observed_timeouts) == 1
-    assert observed_timeouts[0].connect == pytest.approx(30.0)
-    assert observed_timeouts[0].read == pytest.approx(30.0)
+    assert observed_timeouts[0].connect == pytest.approx(120.0)
+    assert observed_timeouts[0].read == pytest.approx(120.0)
 
 
 @pytest.mark.asyncio
@@ -837,7 +865,7 @@ async def test_elapsed_budget_is_rechecked_before_retry_post() -> None:
             attempts += 1
             request = httpx.Request("POST", str(args[0]))
             if attempts == 1:
-                runtime.elapsed = 29.5
+                runtime.elapsed = 119.5
                 raise httpx.ConnectError(
                     "pre-write failure near elapsed budget",
                     request=request,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -50,9 +51,18 @@ def create_app() -> FastAPI:
         ProjectRuntimeStopAllResult,
         ProjectRuntimeStopFailure,
     )
+    from bridle.agent.runtime.role_policy import RuntimeRolePolicy
+    from bridle.agent.runtime.schemas import AgentContext
     from bridle.agent.runtime.session_runtime_lifecycle import RuntimeSessionLifecycle
+    from bridle.agent.tools.registry import AgentToolRegistry
     from bridle.config import WorkspaceConfig
     from bridle.database import create_database_resources
+    from bridle.features.project_map.semantic_context_service import (
+        SemanticContextBatch,
+        SemanticContextService,
+        TokenBudget,
+    )
+    from bridle.features.project_map.store import ProjectPlanStore
     from bridle.features.projects.scan_jobs import MapScanJobCoordinator
     from bridle.logging.facade import get_logging_facade
     from bridle.observability.config import ObservabilityConfig
@@ -118,9 +128,435 @@ def create_app() -> FastAPI:
         return current
 
     runtime_lifecycle = RuntimeSessionLifecycle(database_resources.session_factory)
+
+    async def run_scan_mapping(project_root: Path, project_id: str) -> None:
+        facade = get_logging_facade()
+        store = ProjectPlanStore(project_root, project_id=project_id, facade=facade)
+        correlation_id = f"map-scan:{project_id}:{uuid4().hex}"
+        latest_job = store.latest_map_scan_job()
+        job_id = str(latest_job["job_id"]) if latest_job is not None else correlation_id
+        capabilities = RuntimeRolePolicy.manifest("mapping")
+        capabilities["sandbox"] = {
+            "run_id": f"map-scan:{project_id}",
+            "node_id": "project-map-scan",
+            "module_id": "project-map",
+            "workspace_root": str(project_root),
+            "project_root": str(project_root),
+            "project_id": project_id,
+            "agent_id": "project-map-scan",
+            "generation": 1,
+            "provider_invocation_id": f"map-scan:{project_id}",
+            "provider_generation": 1,
+            "formal_workspace": True,
+            "allowed_files": [],
+            "readonly_files": [],
+            "node_tests": [],
+            "network_allowed": False,
+            "candidate_id": None,
+            "boundary_fingerprint": None,
+        }
+        instruction = (
+            "Merge the complete immutable indexed fact batch into understandable semantic modules. "
+            "Every entity ID in semantic_batch.entity_ids must appear exactly once in module_groups. "
+            "Use only indexed facts as truth. Add inferences only for blind spots and cite their "
+            "evidence_entity_ids. For reduce batches, merge and deduplicate child proposals without "
+            "dropping an entity. Do not edit source files or invent ungrounded relationships."
+        )
+        node = {
+            "id": "project-map-scan",
+            "title": "Project semantic map analysis",
+            "goal": "Merge every indexed fact into a complete readable semantic map.",
+            "node_type": "project_map_scan",
+            "depends_on": [],
+        }
+        base_accessible_context = {
+            "project_map": store.overview(),
+        }
+
+        try:
+            model_context_tokens = int(os.environ.get("BRIDLE_AGENT_CONTEXT_TOKENS", "32768"))
+        except ValueError as exc:
+            raise RuntimeError("agent_context_tokens_invalid") from exc
+        if model_context_tokens < 2048:
+            raise RuntimeError("agent_context_tokens_too_small")
+        output_reserve_tokens = max(512, min(8192, model_context_tokens // 4))
+        safety_margin_tokens = max(256, min(2048, model_context_tokens // 16))
+        fixed_payload = {
+            "instruction": instruction,
+            "node": node,
+            "accessible_context": base_accessible_context,
+            "tool_capabilities": capabilities,
+        }
+        fixed_prompt_tokens = max(
+            1,
+            (len(json.dumps(fixed_payload, ensure_ascii=False).encode("utf-8")) + 2) // 3,
+        )
+        budget = TokenBudget(
+            model_context_tokens=model_context_tokens,
+            fixed_prompt_tokens=fixed_prompt_tokens,
+            output_reserve_tokens=output_reserve_tokens,
+            safety_margin_tokens=safety_margin_tokens,
+        )
+
+        def semantic_event(payload: dict[str, object]) -> None:
+            detail = dict(payload)
+            action = str(detail.pop("event", "semantic_context"))
+            status = str(detail.pop("map_status", "progress"))
+            facade.info_event(
+                action,
+                status,
+                project_id=project_id,
+                detail=detail,
+            )
+
+        semantic_context = SemanticContextService(event_sink=semantic_event)
+        facade.info_event(
+            "project_map_ai_analysis",
+            "started",
+            project_id=project_id,
+            detail={
+                "correlation_id": correlation_id,
+                "job_id": job_id,
+                "model_context_tokens": model_context_tokens,
+                "fixed_prompt_tokens": fixed_prompt_tokens,
+                "output_reserve_tokens": output_reserve_tokens,
+                "safety_margin_tokens": safety_margin_tokens,
+            },
+        )
+        try:
+            plan = semantic_context.plan_facts(
+                store,
+                budget,
+                correlation_id=correlation_id,
+                job_id=job_id,
+            )
+        except Exception as exc:
+            facade.error_event(
+                "project_map_ai_analysis",
+                "failed",
+                project_id=project_id,
+                error_code=type(exc).__name__,
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "provider": "unknown",
+                    "call_count": 0,
+                    "failure_stage": "context_planning",
+                },
+            )
+            raise
+
+        async def read_project_map(arguments: dict) -> dict:
+            mode = str(arguments.get("mode", "overview"))
+            limit = max(1, min(int(arguments.get("limit", 50)), 200))
+            if mode == "overview":
+                return store.overview()
+            if mode == "node":
+                return store.get_node(str(arguments.get("node_id", "")))
+            if mode == "children":
+                return store.children(
+                    parent_id=arguments.get("parent_id"),
+                    cursor=arguments.get("cursor"),
+                    limit=limit,
+                )
+            if mode == "subgraph":
+                depth = max(0, min(int(arguments.get("depth", 1)), 5))
+                return store.subgraph(
+                    str(arguments.get("node_id", "")),
+                    depth=depth,
+                    limit=limit,
+                )
+            if mode == "search":
+                return store.search(
+                    str(arguments.get("query", "")),
+                    cursor=arguments.get("cursor"),
+                    limit=limit,
+                )
+            raise ValueError("Unsupported project map read mode")
+
+        async def propose_semantic_annotation(arguments: dict) -> dict:
+            del arguments
+            return {
+                "status": "deferred",
+                "instruction": "Return the inference in the current mapping proposal for atomic persistence.",
+            }
+
+        call_count = 0
+        provider_name = "unknown"
+
+        def compact_proposal(proposal: object) -> dict[str, object]:
+            dumped = proposal.model_dump(mode="json")
+            return {
+                "module_groups": list(dumped.get("module_groups") or []),
+                "inferences": list(dumped.get("inferences") or []),
+            }
+
+        def assemble_proposals(outputs: list[dict[str, object]]) -> dict[str, object]:
+            groups_by_id: dict[str, dict[str, object]] = {}
+            inference_by_key: dict[tuple[str, str], dict[str, object]] = {}
+            for output in outputs:
+                summary = dict(output.get("summary") or {})
+                for raw_group in list(summary.get("module_groups") or []):
+                    group = dict(raw_group)
+                    module_id = str(group["module_id"])
+                    current_group = groups_by_id.get(module_id)
+                    if current_group is None:
+                        groups_by_id[module_id] = {
+                            **group,
+                            "member_ids": list(dict.fromkeys(group["member_ids"])),
+                            "evidence_entity_ids": list(
+                                dict.fromkeys(group["evidence_entity_ids"])
+                            ),
+                        }
+                        continue
+                    current_group["member_ids"] = list(
+                        dict.fromkeys(
+                            [
+                                *list(current_group["member_ids"]),
+                                *list(group["member_ids"]),
+                            ]
+                        )
+                    )
+                    current_group["evidence_entity_ids"] = list(
+                        dict.fromkeys(
+                            [
+                                *list(current_group["evidence_entity_ids"]),
+                                *list(group["evidence_entity_ids"]),
+                            ]
+                        )
+                    )
+                    if float(group["confidence"]) > float(current_group["confidence"]):
+                        current_group["name"] = group["name"]
+                        current_group["confidence"] = group["confidence"]
+                for raw_inference in list(summary.get("inferences") or []):
+                    inference = dict(raw_inference)
+                    key = (str(inference["source_id"]), str(inference["summary"]))
+                    previous = inference_by_key.get(key)
+                    if previous is None or float(inference["confidence"]) > float(
+                        previous["confidence"]
+                    ):
+                        inference_by_key[key] = inference
+            return {
+                "module_groups": [groups_by_id[key] for key in sorted(groups_by_id)],
+                "inferences": [inference_by_key[key] for key in sorted(inference_by_key)],
+            }
+
+        async def generate_batch(batch: SemanticContextBatch, *, stage: str):
+            nonlocal call_count, provider_name
+            if batch.stage != stage:
+                raise RuntimeError("semantic_batch_stage_mismatch")
+            context = AgentContext(
+                role="mapping",
+                instruction=instruction,
+                node=node,
+                accessible_context={
+                    **base_accessible_context,
+                    "semantic_batch": batch.semantic_batch_payload(
+                        available_tokens=plan.available_tokens
+                    ),
+                },
+                tool_capabilities=capabilities,
+            )
+            registry = AgentToolRegistry.from_context(
+                context,
+                runtime_handlers={
+                    "read_project_map": read_project_map,
+                    "propose_semantic_annotation": propose_semantic_annotation,
+                },
+            )
+            provider = app.state.agent_provider_factory.create(context, tool_registry=registry)
+            provider_name = provider.name
+            call_count += 1
+            facade.info_event(
+                "project_map_ai_batch",
+                "started",
+                project_id=project_id,
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "provider": provider.name,
+                    "stage": stage,
+                    "batch_id": batch.batch_id,
+                    "parent_batch_id": batch.parent_batch_id,
+                    "depth": batch.depth,
+                    "entity_count": len(batch.entity_ids),
+                    "payload_token": batch.payload_token_count,
+                    "available_token": plan.available_tokens,
+                },
+            )
+            proposal = await provider.generate(context)
+            if proposal.terminal_status == "blocked":
+                raise RuntimeError("ai_mapping_blocked")
+            dumped = proposal.model_dump(mode="json")
+            semantic_context.validate_coverage(
+                expected_entity_ids=batch.entity_ids,
+                assignments=list(dumped.get("module_groups") or []),
+            )
+            facade.info_event(
+                "project_map_ai_batch",
+                "completed",
+                project_id=project_id,
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "provider": provider.name,
+                    "stage": stage,
+                    "batch_id": batch.batch_id,
+                    "entity_count": len(batch.entity_ids),
+                    "terminal_status": proposal.terminal_status,
+                },
+            )
+            return proposal
+
+        facade.info_event(
+            "project_map_ai_analysis",
+            "planned",
+            project_id=project_id,
+            detail={
+                "correlation_id": correlation_id,
+                "job_id": job_id,
+                "entity_count": len(plan.covered_entity_ids),
+                "relation_count": plan.relation_count,
+                "blind_spot_count": len(plan.covered_blind_spot_ids),
+                "leaf_batch_count": len(plan.leaf_batches),
+                "model_context_tokens": model_context_tokens,
+                "fixed_prompt_tokens": fixed_prompt_tokens,
+                "output_reserve_tokens": output_reserve_tokens,
+                "safety_margin_tokens": safety_margin_tokens,
+                "available_tokens": plan.available_tokens,
+            },
+        )
+        try:
+            if not plan.covered_entity_ids:
+                final_proposal = {
+                    "role": "mapping",
+                    "terminal_status": "completed",
+                    "reason": "",
+                    "summary": "No indexed entities required AI merging.",
+                    "module_groups": [],
+                    "inferences": [],
+                }
+            else:
+                current: list[dict[str, object]] = []
+                final_model_proposal = None
+                for batch in plan.leaf_batches:
+                    proposal = await generate_batch(batch, stage="facts")
+                    current.append(
+                        {
+                            "batch_id": batch.batch_id,
+                            "entity_ids": list(batch.entity_ids),
+                            "summary": compact_proposal(proposal),
+                        }
+                    )
+                    final_model_proposal = proposal
+
+                reduce_depth = 0
+                while len(current) > 1:
+                    reduction = semantic_context.plan_reduction(
+                        current,
+                        budget,
+                        correlation_id=correlation_id,
+                        job_id=job_id,
+                    )
+                    reduce_batches = list(reduction.levels[0])
+                    next_level: list[dict[str, object]] = []
+                    for batch in reduce_batches:
+                        proposal = await generate_batch(batch, stage="reduce")
+                        next_level.append(
+                            {
+                                "batch_id": batch.batch_id,
+                                "entity_ids": list(batch.entity_ids),
+                                "summary": compact_proposal(proposal),
+                            }
+                        )
+                        final_model_proposal = proposal
+                    if len(next_level) >= len(current):
+                        assembled = assemble_proposals(next_level)
+                        assembled_ids = sorted(
+                            {
+                                str(entity_id)
+                                for item in next_level
+                                for entity_id in list(item["entity_ids"])
+                            }
+                        )
+                        semantic_context.validate_coverage(
+                            expected_entity_ids=assembled_ids,
+                            assignments=list(assembled["module_groups"]),
+                        )
+                        facade.info_event(
+                            "semantic_context.reduce",
+                            "assembled",
+                            project_id=project_id,
+                            detail={
+                                "correlation_id": correlation_id,
+                                "job_id": job_id,
+                                "depth": reduce_depth,
+                                "child_count": len(next_level),
+                                "entity_count": len(assembled_ids),
+                                "reason": "minimal_coverage_payload_exceeds_available_tokens",
+                            },
+                        )
+                        current = [
+                            {
+                                "batch_id": f"semantic-assembled-{reduce_depth}",
+                                "entity_ids": assembled_ids,
+                                "summary": assembled,
+                            }
+                        ]
+                        break
+                    current = next_level
+                    reduce_depth += 1
+                if final_model_proposal is None:
+                    raise RuntimeError("ai_mapping_missing_proposal")
+                final_proposal = current[0]["summary"]
+
+            semantic_context.validate_coverage(
+                expected_entity_ids=plan.covered_entity_ids,
+                assignments=list(final_proposal.get("module_groups") or []),
+            )
+            persisted = store.apply_ai_semantic_map(
+                final_proposal,
+                expected_entity_ids=list(plan.covered_entity_ids),
+                expected_blind_spot_owners=dict(plan.blind_spot_owners),
+                model=os.environ.get("BRIDLE_AGENT_MODEL", "agent"),
+                correlation_id=correlation_id,
+                job_id=job_id,
+            )
+        except Exception as exc:
+            api_error = getattr(exc, "api_error", None)
+            facade.error_event(
+                "project_map_ai_analysis",
+                "failed",
+                project_id=project_id,
+                error_code=str(getattr(api_error, "code", type(exc).__name__)),
+                detail={
+                    "correlation_id": correlation_id,
+                    "job_id": job_id,
+                    "provider": provider_name,
+                    "call_count": call_count,
+                    "failure_stage": "ai_mapping_or_coverage",
+                },
+            )
+            raise
+        facade.info_event(
+            "project_map_ai_analysis",
+            "completed",
+            project_id=project_id,
+            detail={
+                "correlation_id": correlation_id,
+                "job_id": job_id,
+                "provider": provider_name,
+                "call_count": call_count,
+                "run_id": persisted["run_id"],
+                "entity_count": persisted["coverage"]["covered"],
+                "terminal_status": "completed",
+            },
+        )
+
     map_scan_job_coordinator = MapScanJobCoordinator(
         owner_instance_id=app_instance_id,
         facade=get_logging_facade(),
+        mapping_runner=run_scan_mapping,
     )
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -565,6 +1001,7 @@ def create_app() -> FastAPI:
     app.state.agent_gateway = agent_gateway
     app.state.runtime_lifecycle = runtime_lifecycle
     app.state.map_scan_job_coordinator = map_scan_job_coordinator
+    app.state.run_scan_mapping = run_scan_mapping
     app.state.observability = observability
     app.state.observability_export_interval = (
         _OBSERVABILITY_EXPORT_INTERVAL_SECONDS

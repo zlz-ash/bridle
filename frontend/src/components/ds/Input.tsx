@@ -10,6 +10,8 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   invalid?: boolean;
   /** Optional wrapper className (sits on the field <div>). */
   wrapperClassName?: string;
+  /** Override the wrapper state when an adjacent control remains interactive. */
+  wrapperAriaDisabled?: boolean;
 }
 
 /** Text input. `variant="pill"` is the cream composer bar; default is a dark field. */
@@ -21,15 +23,17 @@ export function Input({
   disabled = false,
   className,
   wrapperClassName,
+  wrapperAriaDisabled = disabled,
   ...rest
 }: InputProps) {
   return (
     <div
-      aria-disabled={disabled || undefined}
+      aria-disabled={wrapperAriaDisabled || undefined}
       className={cx(
         'brd-field',
         `brd-field--${variant}`,
         invalid && 'brd-field--invalid',
+        disabled && 'brd-field--disabled',
         wrapperClassName,
       )}
     >

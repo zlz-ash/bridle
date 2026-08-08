@@ -108,6 +108,79 @@ $frontendArgv = @(
     "--strictPort"
 )
 
+function Get-ActiveProjectLauncherSession {
+    if (-not (Test-Path -LiteralPath $logRoot -PathType Container)) {
+        return $null
+    }
+
+    foreach ($directory in Get-ChildItem -LiteralPath $logRoot -Directory -ErrorAction SilentlyContinue) {
+        $candidateState = Join-Path $directory.FullName "state.json"
+        if (-not (Test-Path -LiteralPath $candidateState -PathType Leaf)) {
+            continue
+        }
+        try {
+            $state = Get-Content -LiteralPath $candidateState -Raw -Encoding utf8 |
+                ConvertFrom-Json
+            $propertyNames = @($state.PSObject.Properties.Name)
+            if (
+                -not ($propertyNames -contains "project_root") -or
+                -not ($propertyNames -contains "launcher_pid") -or
+                -not ($propertyNames -contains "status") -or
+                $state.status -eq "stopped"
+            ) {
+                continue
+            }
+            $candidateProjectRoot = [System.IO.Path]::GetFullPath([string]$state.project_root)
+            if (-not $candidateProjectRoot.Equals($projectRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $launcherPid = [int]$state.launcher_pid
+            if ($launcherPid -le 0) {
+                continue
+            }
+            $launcherProcess = Get-Process -Id $launcherPid -ErrorAction SilentlyContinue
+            if ($null -ne $launcherProcess) {
+                return [pscustomobject]@{
+                    Directory = $directory
+                    State = $state
+                    LauncherPid = $launcherPid
+                }
+            }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
+function Write-DuplicateLaunchLog {
+    param([pscustomobject]$ActiveSession)
+
+    try {
+        $activeLog = Join-Path $ActiveSession.Directory.FullName "launcher.jsonl"
+        $activeSessionId = if ($ActiveSession.State.PSObject.Properties.Name -contains "session_id") {
+            [string]$ActiveSession.State.session_id
+        } else {
+            $ActiveSession.Directory.Name
+        }
+        [ordered]@{
+            timestamp = [DateTime]::UtcNow.ToString("o")
+            level = "warn"
+            session_id = $activeSessionId
+            launcher_pid = $ActiveSession.LauncherPid
+            event = "duplicate_launch_blocked"
+            detail = [ordered]@{
+                attempted_launcher_pid = $PID
+                project_root = $projectRoot
+                workspace = $workspacePath
+            }
+        } | ConvertTo-Json -Depth 5 -Compress |
+            Add-Content -LiteralPath $activeLog -Encoding utf8
+    } catch {
+        [Console]::Error.WriteLine("duplicate_launch_log_failed error_type=$($_.Exception.GetType().Name)")
+    }
+}
+
 function Resolve-AppBrowser {
     foreach ($name in @("chrome.exe", "msedge.exe")) {
         $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -207,6 +280,21 @@ $browserPath = if ($NoBrowser -or $ExitAfterReady) {
     $null
 } else {
     Resolve-AppBrowser
+}
+
+$activeLauncherSession = Get-ActiveProjectLauncherSession
+if ($null -ne $activeLauncherSession) {
+    Write-DuplicateLaunchLog -ActiveSession $activeLauncherSession
+    [Console]::Error.WriteLine((
+        [ordered]@{
+            schema_version = 1
+            status = "invalid"
+            starts_processes = $false
+            error_code = "duplicate_launch_blocked"
+            detail = "duplicate_launch_blocked active_launcher_pid=$($activeLauncherSession.LauncherPid)"
+        } | ConvertTo-Json -Compress
+    ))
+    exit 1
 }
 
 if ($ValidateOnly) {

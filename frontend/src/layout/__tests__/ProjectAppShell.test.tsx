@@ -8,6 +8,7 @@ import { useProjectMapLayers } from '../../hooks/useProjectMapLayers';
 import { useProjectScanJob } from '../../hooks/useProjectScanJob';
 import { useSystemHealth } from '../../hooks/useSystemHealth';
 import { ApiError } from '../../api/client';
+import { projectMapApi } from '../../api/endpoints';
 import type { MapScanJob, MapScanJobStatus, MapScanStatus, Turn, TurnStatus } from '../../api/types';
 
 vi.mock('../../hooks/useProjectRuntime', () => ({
@@ -209,9 +210,13 @@ describe('ProjectAppShell', () => {
       blindSpots: [],
       debtNodes: [],
       pendingArbitration: [],
+      moduleCandidates: [],
+      moduleInterfaceCandidates: [],
       renderLimit: 200,
       setRenderLimit: vi.fn(),
       entitiesQuery: { isLoading: false, isError: false },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
     } as never);
     vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('completed')) as never);
   });
@@ -222,6 +227,23 @@ describe('ProjectAppShell', () => {
 
     expect(screen.getByText('Open a project to begin')).not.toBeNull();
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
+  });
+
+  it('keeps project-dependent controls disabled until a project is selected', () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(runtime({ projects: [activeProject] }) as never);
+    render(<ProjectAppShell />, { wrapper });
+
+    expect(screen.getByRole('button', { name: 'Open project' })).not.toBeNull();
+    expect(screen.queryByText('Start by describing a task. Bridle will plan it.')).toBeNull();
+
+    const history = screen.getByRole('button', { name: 'Expand conversation' });
+    expect(history).toHaveProperty('disabled', true);
+    for (const label of ['Zoom out', 'Zoom to fit', 'Zoom in', 'Open panel']) {
+      expect(screen.getByRole('button', { name: label })).toHaveProperty('disabled', true);
+    }
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.queryByText('Start by describing a task. Bridle will plan it.')).toBeNull();
   });
 
   it('offers a new conversation after a project is selected', () => {
@@ -570,5 +592,115 @@ describe('ProjectAppShell', () => {
     expect(screen.getByText('本次处理未能完成，可以稍后重试。')).not.toBeNull();
     expect(document.body.textContent).not.toContain('sk-terminal-secret');
     expect(document.body.textContent).not.toContain('raw-provider-body');
+  });
+
+  it('keeps the static semantic map visible when AI analysis fails', () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(runtime({
+      activeProject: { ...activeProject, can_chat: false, readiness_reason: 'ai_mapping_failed' },
+      chatDisabledReason: 'AI analysis failed; the static semantic map is still available.',
+    }) as never);
+    vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('failed', {
+      phase: 'ai_analysis',
+      scan_status: 'ready',
+      entity_count: 1,
+      error_code: 'ai_mapping_failed',
+    })) as never);
+    vi.mocked(useProjectMapLayers).mockReturnValue({
+      entities: [{
+        id: 'entity-main', path: 'main.py', kind: 'module', name: 'main', parent_id: null, payload: {},
+      }],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [],
+      moduleCandidates: [],
+      moduleInterfaceCandidates: [],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
+    } as never);
+
+    render(<ProjectAppShell />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Semantic map' }));
+
+    expect(screen.getByText('main')).not.toBeNull();
+    expect(screen.getByText('AI analysis failed; the static semantic map is still available.')).not.toBeNull();
+    expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
+  });
+
+  it('lets a project without a session collapse and reopen the conversation', () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(runtime({
+      activeProject,
+      chatDisabledReason: 'Start a new conversation to chat',
+    }) as never);
+
+    render(<ProjectAppShell />, { wrapper });
+
+    expect(screen.getByRole('button', { name: 'New conversation' })).not.toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse conversation' })[0]);
+    expect(screen.queryByRole('button', { name: 'New conversation' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand conversation' }));
+    expect(screen.getByRole('button', { name: 'New conversation' })).not.toBeNull();
+  });
+
+  it('shows AI candidates and applies explicit human decisions', async () => {
+    const refetchModules = vi.fn();
+    const refetchInterfaces = vi.fn();
+    const confirmModule = vi.spyOn(projectMapApi, 'setModuleCandidateStatus').mockResolvedValue({} as never);
+    const rejectInterface = vi.spyOn(projectMapApi, 'setModuleInterfaceCandidateStatus').mockResolvedValue({} as never);
+    vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime() as never);
+    vi.mocked(useProjectMapLayers).mockReturnValue({
+      entities: [],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [],
+      moduleCandidates: [{
+        id: 'module-candidate-1', run_id: 'run-1', module_id: 'module-api', name: 'API',
+        status: 'candidate', confidence: 0.91, evidence_id: 'evidence-module', metrics: {},
+        file_fingerprint: 'hash-1', is_execution_boundary: true,
+        created_at: '2026-08-01T00:00:00Z', confirmed_at: null,
+        files: [{ file_path: 'main.py', role: 'entrypoint', file_hash: 'hash-main', evidence: {} }],
+      }],
+      moduleInterfaceCandidates: [{
+        id: 'interface-candidate-1', run_id: 'run-1', from_module: 'API', to_module: 'Store',
+        from_candidate_id: 'module-candidate-1', to_candidate_id: 'module-candidate-2',
+        symbol: 'save_project', signature: { parameters: ['project'], returns: 'None' },
+        evidence: { source: 'main.py:1' }, contract_file_path: 'contracts/save_project.json',
+        contract_hash: 'hash-contract', confidence: 0.82, status: 'candidate',
+        created_at: '2026-08-01T00:00:00Z', confirmed_at: null,
+      }],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      moduleCandidatesQuery: { refetch: refetchModules },
+      moduleInterfaceCandidatesQuery: { refetch: refetchInterfaces },
+    } as never);
+
+    render(<ProjectAppShell />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'AI candidates 2' }));
+
+    expect(screen.getByText('API')).not.toBeNull();
+    expect(screen.getByText('save_project')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm module candidate' }));
+
+    await waitFor(() => {
+      expect(confirmModule).toHaveBeenCalledWith('project-1', 'module-candidate-1', 'confirmed');
+      expect(refetchModules).toHaveBeenCalledOnce();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject interface candidate' }));
+
+    await waitFor(() => {
+      expect(rejectInterface).toHaveBeenCalledWith('project-1', 'interface-candidate-1', 'rejected');
+      expect(refetchInterfaces).toHaveBeenCalledOnce();
+    });
   });
 });

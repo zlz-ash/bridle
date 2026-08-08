@@ -43,9 +43,25 @@ export const healthApi = {
   get: () => apiClient.get<HealthResponse>('/health').then((r) => r.data),
 };
 
+export type ProjectDirectoryPick =
+  | {
+      status: 'picked';
+      name: string;
+      path: string;
+    }
+  | {
+      status: 'cancelled';
+      name: null;
+      path: null;
+    };
+
 /** Project endpoints; path input exits as a persisted project record. */
 export const projectsApi = {
   list: () => apiClient.get<{ projects: ProjectRead[] }>('/projects').then((response) => response.data),
+  pickDirectory: () =>
+    apiClient
+      .post<ProjectDirectoryPick>('/projects/pick-directory', {}, { timeout: 0 })
+      .then((response) => response.data),
   open: (path: string) =>
     apiClient.post<ProjectRead>('/projects/open', { path }).then((response) => response.data),
 };
