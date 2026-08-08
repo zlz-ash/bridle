@@ -80,7 +80,16 @@ function NodeCard({
       className={'node' + extraClass + (selected ? ' sel' : '')}
       data-st={n.status}
       style={style}
+      role="button"
+      tabIndex={0}
+      aria-label={`${n.title}, ${STATUS_LABEL[n.status] || n.status}`}
       onClick={(e) => { e.stopPropagation(); onSelect(n.id); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        onSelect(n.id);
+      }}
     >
       <div className="accent" />
       <div className="nbody">
@@ -92,6 +101,7 @@ function NodeCard({
               aria-label={`Expand ${n.title}`}
               title="Load child nodes"
               onClick={(event) => { event.stopPropagation(); onExpand(n.id); }}
+              onKeyDown={(event) => { event.stopPropagation(); }}
               style={{ marginLeft: 'auto', border: 0, background: 'transparent', cursor: 'pointer' }}
             >
               +

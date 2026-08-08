@@ -50,6 +50,10 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
 
+function expandConversation() {
+  fireEvent.click(screen.getByRole('button', { name: 'Expand conversation' }));
+}
+
 function runtime(overrides: Record<string, unknown> = {}) {
   return {
     projectsQuery: { isLoading: false, isError: false },
@@ -255,6 +259,7 @@ describe('ProjectAppShell', () => {
     }) as never);
     render(<ProjectAppShell />, { wrapper });
 
+    expandConversation();
     fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
     expect(createSession).toHaveBeenCalledOnce();
   });
@@ -274,6 +279,7 @@ describe('ProjectAppShell', () => {
     render(<ProjectAppShell />, { wrapper });
 
     expect(start).not.toHaveBeenCalled();
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: '开始扫描' }));
@@ -295,6 +301,7 @@ describe('ProjectAppShell', () => {
     render(<ProjectAppShell />, { wrapper });
 
     expect(screen.getByTestId('scan-status').textContent).toContain('项目地图需要重新扫描');
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: '开始扫描' }));
@@ -366,6 +373,7 @@ describe('ProjectAppShell', () => {
     render(<ProjectAppShell />, { wrapper });
 
     expect(screen.getByTestId('scan-status').textContent).toContain(label);
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', false);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', false);
   });
@@ -389,6 +397,7 @@ describe('ProjectAppShell', () => {
     render(<ProjectAppShell />, { wrapper });
 
     expect(screen.getByTestId('scan-status').textContent).toContain('扫描完成，等待确认');
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
   });
@@ -447,6 +456,7 @@ describe('ProjectAppShell', () => {
     vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime({ changeRole }) as never);
     render(<ProjectAppShell />, { wrapper });
 
+    expandConversation();
     fireEvent.click(screen.getByRole('button', { name: button }));
     expect(changeRole).toHaveBeenCalledWith(role, true);
   });
@@ -625,10 +635,10 @@ describe('ProjectAppShell', () => {
     } as never);
 
     render(<ProjectAppShell />, { wrapper });
-    fireEvent.click(screen.getByRole('button', { name: 'Semantic map' }));
+    fireEvent.click(screen.getByRole('button', { name: '语义模块' }));
 
     expect(screen.getByText('main')).not.toBeNull();
-    expect(screen.getByText('AI analysis failed; the static semantic map is still available.')).not.toBeNull();
+    expect(screen.getByPlaceholderText('AI analysis failed; the static semantic map is still available.')).not.toBeNull();
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
   });
 
@@ -640,6 +650,7 @@ describe('ProjectAppShell', () => {
 
     render(<ProjectAppShell />, { wrapper });
 
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).not.toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse conversation' })[0]);
     expect(screen.queryByRole('button', { name: 'New conversation' })).toBeNull();
@@ -664,7 +675,7 @@ describe('ProjectAppShell', () => {
       pendingArbitration: [],
       moduleCandidates: [{
         id: 'module-candidate-1', run_id: 'run-1', module_id: 'module-api', name: 'API',
-        status: 'candidate', confidence: 0.91, evidence_id: 'evidence-module', metrics: {},
+        source: 'ai', status: 'candidate', confidence: 0.91, evidence_id: 'evidence-module', metrics: {},
         file_fingerprint: 'hash-1', is_execution_boundary: true,
         created_at: '2026-08-01T00:00:00Z', confirmed_at: null,
         files: [{ file_path: 'main.py', role: 'entrypoint', file_hash: 'hash-main', evidence: {} }],
@@ -685,6 +696,7 @@ describe('ProjectAppShell', () => {
     } as never);
 
     render(<ProjectAppShell />, { wrapper });
+    expandConversation();
     fireEvent.click(screen.getByRole('button', { name: 'AI candidates 2' }));
 
     expect(screen.getByText('API')).not.toBeNull();

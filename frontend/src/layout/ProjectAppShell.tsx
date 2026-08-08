@@ -343,8 +343,12 @@ function TurnStatusNotice({ turn, cancelling, retrying, onCancel, onRetry }: Tur
 
 /** Read the saved drawer width; no input exits as a bounded pixel width. */
 function loadInspectorWidth(): number {
-  const raw = Number(localStorage.getItem(INSPECTOR_W_KEY));
-  return Number.isFinite(raw) && raw >= 280 && raw <= 720 ? raw : 400;
+  try {
+    const raw = Number(localStorage.getItem(INSPECTOR_W_KEY));
+    return Number.isFinite(raw) && raw >= 280 && raw <= 720 ? raw : 400;
+  } catch {
+    return 400;
+  }
 }
 
 /** Adapt a map node for the existing inspector; map input exits without a full-plan fetch. */
@@ -400,7 +404,11 @@ export function ProjectAppShell() {
   activeSessionIdRef.current = runtime.activeSession?.id ?? null;
 
   useEffect(() => {
-    localStorage.setItem(INSPECTOR_W_KEY, String(Math.round(inspectorW)));
+    try {
+      localStorage.setItem(INSPECTOR_W_KEY, String(Math.round(inspectorW)));
+    } catch {
+      // 浏览器禁用本地存储时仍保持当前会话中的面板宽度。
+    }
   }, [inspectorW]);
   useEffect(() => {
     setSelected(null);
@@ -575,6 +583,8 @@ export function ProjectAppShell() {
     (candidate) => candidate.source === 'ai',
   );
   const pendingCandidateCount = reviewableModuleCandidates.filter(
+    (candidate) => candidate.status === 'candidate',
+  ).length + mapLayers.moduleInterfaceCandidates.filter(
     (candidate) => candidate.status === 'candidate',
   ).length;
 
@@ -763,7 +773,7 @@ export function ProjectAppShell() {
               workspaces={workspaces}
               activeId={runtime.activeProject?.id ?? null}
               onSwitch={runtime.selectProject}
-              onCreate={({ path }) => { void runtime.openProject(path); }}
+              onCreate={({ path }) => runtime.openProject(path).then(() => undefined)}
             />
             {observabilityPresentation ? (
               <Badge
@@ -837,6 +847,20 @@ export function ProjectAppShell() {
             <div className="bridle-canvas-empty">Loading project map…</div>
           ) : mapLayers.entitiesQuery.isLoading && mapView === 'semantic' ? (
             <div className="bridle-canvas-empty">Loading semantic map…</div>
+          ) : planMap.overviewQuery.isError && mapView === 'plan' ? (
+            <div className="bridle-canvas-empty">
+              <span>项目地图加载失败。</span>
+              <Button size="sm" variant="primary" onClick={() => { void planMap.overviewQuery.refetch(); }}>
+                重试
+              </Button>
+            </div>
+          ) : mapLayers.entitiesQuery.isError && mapView === 'semantic' ? (
+            <div className="bridle-canvas-empty">
+              <span>语义地图加载失败。</span>
+              <Button size="sm" variant="primary" onClick={() => { void mapLayers.entitiesQuery.refetch(); }}>
+                重试
+              </Button>
+            </div>
           ) : layout.nodes.length > 0 ? (
             <Flow
               layout={layout}
@@ -947,7 +971,7 @@ export function ProjectAppShell() {
           blindSpots={mapLayers.blindSpots}
           pendingArbitrationCount={mapLayers.pendingArbitration.length}
           moduleCandidates={reviewableModuleCandidates}
-          moduleInterfaceCandidates={[]}
+          moduleInterfaceCandidates={mapLayers.moduleInterfaceCandidates}
           candidateDecisionKey={candidateDecisionKey}
           candidateDecisionError={candidateDecisionError}
           onModuleCandidateDecision={(candidateId, status) => { void decideModuleCandidate(candidateId, status); }}

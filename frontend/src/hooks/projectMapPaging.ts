@@ -16,6 +16,7 @@ export async function fetchAllPages<T>(
   const items: T[] = [];
   let cursor: string | undefined;
   let truncated = false;
+  const seenCursors = new Set<string>();
   while (items.length < cap) {
     const response = await fetchPage(cursor);
     items.push(...response.items);
@@ -23,6 +24,10 @@ export async function fetchAllPages<T>(
     if (!hasMore || !response.next_cursor) {
       break;
     }
+    if (seenCursors.has(response.next_cursor)) {
+      throw new Error('project_map_cursor_cycle');
+    }
+    seenCursors.add(response.next_cursor);
     cursor = response.next_cursor;
     if (items.length >= cap) {
       truncated = true;
