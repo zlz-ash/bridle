@@ -63,7 +63,38 @@ describe('WorkspaceSwitcher directory flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /new workspace from local folder/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^open project$/i }));
 
-    expect(onCreate).toHaveBeenCalledWith({ name: 'demo-ws', path: 'D:/work/demo-ws' });
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith({ name: 'demo-ws', path: 'D:/work/demo-ws' });
+      expect(screen.queryByText('D:/work/demo-ws')).toBeNull();
+    });
+  });
+
+  it('keeps the selected directory visible when opening the project fails', async () => {
+    vi.spyOn(picker, 'pickWorkspaceDirectory').mockResolvedValue({
+      status: 'picked',
+      name: 'broken-ws',
+      path: 'D:/work/broken-ws',
+    });
+    const onCreate = vi.fn().mockRejectedValue(new Error('project path unavailable'));
+
+    render(
+      <WorkspaceSwitcher
+        workspaces={workspaces}
+        activeId="local"
+        onSwitch={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    openMenu();
+    fireEvent.click(screen.getByRole('button', { name: /new workspace from local folder/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^open project$/i }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not open the selected project. Error: project path unavailable',
+    );
+    expect(screen.getByText('D:/work/broken-ws')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^open project$/i }).hasAttribute('disabled')).toBe(false);
   });
 
   it('shows picked directory path in create preview', async () => {

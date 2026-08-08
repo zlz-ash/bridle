@@ -37,6 +37,14 @@ describe('projectMapPaging', () => {
     expect(result.items.length).toBeGreaterThan(PAGE_SIZE);
     expect(result.truncated).toBe(true);
   });
+
+  it('rejects a repeated cursor instead of polling forever', async () => {
+    await expect(fetchAllPages(async () => ({
+      items: [{ id: 'entity-1' }],
+      next_cursor: 'same-cursor',
+      has_more: true,
+    }), Number.POSITIVE_INFINITY)).rejects.toThrow('project_map_cursor_cycle');
+  });
 });
 
 describe('applyMapChanges', () => {

@@ -18,6 +18,7 @@ import {
   turnQueryKeys,
   useTurnEvents,
 } from './useTurnEvents';
+import { fetchAllPages } from './projectMapPaging';
 
 type SubmitTurnVariables = {
   projectId: string;
@@ -527,7 +528,12 @@ export function useProgressivePlanMap(projectId: string | null) {
 
   /** Fetch one hierarchy level; parent input exits after merging only its direct children. */
   const expand = async (parentId: string) => {
-    const page = await projectMapApi.children(projectId!, parentId, undefined, 100);
+    if (!projectId) throw new Error('project_not_selected');
+    const targetProjectId = projectId;
+    const page = await fetchAllPages(
+      (cursor) => projectMapApi.children(targetProjectId, parentId, cursor, 100),
+      Number.POSITIVE_INFINITY,
+    );
     setNodesById((current) => {
       const next = new Map(current);
       for (const node of page.items) next.set(node.id, node);

@@ -13,7 +13,7 @@ interface Props {
   workspaces: WorkspaceEntry[];
   activeId: string | null;
   onSwitch: (id: string) => void;
-  onCreate: (ws: { name: string; path: string }) => void;
+  onCreate: (ws: { name: string; path: string }) => void | Promise<void>;
 }
 
 /** Render project selection; workspace inputs exit through switch/create callbacks. */
@@ -21,6 +21,7 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<{ folderName: string; path: string } | null>(null);
   const [picking, setPicking] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [pickNotice, setPickNotice] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const cur = activeId === null ? undefined : workspaces.find((w) => w.id === activeId);
@@ -61,11 +62,19 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
   };
 
   /** Create a registered project; picked folder input exits after resetting the menu state. */
-  const create = () => {
-    if (!picked) return;
-    onCreate({ name: picked.folderName, path: picked.path });
-    setPicked(null);
-    setOpen(false);
+  const create = async () => {
+    if (!picked || opening) return;
+    setOpening(true);
+    setPickNotice(null);
+    try {
+      await onCreate({ name: picked.folderName, path: picked.path });
+      setPicked(null);
+      setOpen(false);
+    } catch (error) {
+      setPickNotice(`Could not open the selected project. ${parseApiError(error).message}`);
+    } finally {
+      setOpening(false);
+    }
   };
 
   return (
@@ -121,13 +130,18 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
             </>
           ) : (
             <div className="ws-create">
+              {pickNotice && (
+                <div className="ws-pick-notice" role="alert">{pickNotice}</div>
+              )}
               <div className="ws-create-file"><FolderIcon /> {picked.path}</div>
               <div className="ws-create-name" aria-label="Selected project name">
                 {picked.folderName}
               </div>
               <div className="ws-create-actions">
-                <button type="button" className="ws-cancel" onClick={() => setPicked(null)}>Cancel</button>
-                <button type="button" className="ws-confirm" onClick={create}>Open project</button>
+                <button type="button" className="ws-cancel" disabled={opening} onClick={() => setPicked(null)}>Cancel</button>
+                <button type="button" className="ws-confirm" disabled={opening} onClick={() => { void create(); }}>
+                  {opening ? 'Opening…' : 'Open project'}
+                </button>
               </div>
             </div>
           )}

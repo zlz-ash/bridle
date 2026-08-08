@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeSemanticLayout } from '../computeSemanticLayout';
 import { MAX_RENDER_NODES } from '../../hooks/projectMapPaging';
-import type { CodeEntity, CodeRelation, SemanticAnnotation } from '../../api/types';
+import type { CodeEntity, CodeRelation, ModuleCandidate, SemanticAnnotation } from '../../api/types';
 
 describe('computeSemanticLayout', () => {
   it('renders only active annotations and reports render truncation', () => {
@@ -78,7 +78,10 @@ describe('computeSemanticLayout', () => {
       parent_id: null,
       payload: {},
     }));
-    const moduleCandidates = [
+    const moduleCandidates: Array<Pick<
+      ModuleCandidate,
+      'id' | 'module_id' | 'name' | 'source' | 'status' | 'member_entity_ids' | 'confidence' | 'metrics' | 'files'
+    >> = [
       {
         id: 'static-src',
         module_id: 'src',
@@ -87,6 +90,8 @@ describe('computeSemanticLayout', () => {
         status: 'candidate',
         member_entity_ids: [],
         confidence: 1,
+        metrics: {},
+        files: [],
       },
       {
         id: 'ai-core',
@@ -96,6 +101,8 @@ describe('computeSemanticLayout', () => {
         status: 'candidate',
         member_entity_ids: entities.slice(0, 120).map((entity) => entity.id),
         confidence: 0.94,
+        metrics: {},
+        files: [],
       },
       {
         id: 'ai-api',
@@ -105,6 +112,8 @@ describe('computeSemanticLayout', () => {
         status: 'candidate',
         member_entity_ids: entities.slice(120).map((entity) => entity.id),
         confidence: 0.91,
+        metrics: {},
+        files: [],
       },
     ];
     const moduleEdges = [
