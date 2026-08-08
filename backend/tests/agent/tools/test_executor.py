@@ -329,3 +329,35 @@ async def test_normal_exit_returns_real_exit_code(tmp_path: Path) -> None:
     )
     assert result["exit_code"] == 7
     assert result.get("timed_out", False) is False
+
+
+@pytest.mark.asyncio
+async def test_run_output_is_not_persisted_without_explicit_runs_dir(
+    tmp_path: Path,
+) -> None:
+    result = await Executor(workspace=str(tmp_path)).run_command(
+        "echo local-only",
+        run_id="run-without-output-dir",
+    )
+
+    assert result["stdout_path"] is None
+    assert result["stderr_path"] is None
+    assert not (tmp_path / ".bridle-runs").exists()
+
+
+@pytest.mark.asyncio
+async def test_run_output_uses_explicit_runs_dir(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "explicit-runs"
+    result = await Executor(
+        workspace=str(tmp_path),
+        runs_dir=runs_dir,
+    ).run_command(
+        "echo persisted",
+        run_id="run-with-output-dir",
+    )
+
+    run_dir = runs_dir / "run-with-output-dir"
+    assert result["stdout_path"] == str(run_dir / "stdout.log")
+    assert result["stderr_path"] == str(run_dir / "stderr.log")
+    assert (run_dir / "stdout.log").read_text(encoding="utf-8").strip() == "persisted"
+    assert (run_dir / "stderr.log").read_text(encoding="utf-8") == ""

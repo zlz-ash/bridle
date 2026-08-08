@@ -47,9 +47,9 @@ class ProjectRuntimeRegistry:
     def __init__(
         self,
         *,
+        runtime_host: AgentRuntimeHost,
         logging_facade: LoggingFacade | None = None,
         retire_hook: RetireHook | None = None,
-        runtime_host: AgentRuntimeHost | None = None,
         agent_factory: MapAgentFactory | None = None,
     ) -> None:
         self._logging = logging_facade or get_logging_facade()
@@ -134,7 +134,7 @@ class ProjectRuntimeRegistry:
                 retire_callback=self.retire_if_idle,
                 logging_facade=self._logging,
             )
-            host = self._host()
+            host = self._runtime_host
             await self._destroy_stale_host_runtime(host, project_id)
             handle = None
             try:
@@ -260,21 +260,19 @@ class ProjectRuntimeRegistry:
                 await asyncio.gather(*pending, return_exceptions=True)
             failures.extend(self._finalizer_failures)
             self._finalizer_failures.clear()
-            host = self._runtime_host
-            if host is not None:
-                for handle in tuple(host.active_handles()):
-                    if handle.spec.role is not RuntimeRole.MAP:
-                        continue
-                    try:
-                        await host.destroy(handle)
-                    except Exception as exc:
-                        failures.append(
-                            ProjectRuntimeStopFailure(
-                                handle.spec.project_id,
-                                "project_runtime_host_retry_failed",
-                                type(exc).__name__,
-                            )
+            for handle in tuple(self._runtime_host.active_handles()):
+                if handle.spec.role is not RuntimeRole.MAP:
+                    continue
+                try:
+                    await self._runtime_host.destroy(handle)
+                except Exception as exc:
+                    failures.append(
+                        ProjectRuntimeStopFailure(
+                            handle.spec.project_id,
+                            "project_runtime_host_retry_failed",
+                            type(exc).__name__,
                         )
+                    )
             return ProjectRuntimeStopAllResult(tuple(failures))
 
     def _record_retired_finalizer(
@@ -315,18 +313,6 @@ class ProjectRuntimeRegistry:
         if inspect.isawaitable(result):
             await result
 
-    def _host(self) -> AgentRuntimeHost:
-        if self._runtime_host is None:
-            from bridle import database
-
-            database._ensure_engine()
-            assert database.async_session is not None
-            self._runtime_host = AgentRuntimeHost(
-                database.async_session,
-                facade=self._logging,
-            )
-        return self._runtime_host
-
     @staticmethod
     def _map_grant(project_id: str):
         return AgentAuthorizationService().resolve(
@@ -344,7 +330,7 @@ class ProjectRuntimeRegistry:
         if handle is None:
             await agent.stop()
             return
-        await self._host().destroy(handle)
+        await self._runtime_host.destroy(handle)
 
     @staticmethod
     async def _destroy_stale_host_runtime(
@@ -395,23 +381,3 @@ class ProjectRuntimeRegistry:
             generation=agent.generation,
             detail={"active_count": self.active_count},
         )
-
-
-_registry: ProjectRuntimeRegistry | None = None
-
-
-def get_project_runtime_registry() -> ProjectRuntimeRegistry:
-    global _registry
-    if _registry is None:
-        _registry = ProjectRuntimeRegistry()
-    return _registry
-
-
-def configure_project_runtime_registry(registry: ProjectRuntimeRegistry) -> None:
-    global _registry
-    _registry = registry
-
-
-def reset_project_runtime_registry_for_tests() -> None:
-    global _registry
-    _registry = None

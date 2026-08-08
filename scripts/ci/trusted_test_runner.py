@@ -62,6 +62,7 @@ def build_public_env(*, candidate_root: Path, probe: bool) -> dict[str, str]:
     for key in (
         "BRIDLE_RUN_DOCKER_TESTS",
         "BRIDLE_AGENT_IMAGE",
+        "BRIDLE_AGENT_IMAGE_DIGEST",
         "BRIDLE_REVIEW_SOURCE_DIGEST",
         "BRIDLE_REVIEW_IMAGE_DIGEST",
         "BRIDLE_IT_RUN_ID",
@@ -450,6 +451,9 @@ def main(argv: list[str] | None = None) -> int:
         "BRIDLE_WORKER_DOCKER_SANDBOX",
         "BRIDLE_FORCE_SUBPROCESS_WORKER",
         "BRIDLE_WORKER_IMAGE",
+        "BRIDLE_WORKER_IMAGE_DIGEST",
+        "BRIDLE_DIND_IMAGE",
+        "BRIDLE_PROBE_IMAGE",
         "BRIDLE_CONTROLLER_IPC_DIR",
     ):
         value = source_env.get(key, "").strip()

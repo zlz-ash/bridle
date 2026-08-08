@@ -2,15 +2,11 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from bridle.agent.container.runner import ContainerMount, ContainerRequest
-
-logger = logging.getLogger("bridle")
 
 
 def memory_bytes(value: str | int | None) -> int:
@@ -70,11 +66,46 @@ def normalize_security_opt(values: list[str] | tuple[str, ...] | None) -> tuple[
 def request_from_inspect_data(data: dict[str, Any]) -> ContainerRequest | None:
     if not data:
         return None
-    config = data.get("Config") or {}
-    host_config = data.get("HostConfig") or {}
-    labels = dict(config.get("Labels") or {})
+    raw_config = data.get("Config")
+    if raw_config is None:
+        config: dict[str, Any] = {}
+    elif isinstance(raw_config, dict):
+        config = raw_config
+    else:
+        raise ValueError("docker inspect Config must be an object")
+    raw_host_config = data.get("HostConfig")
+    if raw_host_config is None:
+        host_config: dict[str, Any] = {}
+    elif isinstance(raw_host_config, dict):
+        host_config = raw_host_config
+    else:
+        raise ValueError("docker inspect HostConfig must be an object")
+    raw_labels = config.get("Labels")
+    if raw_labels is None:
+        labels: dict[str, str] = {}
+    elif isinstance(raw_labels, dict):
+        labels = {}
+        for key, value in raw_labels.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ValueError(
+                    "docker inspect Config.Labels keys and values must be strings"
+                )
+            labels[key] = value
+    else:
+        raise ValueError("docker inspect Config.Labels must be an object")
+    raw_mounts = data.get("Mounts")
+    if raw_mounts is None:
+        inspect_mounts: list[Any] = []
+    elif isinstance(raw_mounts, list):
+        inspect_mounts = raw_mounts
+    else:
+        raise ValueError("docker inspect Mounts must be an array")
     mounts: list[ContainerMount] = []
-    for mount in data.get("Mounts") or []:
+    for index, mount in enumerate(inspect_mounts):
+        if not isinstance(mount, dict):
+            raise ValueError(
+                f"docker inspect Mounts[{index}] must be an object"
+            )
         source = mount.get("Source")
         target = mount.get("Destination")
         if not source or not target:
@@ -88,6 +119,8 @@ def request_from_inspect_data(data: dict[str, Any]) -> ContainerRequest | None:
     command = config.get("Cmd") or []
     if isinstance(command, str):
         command = [command]
+    elif not isinstance(command, list):
+        raise ValueError("docker inspect Config.Cmd must be an array or string")
     keep_alive = "keep-alive" in " ".join(str(x) for x in command)
     image_id = str(data.get("Image") or "")
     if image_id and not image_id.startswith("sha256:"):
@@ -119,46 +152,16 @@ def request_from_inspect_data(data: dict[str, Any]) -> ContainerRequest | None:
     )
 
 
-def _parse_docker_inspect_json(raw: str) -> dict[str, Any] | None:
+def parse_docker_inspect_json(raw: str) -> dict[str, Any]:
+    """Parse one ``docker inspect --format '{{json .}}'`` payload."""
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         sanitized = re.sub(r'(?<!\\)\\(?!["\\/bfnrtu])', r"\\\\", raw)
         try:
             payload = json.loads(sanitized)
-        except json.JSONDecodeError:
-            return None
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid docker inspect JSON") from exc
     if not isinstance(payload, dict):
-        return None
+        raise ValueError("docker inspect JSON must be an object")
     return payload
-
-
-def inspect_container_request(
-    *,
-    executable: str,
-    container_id: str,
-    timeout: int = 30,
-) -> ContainerRequest | None:
-    try:
-        result = subprocess.run(
-            [executable, "inspect", "--format", "{{json .}}", container_id],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.info(
-            "docker_inspect_failed",
-            extra={
-                "action": "docker_inspect_failed",
-                "status": "failed",
-                "detail": {"container_id": container_id, "error": str(exc)},
-            },
-        )
-        return None
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    payload = _parse_docker_inspect_json(result.stdout)
-    if payload is None:
-        return None
-    return request_from_inspect_data(payload)

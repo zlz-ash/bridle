@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -35,7 +34,7 @@ def _container_slot_layout() -> ActiveSlotLayout:
         slot_root=Path("/workspace"),
         project=Path("/workspace/project"),
         baseline=Path("/workspace/baseline"),
-        mocks=Path("/workspace/mocks"),
+        contracts=Path("/workspace/contracts"),
         output=Path("/workspace/output"),
         diagnostics=Path("/workspace/diagnostics"),
     )
@@ -93,14 +92,6 @@ def _run_argv(
 ) -> dict[str, Any]:
     original_argv = [str(x) for x in argv]
     executed_argv = list(original_argv)
-    fake_host_argv = (
-        os.name == "nt"
-        and os.environ.get("BRIDLE_FAKE_CONTAINER_RUNNER") == "1"
-        and len(executed_argv) == 3
-        and executed_argv[:2] == ["bash", "-lc"]
-    )
-    if fake_host_argv:
-        executed_argv = shlex.split(executed_argv[2], posix=True)
     if executed_argv and executed_argv[0] == "python":
         executed_argv[0] = sys.executable
     is_pytest = _is_pytest_argv(executed_argv)
@@ -109,6 +100,7 @@ def _run_argv(
         pytest_result_path.unlink(missing_ok=True)
         executed_argv.extend(["-p", "bridle.agent.container.pytest_result_plugin"])
         env = dict(os.environ)
+        env["PYTEST_ADDOPTS"] = "-p no:cacheprovider"
         env["BRIDLE_PYTEST_RESULT_PATH"] = str(pytest_result_path)
         env["BRIDLE_PYTEST_PROJECT_ROOT"] = str(cwd)
     started = time.monotonic()
@@ -129,7 +121,6 @@ def _run_argv(
         stderr, stderr_trunc = _truncate(result.stderr or "")
         payload = {
             "argv": original_argv,
-            "execution_adapter": "windows_fake_host_argv" if fake_host_argv else None,
             "exit_code": result.returncode,
             "stdout": stdout,
             "stderr": stderr,
@@ -250,7 +241,7 @@ def run_container_task(
                 slot_root=fallback,
                 project=fallback / "project",
                 baseline=fallback / "baseline",
-                mocks=fallback / "mocks",
+                contracts=fallback / "contracts",
                 output=output_dir,
                 diagnostics=fallback / "diagnostics",
             ),
@@ -262,7 +253,7 @@ def run_container_task(
         slot_root=candidate_root,
         project=candidate_root / "project",
         baseline=candidate_root / "baseline",
-        mocks=candidate_root / "mocks",
+        contracts=candidate_root / "contracts",
         output=candidate_root / "output",
         diagnostics=candidate_root / "diagnostics",
     )
@@ -278,7 +269,7 @@ def _run_task_at_layout(
     layout.output.mkdir(parents=True, exist_ok=True)
     project_dir = layout.project
     baseline_dir = layout.baseline
-    mocks_dir = layout.mocks
+    contracts_dir = layout.contracts
     cwd = project_dir if project_dir.is_dir() else layout.slot_root
     cwd.mkdir(parents=True, exist_ok=True)
 
@@ -290,7 +281,7 @@ def _run_task_at_layout(
             cached_candidate_rel = None
 
     baseline_before = _scan_tree(baseline_dir)
-    mocks_before = _scan_tree(mocks_dir)
+    contracts_before = _scan_tree(contracts_dir)
     project_before = _scan_tree(project_dir)
 
     try:
@@ -300,20 +291,20 @@ def _run_task_at_layout(
 
     protected = request.get("protected_hashes") or {}
     expected_baseline = protected.get("baseline")
-    expected_mocks = protected.get("mocks")
+    expected_contracts = protected.get("contracts")
     if expected_baseline is not None and baseline_before != expected_baseline:
         return _write_failure(
             layout,
-            error_code="baseline_or_mock_tampered",
+            error_code="baseline_or_contract_tampered",
             exit_code=5,
             extra={"phase": "pre_exec", "surface": "baseline"},
         )
-    if expected_mocks is not None and mocks_before != expected_mocks:
+    if expected_contracts is not None and contracts_before != expected_contracts:
         return _write_failure(
             layout,
-            error_code="baseline_or_mock_tampered",
+            error_code="baseline_or_contract_tampered",
             exit_code=5,
-            extra={"phase": "pre_exec", "surface": "mocks"},
+            extra={"phase": "pre_exec", "surface": "contracts"},
         )
 
     results: list[dict[str, Any]] = []
@@ -345,18 +336,18 @@ def _run_task_at_layout(
                 break
 
     baseline_after = _scan_tree(baseline_dir)
-    mocks_after = _scan_tree(mocks_dir)
-    if baseline_before != baseline_after or mocks_before != mocks_after:
+    contracts_after = _scan_tree(contracts_dir)
+    if baseline_before != baseline_after or contracts_before != contracts_after:
         return _write_failure(
             layout,
-            error_code="baseline_or_mock_tampered",
+            error_code="baseline_or_contract_tampered",
             exit_code=5,
             results=results,
             extra={
                 "baseline_before": baseline_before,
                 "baseline_after": baseline_after,
-                "mocks_before": mocks_before,
-                "mocks_after": mocks_after,
+                "contracts_before": contracts_before,
+                "contracts_after": contracts_after,
             },
         )
 

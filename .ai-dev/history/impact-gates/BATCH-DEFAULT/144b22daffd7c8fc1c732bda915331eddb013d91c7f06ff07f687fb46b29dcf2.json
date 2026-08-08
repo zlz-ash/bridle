@@ -1,0 +1,35 @@
+{
+  "batch_id": "BATCH-DEFAULT",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:pipeline-commands.json"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "144b22daffd7c8fc1c732bda915331eddb013d91c7f06ff07f687fb46b29dcf2",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "61d0226c6d7831223f4805b831f0ebdf0fb4aefd480fd4b87e92d6f764fc3cb2",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "3c9b1cbdec053b3d537bbc4ec9c35b16e3ab0811d3bdfd204ed9f3d3f699be2c",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-DEFAULT/144b22daffd7c8fc1c732bda915331eddb013d91c7f06ff07f687fb46b29dcf2.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:pipeline-commands.json"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

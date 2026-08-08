@@ -6,7 +6,7 @@ import asyncio
 import pytest
 
 from bridle.agent.memory.short_term_memory import _COMPACTED_PREFIX, ShortTermMemory
-from bridle.agent.providers.agent_provider import FakeAgentProvider
+from tests.helpers.providers import FakeAgentProvider
 
 
 class TestIncrementalConversationOptimizer:

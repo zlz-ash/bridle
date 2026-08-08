@@ -17,8 +17,8 @@ from bridle.agent.container.candidate_contract import (
     compute_patches,
 )
 from bridle.agent.container.candidate_path_guard import validate_safe_id
-from bridle.agent.container.image_identity import resolve_image_identity
-from bridle.agent.container.workset import MapInterfaceMock, MapWorksetInput
+from bridle.agent.container.image_identity import require_immutable_image_reference
+from bridle.agent.container.workset import MapInterfaceContract, MapWorksetInput
 from bridle.agent.container.workspace import ContainerWorkspaceBuilder, ContainerWorkspaceResult
 from bridle.logging.facade import LoggingFacade, get_logging_facade
 
@@ -37,15 +37,19 @@ class CandidateSetup:
 class CandidateExecutionService:
     """Build candidate directories and contracts from map execution snapshots."""
 
-    DEFAULT_IMAGE = "bridle-agent:local"
-
     def __init__(
         self,
         project_root: str | Path,
         *,
+        image_ref: str | None = None,
         facade: LoggingFacade | None = None,
     ) -> None:
         self.project_root = Path(project_root).resolve()
+        self._image_ref = (
+            (image_ref or "").strip()
+            or os.environ.get("BRIDLE_AGENT_IMAGE_DIGEST", "").strip()
+            or os.environ.get("BRIDLE_AGENT_IMAGE", "").strip()
+        )
         self._facade = facade or get_logging_facade()
 
     def freeze_submission(self, setup: CandidateSetup) -> CandidateSubmission:
@@ -221,14 +225,14 @@ class CandidateExecutionService:
         test_files = tuple(entity["path"] for entity in snapshot.get("test_entities") or [])
         test_commands = tuple(str(item) for item in snapshot.get("test_commands") or [] if str(item).strip())
 
-        mocks: tuple[MapInterfaceMock, ...] = tuple(
-            MapInterfaceMock(
+        contracts: tuple[MapInterfaceContract, ...] = tuple(
+            MapInterfaceContract(
                 interface_id=str(item["interface_id"]),
                 from_module=str(item["from_module"]),
                 to_module=str(item["to_module"]),
                 file_path=str(item["file_path"]),
-                mock_hash=str(item["mock_hash"]),
-                entity_version=str(item.get("entity_version") or item["mock_hash"]),
+                contract_hash=str(item["contract_hash"]),
+                entity_version=str(item.get("entity_version") or item["contract_hash"]),
             )
             for item in snapshot.get("interfaces") or []
         )
@@ -239,7 +243,7 @@ class CandidateExecutionService:
             implementation_files=impl_files,
             test_files=test_files,
             test_commands=test_commands,
-            interface_mocks=mocks,
+            interface_contracts=contracts,
             readonly_context=tuple(readonly_files or []),
             test_dir=snapshot.get("test_dir"),
         )
@@ -251,7 +255,7 @@ class CandidateExecutionService:
             node_id=node_id,
             workset=workset,
         )
-        image_version = resolve_image_identity(self.DEFAULT_IMAGE)
+        image_version = require_immutable_image_reference(self._image_ref)
         fingerprint = compute_boundary_fingerprint(
             module_id=module_id,
             implementation_entities=list(snapshot.get("implementation_entities") or []),

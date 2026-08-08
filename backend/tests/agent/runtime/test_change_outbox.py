@@ -22,16 +22,15 @@ from bridle.agent.runtime.change_outbox import (
     ChangeOutbox,
     formal_write_entry_inventory,
 )
+from bridle.agent.runtime.gateway import AgentGateway
 from bridle.agent.runtime.host import AgentRuntimeHost
 from bridle.agent.runtime.mailbox import AgentAddress
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
-from bridle.agent.runtime.project_registry import (
-    ProjectRuntimeRegistry,
-    configure_project_runtime_registry,
-    reset_project_runtime_registry_for_tests,
-)
+from bridle.agent.runtime.project_registry import ProjectRuntimeRegistry
 from bridle.logging.facade import LoggingFacade
 from bridle.logging.schema import LogEvent
+from tests.helpers.app_factory import create_test_container_backend_registry
+from tests.helpers.providers import TestAgentProviderFactory
 
 
 class SimulatedCrash(BaseException):
@@ -515,15 +514,16 @@ async def test_gateway_forwarder_publishes_ready_and_stops_cleanly(
 ) -> None:
     from bridle.agent.runtime import gateway as gateway_module
 
-    await gateway_module.shutdown_gateway_runtimes()
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
-    configure_project_runtime_registry(
-        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions))
+    gateway = AgentGateway(
+        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions)),
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
     )
     ready = _commit(_outbox(test_workspace))
     assert ready.intent is not None
     try:
-        handle = await gateway_module._ensure_change_outbox_forwarder(
+        handle = await gateway._ensure_change_outbox_forwarder(
             project_path=str(test_workspace),
             project_id="project-outbox",
             facade=LoggingFacade(sinks=[]),
@@ -552,10 +552,9 @@ async def test_gateway_forwarder_publishes_ready_and_stops_cleanly(
         assert receipt_exists
         assert mail_status == "delivered"
         gateway_source = inspect.getsource(gateway_module)
-        assert "await _ensure_change_outbox_forwarder(" in gateway_source
+        assert "await self._ensure_change_outbox_forwarder(" in gateway_source
     finally:
-        await gateway_module.shutdown_gateway_runtimes()
-        reset_project_runtime_registry_for_tests()
+        await gateway.shutdown()
     assert handle.task.done()
 
 
@@ -649,11 +648,17 @@ async def test_forwarder_retries_wake_after_mail_is_already_delivered(
 
 @pytest.mark.asyncio
 async def test_gateway_shutdown_closes_mailbox_after_forwarder_task_failure(
+    db: AsyncSession,
     test_workspace: Path,
 ) -> None:
     from bridle.agent.runtime import gateway as gateway_module
 
-    await gateway_module.shutdown_gateway_runtimes()
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    gateway = AgentGateway(
+        ProjectRuntimeRegistry(runtime_host=AgentRuntimeHost(sessions)),
+        container_backend_registry=create_test_container_backend_registry(),
+        provider_factory=TestAgentProviderFactory(),
+    )
     mailbox = _mailbox(test_workspace)
 
     async def fail() -> None:
@@ -663,12 +668,12 @@ async def test_gateway_shutdown_closes_mailbox_after_forwarder_task_failure(
     with pytest.raises(RuntimeError):
         await task
     key = (str(test_workspace.resolve()), "project-outbox")
-    gateway_module._outbox_forwarders[key] = gateway_module._OutboxForwarderHandle(
+    gateway._outbox_forwarders[key] = gateway_module._OutboxForwarderHandle(
         stop=asyncio.Event(),
         task=task,
         mailbox=mailbox,
     )
-    await gateway_module.shutdown_gateway_runtimes()
+    await gateway.shutdown()
     target = AgentAddress("project-outbox", "map-runtime", 1)
     assert (await mailbox.receive(target, timeout=0)).status == "closed"
 

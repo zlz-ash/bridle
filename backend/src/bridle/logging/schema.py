@@ -26,6 +26,7 @@ class LogEvent:
     action: str
     status: str
     level: LogLevel = LogLevel.INFO
+    app_instance_id: str | None = None
     trace_id: str | None = None
     message_id: str | None = None
     project_id: str | None = None

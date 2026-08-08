@@ -5,8 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 
-import pytest
-
 from bridle.agent.container.candidate_contract import (
     CandidateExecutionRequest,
     CandidateExecutionResult,
@@ -36,7 +34,10 @@ def test_candidate_request_round_trips_through_existing_workspace_manifest(
     test_file = test_workspace / "tests" / "test_module.py"
     test_file.parent.mkdir(parents=True)
     test_file.write_text("def test_value():\n    assert True\n", encoding="utf-8")
-    setup = CandidateExecutionService(test_workspace).prepare_from_snapshot(
+    setup = CandidateExecutionService(
+        test_workspace,
+        image_ref=f"sha256:{'a' * 64}",
+    ).prepare_from_snapshot(
         {
             "module_id": "mod-roundtrip",
             "node_id": "node-roundtrip",

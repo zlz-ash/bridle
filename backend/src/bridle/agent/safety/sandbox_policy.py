@@ -200,7 +200,7 @@ class SandboxPolicy:
         """Reject patches to readonly mock/interface paths."""
         norm = ProposalPathValidator.normalize_workspace_relative(str(path).strip())
         if norm in self.readonly_files:
-            errors = [f"Path '{norm}' is readonly (module interface mock)"]
+            errors = [f"Path '{norm}' is readonly (module interface contract)"]
             return errors
         return []
 

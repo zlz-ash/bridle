@@ -1,0 +1,84 @@
+{
+  "batch_id": null,
+  "cleanup_complete": true,
+  "entries": [
+    {
+      "content_hash": "c00fc4d207af08e3972fea35d96475bf64b9dbc55f7dbc50db0da656909ff475",
+      "size": 1941,
+      "source_path": ".ai-dev/ci/contracts/map-container-test-contract.json",
+      "target_path": ".ai-dev-runtime/ci/contracts/map-container-test-contract.json"
+    },
+    {
+      "content_hash": "c4b0e51e0ade6fd736f75a051a858c2015ea2cb594483d2d2fa98c34c880a1b3",
+      "size": 5631,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-container/events.jsonl",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-container/events.jsonl"
+    },
+    {
+      "content_hash": "8e611ed62a3fe044d20df875ba0aae08b28e69531b6db7cee7bfd72b847ed9d6",
+      "size": 375,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-container/summary.json",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-container/summary.json"
+    },
+    {
+      "content_hash": "2ec54d461a0e4c479d27382f2080b7f2430241d379e2df473c492e3c82222d12",
+      "size": 11391,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-map/events.jsonl",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-map/events.jsonl"
+    },
+    {
+      "content_hash": "975a61c362aaeb0a121f0b0a4c77c117c39e4f351bd40b20342b33f1f99c0a3c",
+      "size": 383,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-map/summary.json",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-map/summary.json"
+    },
+    {
+      "content_hash": "55cfae2675a074dc7388ac32530aeeb6b71e2a224e7a8570508f237356bc9829",
+      "size": 17833,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-map-unsandboxed/events.jsonl",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-map-unsandboxed/events.jsonl"
+    },
+    {
+      "content_hash": "968556d9d891119ce40e6afe90628e3ef05196bec909cfe25b1c7fe7e71226ba",
+      "size": 395,
+      "source_path": ".ai-dev/ci/runs/docs-sync-20260719-map-unsandboxed/summary.json",
+      "target_path": ".ai-dev-runtime/ci/runs/docs-sync-20260719-map-unsandboxed/summary.json"
+    },
+    {
+      "content_hash": "a0789582853b7a2a43ea71a2fbc18e70fac5624e4caf3ba3b0009c78db3b645d",
+      "size": 16974,
+      "source_path": ".ai-dev/ci/tests/__pycache__/test_verify_module_ci_gates.cpython-314-pytest-9.0.2.pyc",
+      "target_path": ".ai-dev-runtime/ci/tests/__pycache__/test_verify_module_ci_gates.cpython-314-pytest-9.0.2.pyc"
+    },
+    {
+      "content_hash": "591c0918206e1bed51196f227be9fd77556a1bf5b2e053a4e554170854cd2d07",
+      "size": 4001,
+      "source_path": ".ai-dev/ci/tests/test_verify_module_ci_gates.py",
+      "target_path": ".ai-dev-runtime/ci/tests/test_verify_module_ci_gates.py"
+    },
+    {
+      "content_hash": "303599305ea71dfb277bb20911814a321166526512f462e394700728dbb1d92b",
+      "size": 2218,
+      "source_path": ".ai-dev/evidence/docs-code-alignment-20260719.json",
+      "target_path": ".ai-dev-runtime/evidence/docs-code-alignment-20260719.json"
+    },
+    {
+      "content_hash": "6b3da675c98e80ecf8ddb012deed63ec70b00f7c247bb1b05556118b878d33f8",
+      "size": 43467,
+      "source_path": ".ai-dev/evidence/real-api-readiness-audit-2026-07-20.md",
+      "target_path": ".ai-dev-runtime/evidence/real-api-readiness-audit-2026-07-20.md"
+    },
+    {
+      "content_hash": "5524960e8e7c3b2023481d5f021062e88b2a0b1ff981134600dadc878fa29dad",
+      "size": 1467,
+      "source_path": ".ai-dev/README.md",
+      "target_path": ".ai-dev-runtime/README.md"
+    }
+  ],
+  "epoch_after": 2,
+  "epoch_before": 1,
+  "kind": "storage-layout-migration",
+  "run_id": "bootstrap-b1587cc906372a80",
+  "schema_version": 1,
+  "status": "cleaned"
+}

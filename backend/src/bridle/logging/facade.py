@@ -27,6 +27,18 @@ class LoggingFacade:
                     extra={"detail": {"action": event.action}},
                     exc_info=False,
                 )
+        if event.trace_id is None:
+            return
+        try:
+            from bridle.observability.facade import get_observability
+
+            get_observability().record_log_event(event)
+        except Exception:
+            logging.getLogger("bridle.observability").error(
+                "observability_log_event_mirror_failed",
+                extra={"detail": {"action": event.action}},
+                exc_info=False,
+            )
 
     def _build_event(
         self,
@@ -43,6 +55,7 @@ class LoggingFacade:
             action=action,
             status=status,
             level=level,
+            app_instance_id=_as_str(merged.get("app_instance_id")),
             trace_id=_as_str(merged.get("trace_id")),
             message_id=_as_str(merged.get("message_id")),
             project_id=_as_str(merged.get("project_id")),

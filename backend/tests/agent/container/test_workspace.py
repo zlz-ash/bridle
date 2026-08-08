@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from bridle.agent.container.candidate_path_guard import CandidatePathError
-from bridle.agent.container.workset import MapInterfaceMock, MapWorksetInput, ModuleWorksetResolver
+from bridle.agent.container.workset import MapInterfaceContract, MapWorksetInput, ModuleWorksetResolver
 from bridle.agent.container.workspace import ContainerWorkspaceBuilder
 
 
@@ -35,41 +35,52 @@ def _minimal_workset(
 
 
 class TestModuleWorksetResolver:
-    def test_includes_module_files_tests_and_mocks(self, test_workspace: Path) -> None:
+    def test_includes_module_files_tests_and_contracts(self, test_workspace: Path) -> None:
         (test_workspace / "src" / "mod.py").parent.mkdir(parents=True)
         (test_workspace / "src" / "mod.py").write_text("mod\n", encoding="utf-8")
         (test_workspace / "tests" / "test_mod.py").parent.mkdir(parents=True)
         (test_workspace / "tests" / "test_mod.py").write_text("test\n", encoding="utf-8")
-        mock_path = test_workspace / "mocks" / "iface.py"
-        mock_path.parent.mkdir(parents=True)
-        mock_path.write_text("mock\n", encoding="utf-8")
-        mock_hash = _sha(mock_path)
+        contract_path = test_workspace / "contracts" / "iface.py"
+        contract_path.parent.mkdir(parents=True)
+        contract_path.write_text("contract\n", encoding="utf-8")
+        contract_hash = _sha(contract_path)
 
-        result = ModuleWorksetResolver(test_workspace).resolve(
-            MapWorksetInput(
-                module_id="mod-a",
-                node_id="n1",
-                implementation_files=("src/mod.py",),
-                test_files=("tests/test_mod.py",),
-                test_commands=("python -m pytest tests/test_mod.py -q",),
-                interface_mocks=(
-                    MapInterfaceMock(
-                        interface_id="iface-1",
-                        from_module="other",
-                        to_module="mod-a",
-                        file_path="mocks/iface.py",
-                        mock_hash=mock_hash,
-                        entity_version=mock_hash,
-                    ),
+        workset = MapWorksetInput(
+            module_id="mod-a",
+            node_id="n1",
+            implementation_files=("src/mod.py",),
+            test_files=("tests/test_mod.py",),
+            test_commands=("python -m pytest tests/test_mod.py -q",),
+            interface_contracts=(
+                MapInterfaceContract(
+                    interface_id="iface-1",
+                    from_module="other",
+                    to_module="mod-a",
+                    file_path="contracts/iface.py",
+                    contract_hash=contract_hash,
+                    entity_version=contract_hash,
                 ),
-            )
+            ),
         )
+        result = ModuleWorksetResolver(test_workspace).resolve(workset)
 
         assert result.error_code is None
         assert result.write_set == ["src/mod.py", "tests/test_mod.py"]
-        assert "mocks/iface.py" in result.readonly_files
-        assert "mocks/iface.py" in result.read_set
+        assert "contracts/iface.py" in result.readonly_files
+        assert "contracts/iface.py" in result.read_set
         assert len(result.entries) == 3
+
+        workspace = ContainerWorkspaceBuilder(test_workspace).build_candidate_workspace(
+            candidate_id="cand-contract",
+            module_id="mod-a",
+            run_id="run-contract",
+            node_id="n1",
+            workset=workset,
+        )
+        assert "contracts/iface.py" in workspace.readonly_files
+        assert "contracts/iface.py" not in workspace.write_set
+        assert (workspace.root / "contracts" / "contracts" / "iface.py").is_file()
+        assert not (workspace.project_dir / "contracts" / "iface.py").exists()
 
     def test_rejects_missing_map_entity(self, test_workspace: Path) -> None:
         result = ModuleWorksetResolver(test_workspace).resolve(
@@ -77,10 +88,10 @@ class TestModuleWorksetResolver:
         )
         assert result.error_code == "module_boundary_incomplete"
 
-    def test_rejects_mock_hash_mismatch(self, test_workspace: Path) -> None:
-        mock_path = test_workspace / "mocks" / "iface.py"
-        mock_path.parent.mkdir(parents=True)
-        mock_path.write_text("mock\n", encoding="utf-8")
+    def test_rejects_contract_hash_mismatch(self, test_workspace: Path) -> None:
+        contract_path = test_workspace / "contracts" / "iface.py"
+        contract_path.parent.mkdir(parents=True)
+        contract_path.write_text("contract\n", encoding="utf-8")
         result = ModuleWorksetResolver(test_workspace).resolve(
             MapWorksetInput(
                 module_id="mod-a",
@@ -88,20 +99,20 @@ class TestModuleWorksetResolver:
                 implementation_files=(),
                 test_files=(),
                 test_commands=(),
-                interface_mocks=(
-                    MapInterfaceMock(
+                interface_contracts=(
+                    MapInterfaceContract(
                         interface_id="iface-1",
                         from_module="a",
                         to_module="b",
-                        file_path="mocks/iface.py",
-                        mock_hash="deadbeef",
+                        file_path="contracts/iface.py",
+                        contract_hash="deadbeef",
                         entity_version="deadbeef",
                     ),
                 ),
             )
         )
         assert result.error_code == "module_boundary_incomplete"
-        assert result.error_detail["reason"] == "mock_hash_mismatch"
+        assert result.error_detail["reason"] == "contract_hash_mismatch"
 
     def test_rejects_symlink_escape(self, test_workspace: Path) -> None:
         if os.name == "nt":

@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- READ_WHEN: 修改观测开关、Langfuse 版本、外部 trace 发送或日志降级策略前阅读。 -->
 <!-- SKIP_WHEN: 只需要本地日志字段或 API 路径时跳过。 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json -->
+<!-- PRIMARY_SOURCES: backend/pyproject.toml, backend/src/bridle/observability, backend/src/bridle/logging -->
 
 # ADR-004: 可选 Langfuse v4 观测适配器
 
@@ -62,4 +62,4 @@ Bridle 需要完整的本地日志流程，同时可在配置允许时把观测�
 
 **Update Triggers:** Langfuse 主版本、适配器、观测开关、host/key 变量或失败策略变化。
 
-**Verification：** 对照 Context Store 的 observability 与环境变量名；不得读取或记录本地环境文件的值。本轮未执行外部 Langfuse 连接测试。
+**Verification：** 对照观测配置、adapter/facade 和 `langfuse>=4,<5` 依赖；不得读取或记录本地环境文件的值。外部连接状态只能由显式 `bridle obs check` 或集成测试证明。

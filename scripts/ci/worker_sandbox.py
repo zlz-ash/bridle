@@ -6,11 +6,12 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 LOGGER = logging.getLogger("bridle.worker_sandbox")
@@ -64,8 +65,23 @@ def use_docker_sandbox(*, public_env: Mapping[str, str] | None = None) -> bool:
     return (public_env or {}).get("BRIDLE_ISOLATION_PROBE") == "1"
 
 
+_IMMUTABLE_IMAGE_REF = re.compile(
+    r"^(?:sha256:[0-9a-fA-F]{64}|\S+@sha256:[0-9a-fA-F]{64})$"
+)
+
+
 def worker_image_ref() -> str:
-    return os.environ.get("BRIDLE_WORKER_IMAGE", "").strip() or "python:3.12-slim-bookworm"
+    reference = (
+        os.environ.get("BRIDLE_WORKER_IMAGE_DIGEST", "").strip()
+        or os.environ.get("BRIDLE_WORKER_IMAGE", "").strip()
+    )
+    if not reference:
+        LOGGER.error("worker_image_reference_missing")
+        raise RuntimeError("worker_image_reference_missing")
+    if not _IMMUTABLE_IMAGE_REF.fullmatch(reference):
+        LOGGER.error("worker_image_reference_not_immutable reference=%s", reference)
+        raise RuntimeError("worker_image_reference_not_immutable")
+    return reference
 
 
 def map_paths_for_sandbox(
@@ -210,6 +226,129 @@ def docker_worker_run_identity(public_env: Mapping[str, str]) -> tuple[int, int]
     return run_uid, run_gid
 
 
+def _worker_inspect(container_ref: str):
+    return subprocess.run(
+        ["docker", "inspect", "--type", "container", "--format", "{{json .}}", container_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def _cleanup_timed_out_worker(*, container_name: str, run_id: str) -> dict[str, object]:
+    diagnostics: dict[str, object] = {
+        "container_name": container_name,
+        "status": "failed",
+        "identity_verified": False,
+        "resource_may_remain": True,
+    }
+    try:
+        inspected = _worker_inspect(container_name)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        diagnostics.update(
+            {
+                "error_code": "worker_timeout_identity_inspect_failed",
+                "detail": type(exc).__name__,
+            }
+        )
+        return diagnostics
+    missing_text = f"{inspected.stdout}\n{inspected.stderr}".lower()
+    if inspected.returncode != 0:
+        if "no such object" in missing_text or "no such container" in missing_text:
+            diagnostics.update(
+                {
+                    "status": "completed",
+                    "identity_verified": True,
+                    "post_inspect": "not_found",
+                    "resource_may_remain": False,
+                }
+            )
+            return diagnostics
+        diagnostics.update(
+            {
+                "error_code": "worker_timeout_identity_inspect_failed",
+                "detail": inspected.stderr[-2000:],
+            }
+        )
+        return diagnostics
+    try:
+        payload = json.loads(inspected.stdout)
+    except (TypeError, json.JSONDecodeError):
+        diagnostics["error_code"] = "worker_timeout_identity_invalid"
+        return diagnostics
+    container_id = str(payload.get("Id") or "") if isinstance(payload, dict) else ""
+    actual_name = str(payload.get("Name") or "").removeprefix("/") if isinstance(payload, dict) else ""
+    config = payload.get("Config") if isinstance(payload, dict) else None
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    actual_run_id = labels.get("bridle.worker_run_id") if isinstance(labels, dict) else None
+    if (
+        len(container_id) != 64
+        or any(char not in "0123456789abcdefABCDEF" for char in container_id)
+        or actual_name != container_name
+        or actual_run_id != run_id
+    ):
+        diagnostics.update(
+            {
+                "error_code": "worker_timeout_identity_mismatch",
+                "actual_name": actual_name,
+                "actual_run_id": actual_run_id,
+            }
+        )
+        return diagnostics
+    diagnostics.update({"identity_verified": True, "container_id": container_id})
+    cleanup_failed = False
+    for operation, command in (
+        ("stop", ["docker", "stop", "-t", "5", container_id]),
+        ("remove", ["docker", "rm", "-f", container_id]),
+    ):
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            cleanup_failed = True
+            diagnostics[f"{operation}_error"] = type(exc).__name__
+            continue
+        diagnostics[f"{operation}_exit_code"] = result.returncode
+        if result.returncode != 0:
+            cleanup_failed = True
+            diagnostics[f"{operation}_error"] = result.stderr[-2000:]
+    try:
+        post_inspect = _worker_inspect(container_id)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        diagnostics.update(
+            {
+                "error_code": "worker_timeout_post_inspect_failed",
+                "post_inspect": "failed",
+                "post_inspect_detail": type(exc).__name__,
+            }
+        )
+        return diagnostics
+    post_text = f"{post_inspect.stdout}\n{post_inspect.stderr}".lower()
+    if post_inspect.returncode != 0 and (
+        "no such object" in post_text or "no such container" in post_text
+    ):
+        diagnostics["post_inspect"] = "not_found"
+        diagnostics["resource_may_remain"] = False
+        if cleanup_failed:
+            diagnostics["error_code"] = "worker_timeout_cleanup_failed"
+        else:
+            diagnostics["status"] = "completed"
+        return diagnostics
+    diagnostics.update(
+        {
+            "error_code": "worker_timeout_cleanup_container_remains",
+            "post_inspect": "present" if post_inspect.returncode == 0 else "failed",
+        }
+    )
+    return diagnostics
+
+
 def _spawn_docker_worker(
     *,
     request_payload: str,
@@ -291,9 +430,13 @@ def _spawn_docker_worker(
     cmd = [
         "docker",
         "run",
+        "--pull",
+        "never",
         "--rm",
         "--name",
         container_name,
+        "--label",
+        f"bridle.worker_run_id={run_id}",
         *network_args,
         "-u",
         f"{run_uid}:{run_gid}",
@@ -336,14 +479,26 @@ def _spawn_docker_worker(
         )
         _append_worker_diagnostic(f"worker_container_cmd={' '.join(cmd)}")
     if capture.timed_out:
-        inspect = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", container_name],
-            capture_output=True,
-            text=True,
-            check=False,
+        cleanup_diagnostics = _cleanup_timed_out_worker(
+            container_name=container_name,
+            run_id=run_id,
         )
-        if inspect.returncode == 0 and inspect.stdout.strip() == "true":
-            subprocess.run(["docker", "stop", "-t", "5", container_name], capture_output=True, check=False)
+        cleanup_payload = json.dumps(cleanup_diagnostics, sort_keys=True, separators=(",", ":"))
+        LOGGER.info("worker_timeout_cleanup diagnostics=%s", cleanup_payload)
+        _append_worker_diagnostic(f"worker_timeout_cleanup diagnostics={cleanup_payload}")
+        if cleanup_diagnostics.get("status") != "completed":
+            error_code = str(
+                cleanup_diagnostics.get("error_code") or "worker_timeout_cleanup_failed"
+            )
+            stable_error = f"worker_timeout_cleanup_failed:{error_code}"
+            LOGGER.error(stable_error)
+            try:
+                capture = replace(
+                    capture,
+                    stderr=capture.stderr + ("\n" + stable_error).encode("utf-8"),
+                )
+            except TypeError:
+                _append_worker_diagnostic(stable_error)
     return capture
 
 

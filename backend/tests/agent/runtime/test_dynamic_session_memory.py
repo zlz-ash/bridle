@@ -32,7 +32,7 @@ async def _message(db, session_id: str, role: str, content: str):
     )
 
 
-async def test_gateway_reuses_session_window_and_reads_only_delta(
+async def test_gateway_reuses_checkpoint_only_within_exact_turn_boundary(
     db,
     test_workspace,
     monkeypatch,
@@ -42,23 +42,11 @@ async def test_gateway_reuses_session_window_and_reads_only_delta(
     old = await _message(db, session.id, "user", "old-" + "x" * 40)
     first_current = await _message(db, session.id, "assistant", "first-current")
 
-    calls = 0
-    original = ProjectSessionService.list_messages_after
     original_get_checkpoint = ProjectSessionService.get_memory_checkpoint
-
-    async def counted_list_messages_after(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return await original(*args, **kwargs)
 
     async def forbidden_full_history(*_args, **_kwargs):
         raise AssertionError("hot path must not call list_messages")
 
-    monkeypatch.setattr(
-        ProjectSessionService,
-        "list_messages_after",
-        counted_list_messages_after,
-    )
     monkeypatch.setattr(ProjectSessionService, "list_messages", forbidden_full_history)
 
     async def optimizer(summary: str, evicted: list[dict]) -> str:
@@ -70,34 +58,20 @@ async def test_gateway_reuses_session_window_and_reads_only_delta(
         db,
         session.id,
         current_message=first_current,
+        bounded_messages=[old, first_current],
     )
-    assert calls == 1
     assert sum(item.get("id") == first_current.id for item in first_window) == 0
     assert all(item.get("id") != old.id for item in first_window)
-
-    async def forbidden_checkpoint_read(*_args, **_kwargs):
-        raise AssertionError("hot path must not read the checkpoint again")
-
-    monkeypatch.setattr(
-        ProjectSessionService,
-        "get_memory_checkpoint",
-        forbidden_checkpoint_read,
-    )
     second_current = await _message(db, session.id, "user", "second-current")
     second_window = await manager.context_for_turn(
         db,
         session.id,
         current_message=second_current,
+        bounded_messages=[old, first_current, second_current],
     )
 
-    assert calls == 1
     assert sum(item.get("id") == second_current.id for item in second_window) == 0
     assert all(item.get("id") != first_current.id for item in second_window)
-    monkeypatch.setattr(
-        ProjectSessionService,
-        "get_memory_checkpoint",
-        original_get_checkpoint,
-    )
     checkpoint = await original_get_checkpoint(db, session.id)
     assert checkpoint is not None
     assert checkpoint.anchor_message_id == first_current.id
@@ -117,6 +91,7 @@ async def test_gateway_context_has_one_short_term_memory_entry(
         db,
         session.id,
         current_message=current,
+        bounded_messages=[current],
     )
     context = gateway_module.AgentContext(
         instruction="current request",
@@ -155,6 +130,7 @@ async def test_cancelled_optimizer_preserves_hot_state_and_checkpoint(
         db,
         session.id,
         current_message=first,
+        bounded_messages=[first],
     )
     hot_state = manager._states[session.id]
     hot_messages_before = [dict(message) for message in hot_state.memory._messages]
@@ -168,6 +144,7 @@ async def test_cancelled_optimizer_preserves_hot_state_and_checkpoint(
             db,
             session.id,
             current_message=cancelled_message,
+            bounded_messages=[first, cancelled_message],
         )
     )
     await asyncio.wait_for(optimizer_entered.wait(), timeout=5)
@@ -193,6 +170,7 @@ async def test_cancelled_optimizer_preserves_hot_state_and_checkpoint(
         db,
         session.id,
         current_message=retry_message,
+        bounded_messages=[first, cancelled_message, retry_message],
     )
     rendered_retry = str(retry_window)
     history = await ProjectSessionService.list_messages(db, session.id)

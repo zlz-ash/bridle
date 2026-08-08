@@ -84,7 +84,7 @@ class ContainerWorkspaceBuilder:
             source = self._resolve_source(rel)
             if source is None:
                 raise ValueError(f"module_boundary_incomplete: missing source for {rel}")
-            dest = paths["mocks"] / rel if entry.entity_kind == "mock" else paths["project"] / rel
+            dest = paths["contracts"] / rel if entry.entity_kind == "contract" else paths["project"] / rel
             self._copy_file(source, dest)
             if rel in resolved.write_set:
                 baseline_dest = paths["baseline"] / rel
@@ -112,7 +112,7 @@ class ContainerWorkspaceBuilder:
                 "baseline": "/workspace/baseline",
                 "output": "/workspace/output",
                 "diagnostics": "/workspace/diagnostics",
-                "mocks": "/workspace/mocks",
+                "contracts": "/workspace/contracts",
             },
             "ready": False,
         }
@@ -231,7 +231,7 @@ class ContainerWorkspaceBuilder:
             "project": root / "project",
             "output": root / "output",
             "diagnostics": root / "diagnostics",
-            "mocks": root / "mocks",
+            "contracts": root / "contracts",
         }
 
     def _legacy_paths(self, root: Path) -> dict[str, Path]:
@@ -292,7 +292,7 @@ class ContainerWorkspaceBuilder:
             "entity_kind": entry.entity_kind,
             "module_id": entry.module_id,
             "interface_id": entry.interface_id,
-            "mock_hash": entry.mock_hash,
+            "contract_hash": entry.contract_hash,
             "entity_version": entry.entity_version,
         }
 

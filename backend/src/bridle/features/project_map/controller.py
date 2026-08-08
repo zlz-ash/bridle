@@ -206,7 +206,7 @@ async def list_module_interface_candidates(
     status: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """List interface candidates and generated mock metadata."""
+    """List interface candidates and generated contract metadata."""
     store = await ProjectMapService.store_for(db, project_id)
     return store.list_module_interface_candidates(status=status)
 
@@ -223,15 +223,15 @@ async def set_module_interface_candidate_status(
     return store.set_module_interface_candidate_status(candidate_id, status=data.status, actor=data.actor)
 
 
-@router.get("/interface-mocks")
-async def list_interface_mock_artifacts(
+@router.get("/interface-contracts")
+async def list_interface_contract_artifacts(
     project_id: str,
     status: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """List generated interface mock artifacts for container boundary checks."""
+    """List generated interface contract artifacts for container boundary checks."""
     store = await ProjectMapService.store_for(db, project_id)
-    return store.list_interface_mock_artifacts(status=status)
+    return store.list_interface_contract_artifacts(status=status)
 
 
 @router.get("/arbitration")

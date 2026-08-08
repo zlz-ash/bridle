@@ -11,7 +11,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from bridle.agent.runtime.authorization import AgentGrant
+from bridle.agent.runtime.authorization import AgentGrant, RuntimeAuthorizationContext
 from bridle.agent.runtime.mailbox import AgentAddress
 
 if TYPE_CHECKING:
@@ -112,18 +112,28 @@ class CapabilityView:
         tool_registry: AgentToolRegistry | None = None,
         skill_registry: SkillRegistry | None = None,
         parent: CapabilityView | None = None,
+        candidate_tool_ids: frozenset[str] | None = None,
+        authorization_context: RuntimeAuthorizationContext | None = None,
         unknown_logger: UnknownCapabilityLogger | None = None,
     ) -> None:
+        if authorization_context is not None and authorization_context.grant is not grant:
+            raise ValueError(
+                "runtime_authorization_context_mismatch: "
+                "capability view grant differs from authorization context"
+            )
         source_tools = dict(tools or {})
+        registry_tool_ids: set[str] = set()
         if tool_registry is not None:
             frozen_tool_registry = tool_registry.frozen_copy()
+            descriptors = frozen_tool_registry.available_tool_descriptors()
+            registry_tool_ids = {descriptor.name for descriptor in descriptors}
             source_tools.update(
                 {
                     descriptor.name: self._registry_tool(
                         frozen_tool_registry,
                         descriptor.name,
                     )
-                    for descriptor in frozen_tool_registry.available_tool_descriptors()
+                    for descriptor in descriptors
                 }
             )
         source_skills = dict(skills or {})
@@ -136,6 +146,8 @@ class CapabilityView:
                 }
             )
         tool_ids = {item.tool_id for item in grant.tool_grants}
+        if candidate_tool_ids is not None:
+            tool_ids &= set(candidate_tool_ids)
         skill_ids = {item.skill_id for item in grant.skill_grants}
         if parent is not None and (
             not tool_ids <= set(parent._tools) or not skill_ids <= set(parent._skills)
@@ -152,19 +164,29 @@ class CapabilityView:
             if skill_id in source_skills
         }
         self._tools = MappingProxyType(frozen_tools)
+        self._registry_tool_ids = frozenset(registry_tool_ids & frozen_tools.keys())
         self._skills = MappingProxyType(frozen_skills)
+        self._grant = grant
+        self._authorization_context = authorization_context
         self._unknown_logger = unknown_logger
 
     @staticmethod
     def _registry_tool(
         registry: AgentToolRegistry,
         tool_id: str,
-    ) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
-        async def execute(arguments: dict[str, Any]) -> dict[str, Any]:
+    ) -> Callable[
+        [dict[str, Any], RuntimeAuthorizationContext],
+        Awaitable[dict[str, Any]],
+    ]:
+        async def execute(
+            arguments: dict[str, Any],
+            authorization_context: RuntimeAuthorizationContext,
+        ) -> dict[str, Any]:
             return await registry.execute(
                 tool_id,
                 arguments,
                 tool_call_id=f"runtime-{tool_id}",
+                authorization_context=authorization_context,
             )
 
         return execute
@@ -182,14 +204,36 @@ class CapabilityView:
             "prompt": "\n".join(str(fragment) for fragment in prompt_fragments),
         }
 
-    def list_tools(self) -> tuple[str, ...]:
-        return tuple(self._tools)
+    def list_tools(
+        self,
+        authorization_context: RuntimeAuthorizationContext | None = None,
+    ) -> tuple[str, ...]:
+        if self._context_error(authorization_context) is not None:
+            return ()
+        assert authorization_context is not None
+        granted = {
+            item.tool_id
+            for item in authorization_context.grant.tool_grants
+            if "execute" in item.actions
+        }
+        return tuple(
+            tool_id
+            for tool_id in self._tools
+            if tool_id in authorization_context.candidate_tool_ids
+            and tool_id in granted
+        )
 
     def list_skills(self) -> tuple[str, ...]:
         return tuple(self._skills)
 
-    def tool_manifest(self) -> tuple[dict[str, str], ...]:
-        return tuple({"id": tool_id} for tool_id in self._tools)
+    def tool_manifest(
+        self,
+        authorization_context: RuntimeAuthorizationContext | None = None,
+    ) -> tuple[dict[str, str], ...]:
+        return tuple(
+            {"id": tool_id}
+            for tool_id in self.list_tools(authorization_context)
+        )
 
     def skill_manifest(self) -> tuple[dict[str, str], ...]:
         return tuple({"id": skill_id} for skill_id in self._skills)
@@ -201,11 +245,116 @@ class CapabilityView:
             if definition.get("prompt")
         )
 
-    def execute_tool(self, tool_id: str, arguments: dict[str, Any]) -> Any:
+    async def execute_tool(
+        self,
+        tool_id: str,
+        arguments: dict[str, Any],
+        authorization_context: RuntimeAuthorizationContext | None = None,
+    ) -> Any:
+        context_error = self._context_error(authorization_context)
+        if context_error is not None:
+            self._record_denial(
+                tool_id,
+                context_error,
+                authorization_context,
+            )
+            return {"status": "failed", "error_code": context_error}
+        assert authorization_context is not None
         tool = self._tools.get(tool_id)
         if tool is None:
+            self._record_denial(
+                tool_id,
+                "unknown_capability",
+                authorization_context,
+            )
             return self._unknown("tool", tool_id)
-        return tool(copy.deepcopy(arguments))
+        if tool_id in self._registry_tool_ids:
+            return await tool(
+                copy.deepcopy(arguments),
+                authorization_context,
+            )
+
+        def invoke_tool() -> Any:
+            return tool(copy.deepcopy(arguments))
+
+        result = await authorization_context.authorization_service.execute_tool_authorized(
+            authorization_context,
+            tool_id=tool_id,
+            resource_requests=(),
+            continuation=invoke_tool,
+        )
+        if not result.executed:
+            return {
+                "status": "failed",
+                "error_code": result.decision.reason,
+                "decision_id": result.decision.decision_id,
+            }
+        return result.result
+
+    def _context_error(
+        self,
+        authorization_context: RuntimeAuthorizationContext | None,
+    ) -> str | None:
+        if authorization_context is None:
+            return "runtime_turn_authorization_required"
+        expected = self._authorization_context
+        if expected is not None and (
+            authorization_context.authorization_service
+            is not expected.authorization_service
+            or authorization_context.project_id != expected.project_id
+            or authorization_context.session_id != expected.session_id
+            or authorization_context.agent_id != expected.agent_id
+            or authorization_context.generation != expected.generation
+            or authorization_context.turn_id != expected.turn_id
+            or authorization_context.node_id != expected.node_id
+            or not authorization_context.candidate_tool_ids
+            <= expected.candidate_tool_ids
+        ):
+            return "runtime_authorization_context_mismatch"
+        grant = authorization_context.grant
+        if (
+            grant.parent_grant_hash != self._grant.grant_hash
+            or grant.revocation.parent is not self._grant.revocation
+        ):
+            return "runtime_turn_authorization_invalid"
+        identity = grant.identity
+        if (
+            identity.project_id != authorization_context.project_id
+            or identity.session_id != authorization_context.session_id
+            or identity.agent_id != authorization_context.agent_id
+        ):
+            return "runtime_authorization_context_mismatch"
+        parent_status = authorization_context.authorization_service.grant_status(
+            self._grant
+        )
+        if parent_status != "allowed":
+            return parent_status
+        grant_status = authorization_context.authorization_service.grant_status(grant)
+        return None if grant_status == "allowed" else grant_status
+
+    def _record_denial(
+        self,
+        tool_id: str,
+        reason: str,
+        authorization_context: RuntimeAuthorizationContext | None,
+    ) -> None:
+        expected = self._authorization_context
+        if authorization_context is not None and (
+            expected is None
+            or authorization_context.authorization_service
+            is expected.authorization_service
+        ):
+            audit_context = authorization_context
+        else:
+            audit_context = expected
+        if audit_context is None:
+            return
+        audit_context.authorization_service.record_tool_denial(
+            audit_context.grant,
+            tool_id=tool_id,
+            reason=reason,
+            context=audit_context,
+        )
 
     def get_skill(self, skill_id: str) -> Mapping[str, Any] | dict[str, str]:
         definition = self._skills.get(skill_id)

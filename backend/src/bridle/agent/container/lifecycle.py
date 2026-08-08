@@ -1,7 +1,6 @@
 """Module-scoped container lifecycle and reuse."""
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import logging
 import re
@@ -25,13 +24,19 @@ from bridle.agent.container.container_control import (
     SECONDARY_COLLECT_ERROR_CODE,
     SECONDARY_START_CLEANUP_ERROR_CODE,
 )
-from bridle.agent.container.container_identity import validate_container_identity
+from bridle.agent.container.container_identity import (
+    owner_label,
+    owner_scoped_project_id,
+    validate_container_identity,
+)
 from bridle.agent.container.runner import (
-    ContainerRemoveError,
+    ContainerNotFoundError,
+    ContainerOperationTimeoutError,
     ContainerRequest,
     ContainerResult,
     ContainerRunner,
-    LocalContainerRuntimeRunner,
+    ContainerRuntimeOperationError,
+    ContainerRuntimeUnavailableError,
 )
 
 logger = logging.getLogger("bridle")
@@ -91,6 +96,25 @@ class ModuleTransactionFailure(Exception):
         self.start_cleanup_failure: str | None = None
         self.resource_may_remain: bool = False
         self.secondary_diagnostics: dict[str, object] | None = None
+        self.runtime_error_code: str | None = None
+        self.operation: str | None = None
+        self.stdout: str = ""
+        self.stderr: str = ""
+        self.timed_out: bool = False
+        self.retryable: bool = False
+
+    def attach_runtime_error(self, exc: ContainerRuntimeOperationError) -> None:
+        self.runtime_error_code = exc.error_code
+        self.operation = exc.operation
+        self.container_id = exc.container_id or self.container_id
+        self.exit_code = exc.exit_code
+        self.stdout = exc.stdout
+        self.stderr = exc.stderr
+        self.timed_out = exc.timed_out
+        self.retryable = isinstance(
+            exc,
+            (ContainerRuntimeUnavailableError, ContainerOperationTimeoutError),
+        )
 
     def attach_collect_secondary(self, exc: Exception) -> None:
         self.secondary_execution_phase = EXECUTION_PHASE_COLLECT
@@ -108,12 +132,25 @@ class ModuleTransactionFailure(Exception):
         self.resource_may_remain = outcome.resource_may_remain
         self.secondary_diagnostics = outcome.to_diagnostics()
 
+    def attach_timeout_cleanup_secondary(self, diagnostics: dict[str, object]) -> None:
+        if diagnostics.get("status") == "completed":
+            return
+        self.secondary_execution_phase = EXECUTION_PHASE_CLEANUP
+        self.secondary_error_code = str(
+            diagnostics.get("error_code") or "container_timeout_cleanup_failed"
+        )
+        self.secondary_detail = self.secondary_error_code
+        self.resource_may_remain = bool(diagnostics.get("resource_may_remain", True))
+        self.secondary_diagnostics = dict(diagnostics)
+
 
 @dataclass
 class CleanupOutcome:
     container_id: str = ""
     stop_failed: bool = False
     stop_detail: str | None = None
+    stop_error_code: str | None = None
+    stop_operation: str | None = None
     stop_exit_code: int | None = None
     stop_stdout: str | None = None
     stop_stderr: str | None = None
@@ -121,6 +158,8 @@ class CleanupOutcome:
     remove_executed: bool = False
     remove_outcome: str = "success"  # "success" | "failed" | "unknown"
     remove_detail: str | None = None
+    remove_error_code: str | None = None
+    remove_operation: str | None = None
     remove_exit_code: int | None = None
     remove_stdout: str | None = None
     remove_stderr: str | None = None
@@ -165,6 +204,8 @@ class CleanupOutcome:
             # Stop was attempted: keep structured subprocess fields with explicit
             # null so downstream consumers do not parse ``stop_detail`` strings.
             diagnostics["stop_exit_code"] = self.stop_exit_code
+            diagnostics["stop_error_code"] = self.stop_error_code
+            diagnostics["stop_operation"] = self.stop_operation
             diagnostics["stop_stdout"] = self.stop_stdout
             diagnostics["stop_stderr"] = self.stop_stderr
             diagnostics["stop_timed_out"] = self.stop_timed_out
@@ -174,6 +215,8 @@ class CleanupOutcome:
             # Remove was attempted: always emit exit_code/null, stdout, stderr and
             # timed_out as structured fields, even when the adapter lost the value.
             diagnostics["remove_exit_code"] = self.remove_exit_code
+            diagnostics["remove_error_code"] = self.remove_error_code
+            diagnostics["remove_operation"] = self.remove_operation
             diagnostics["remove_stdout"] = self.remove_stdout
             diagnostics["remove_stderr"] = self.remove_stderr
             diagnostics["remove_timed_out"] = self.remove_timed_out
@@ -181,13 +224,22 @@ class CleanupOutcome:
 
 
 class ModuleTransactionCreateError(ModuleTransactionFailure):
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        runtime_error: ContainerRuntimeOperationError | None = None,
+    ) -> None:
         super().__init__(
             message,
             execution_phase=EXECUTION_PHASE_CREATE,
             execution_state=EXECUTION_FAILED_BEFORE_EXEC,
-            side_effect_possible=False,
+            side_effect_possible=bool(
+                runtime_error is not None and runtime_error.container_id
+            ),
         )
+        if runtime_error is not None:
+            self.attach_runtime_error(runtime_error)
 
 
 class ModuleTransactionStartError(ModuleTransactionFailure):
@@ -196,6 +248,7 @@ class ModuleTransactionStartError(ModuleTransactionFailure):
         message: str,
         *,
         container_id: str,
+        runtime_error: ContainerRuntimeOperationError | None = None,
     ) -> None:
         super().__init__(
             message,
@@ -204,6 +257,48 @@ class ModuleTransactionStartError(ModuleTransactionFailure):
             side_effect_possible=True,
             container_id=container_id,
         )
+        if runtime_error is not None:
+            self.attach_runtime_error(runtime_error)
+
+
+class ModuleTransactionCleanupError(ModuleTransactionFailure):
+    error_code = "module_container_replacement_cleanup_failed"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        container_id: str,
+        cleanup_outcome: CleanupOutcome,
+    ) -> None:
+        super().__init__(
+            message,
+            execution_phase=EXECUTION_PHASE_CLEANUP,
+            execution_state=EXECUTION_FAILED_BEFORE_EXEC,
+            side_effect_possible=True,
+            container_id=container_id,
+        )
+        self.attach_cleanup_secondary(cleanup_outcome)
+        self.secondary_error_code = self.error_code
+
+
+class ModuleContainerOwnershipError(ModuleTransactionFailure):
+    error_code = "container_owner_namespace_mismatch"
+
+    def __init__(
+        self,
+        *,
+        expected_owner_label: str,
+        actual_owner_label: str | None,
+    ) -> None:
+        super().__init__(
+            self.error_code,
+            execution_phase=EXECUTION_PHASE_CREATE,
+            execution_state=EXECUTION_FAILED_BEFORE_EXEC,
+            side_effect_possible=False,
+        )
+        self.expected_owner_label = expected_owner_label
+        self.actual_owner_label = actual_owner_label
 
 
 class ModuleTransactionExecError(ModuleTransactionFailure):
@@ -218,6 +313,7 @@ class ModuleTransactionExecError(ModuleTransactionFailure):
         exit_failed: bool = False,
         stdout_excerpt: str = "",
         stderr_excerpt: str = "",
+        runtime_error: ContainerRuntimeOperationError | None = None,
     ) -> None:
         if timed_out:
             execution_state = EXECUTION_TIMED_OUT
@@ -238,6 +334,8 @@ class ModuleTransactionExecError(ModuleTransactionFailure):
         self.exit_failed = exit_failed
         self.stdout_excerpt = stdout_excerpt
         self.stderr_excerpt = stderr_excerpt
+        if runtime_error is not None:
+            self.attach_runtime_error(runtime_error)
 
     @classmethod
     def from_nonzero_exit(
@@ -319,15 +417,17 @@ class ModuleContainerRegistry:
 def build_module_container_name(
     *,
     project_root: Path,
+    owner_namespace: str,
     module_id: str,
     boundary_fingerprint: str,
     image_version: str,
 ) -> str:
+    owner = owner_label(owner_namespace)
     project_hash = hashlib.sha256(str(project_root.resolve()).encode("utf-8")).hexdigest()[:12]
     module_slug = re.sub(r"[^a-zA-Z0-9_.-]", "-", module_id)[:32]
     fp = boundary_fingerprint[:12]
     version_slug = re.sub(r"[^a-zA-Z0-9_.-]", "-", image_version)[:16]
-    return f"bridle-mod-{project_hash}-{module_slug}-{fp}-{version_slug}"[:128]
+    return f"bridle-mod-{owner}-{project_hash}-{module_slug}-{fp}-{version_slug}"[:128]
 
 
 def validate_container_request_extended(request: ContainerRequest) -> None:
@@ -352,9 +452,12 @@ def _container_ids_match(left: str, right: str) -> bool:
     return longer.startswith(shorter)
 
 
-def _format_remove_failure(exc: Exception) -> str:
-    if isinstance(exc, ContainerRemoveError):
-        parts: list[str] = []
+def _format_cleanup_failure(exc: Exception) -> str:
+    if isinstance(exc, ContainerRuntimeOperationError):
+        parts: list[str] = [
+            f"error_code={exc.error_code}",
+            f"operation={exc.operation}",
+        ]
         if exc.timed_out:
             parts.append("timed_out=true")
         else:
@@ -369,15 +472,24 @@ def _format_remove_failure(exc: Exception) -> str:
     return str(exc)
 
 
-def _remove_diagnostics_from_exc(exc: Exception) -> dict[str, object]:
-    if isinstance(exc, ContainerRemoveError):
+def _operation_diagnostics_from_exc(exc: Exception) -> dict[str, object]:
+    if isinstance(exc, ContainerRuntimeOperationError):
         return {
+            "error_code": exc.error_code,
+            "operation": exc.operation,
             "exit_code": exc.exit_code,
             "stdout": exc.stdout,
             "stderr": exc.stderr,
             "timed_out": exc.timed_out,
         }
-    return {"exit_code": None, "stdout": None, "stderr": str(exc), "timed_out": None}
+    return {
+        "error_code": type(exc).__name__,
+        "operation": None,
+        "exit_code": None,
+        "stdout": None,
+        "stderr": str(exc),
+        "timed_out": None,
+    }
 
 
 def strict_cleanup_container(runner: ContainerRunner, container_id: str) -> CleanupOutcome:
@@ -385,21 +497,15 @@ def strict_cleanup_container(runner: ContainerRunner, container_id: str) -> Clea
     outcome = CleanupOutcome(container_id=container_id)
     if not container_id:
         return outcome
-    if isinstance(runner, LocalContainerRuntimeRunner) and runner.use_docker:
-        outcome.remove_executed = True
-        try:
-            runner.remove(container_id)
-        except Exception as exc:
-            outcome.remove_outcome = "failed"
-            outcome.remove_detail = _format_remove_failure(exc)
-            for key, value in _remove_diagnostics_from_exc(exc).items():
-                setattr(outcome, f"remove_{key}", value)
-        return outcome
     try:
         runner.stop(container_id)
+    except ContainerNotFoundError:
+        pass
     except Exception as exc:
         outcome.stop_failed = True
-        outcome.stop_detail = str(exc)
+        outcome.stop_detail = _format_cleanup_failure(exc)
+        for key, value in _operation_diagnostics_from_exc(exc).items():
+            setattr(outcome, f"stop_{key}", value)
     remove_fn = getattr(runner, "remove", None)
     if not callable(remove_fn):
         outcome.remove_outcome = "unknown"
@@ -407,10 +513,12 @@ def strict_cleanup_container(runner: ContainerRunner, container_id: str) -> Clea
     outcome.remove_executed = True
     try:
         remove_fn(container_id)  # type: ignore[operator]
+    except ContainerNotFoundError:
+        pass
     except Exception as exc:
         outcome.remove_outcome = "failed"
-        outcome.remove_detail = _format_remove_failure(exc)
-        for key, value in _remove_diagnostics_from_exc(exc).items():
+        outcome.remove_detail = _format_cleanup_failure(exc)
+        for key, value in _operation_diagnostics_from_exc(exc).items():
             setattr(outcome, f"remove_{key}", value)
     return outcome
 
@@ -419,42 +527,17 @@ def cleanup_container(runner: ContainerRunner, container_id: str) -> None:
     """Stop and remove a container; cleanup errors are logged and swallowed."""
     if not container_id:
         return
-    if isinstance(runner, LocalContainerRuntimeRunner) and runner.use_docker:
-        try:
-            runner.remove(container_id)
-        except Exception as exc:
-            logger.info(
-                "container_remove_failed",
-                extra={
-                    "action": "container_remove_failed",
-                    "status": "failed",
-                    "detail": {"container_id": container_id, "error": str(exc)},
-                },
-            )
-        return
-    try:
-        runner.stop(container_id)
-    except (ValueError, KeyError, RuntimeError) as exc:
+    outcome = strict_cleanup_container(runner, container_id)
+    if outcome.needs_secondary:
         logger.info(
-            "container_stop_skipped",
+            "container_cleanup_incomplete",
             extra={
-                "action": "container_stop_skipped",
-                "status": "skipped",
-                "detail": {"container_id": container_id, "error": str(exc)},
+                "action": "container_cleanup_incomplete",
+                "status": "failed",
+                "error_code": "container_cleanup_incomplete",
+                "detail": outcome.to_diagnostics(),
             },
         )
-    if hasattr(runner, "remove"):
-        try:
-            runner.remove(container_id)  # type: ignore[attr-defined]
-        except Exception as exc:
-            logger.info(
-                "container_remove_failed",
-                extra={
-                    "action": "container_remove_failed",
-                    "status": "failed",
-                    "detail": {"container_id": container_id, "error": str(exc)},
-                },
-            )
 
 
 def truncate_logs(lines: list[str], *, max_bytes: int = _MAX_LOG_BYTES) -> tuple[list[str], bool]:
@@ -474,10 +557,21 @@ def truncate_logs(lines: list[str], *, max_bytes: int = _MAX_LOG_BYTES) -> tuple
 class ModuleContainerManager:
     """Acquire, reuse, or replace module-bound containers."""
 
-    def __init__(self, runner: ContainerRunner, project_root: Path, *, project_id: str = "local") -> None:
+    def __init__(
+        self,
+        runner: ContainerRunner,
+        project_root: Path,
+        *,
+        owner_namespace: str,
+    ) -> None:
         self._runner = runner
         self._project_root = project_root.resolve()
-        self._project_id = project_id
+        self._owner_namespace = owner_namespace
+        self._owner_label = owner_label(owner_namespace)
+        self._project_id = owner_scoped_project_id(
+            self._project_root,
+            owner_namespace,
+        )
         self._registry = ModuleContainerRegistry()
         self._locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
 
@@ -499,8 +593,69 @@ class ModuleContainerManager:
         registry_key: str,
         replace: bool = False,
     ) -> ModuleAcquireResult:
+        self._validate_request_owner(request)
         with self._module_lock(request.module_id):
             return self._acquire_locked(request, registry_key=registry_key, replace=replace)
+
+    def _validate_request_owner(self, request: ContainerRequest) -> None:
+        actual_owner_namespace = request.labels.get("bridle.owner")
+        if actual_owner_namespace == self._owner_namespace:
+            return
+        actual_owner_label = (
+            owner_label(actual_owner_namespace)
+            if actual_owner_namespace and actual_owner_namespace.strip()
+            else None
+        )
+        logger.info(
+            "module_container_owner_namespace_mismatch",
+            extra={
+                "action": "module_container_owner_namespace_mismatch",
+                "status": "failed",
+                "error_code": ModuleContainerOwnershipError.error_code,
+                "detail": {
+                    "module_id": request.module_id,
+                    "expected_owner_label": self._owner_label,
+                    "actual_owner_label": actual_owner_label,
+                },
+            },
+        )
+        raise ModuleContainerOwnershipError(
+            expected_owner_label=self._owner_label,
+            actual_owner_label=actual_owner_label,
+        )
+
+    def _retire_container_strict(
+        self,
+        *,
+        container_id: str,
+        module_id: str,
+        boundary_fingerprint: str,
+        record: ModuleContainerRecord | None,
+    ) -> None:
+        cleanup_outcome = strict_cleanup_container(self._runner, container_id)
+        if not cleanup_outcome.needs_secondary:
+            return
+        if record is not None:
+            record.state = ModuleContainerState.TAINTED
+            record.taint_reason = "replacement_cleanup_failed"
+        logger.info(
+            "module_container_replacement_cleanup_incomplete",
+            extra={
+                "action": "module_container_replacement_cleanup_incomplete",
+                "status": "failed",
+                "error_code": ModuleTransactionCleanupError.error_code,
+                "detail": {
+                    "module_id": module_id,
+                    "boundary_fingerprint": boundary_fingerprint,
+                    **cleanup_outcome.to_diagnostics(),
+                },
+            },
+        )
+        raise ModuleTransactionCleanupError(
+            "module container replacement cleanup failed",
+            container_id=container_id,
+            cleanup_outcome=cleanup_outcome,
+        )
 
     def _retire_other_module_containers(self, module_id: str, active_key: str) -> None:
         module_identity = ModuleContainerRegistry.module_identity_key(
@@ -512,13 +667,23 @@ class ModuleContainerManager:
             stale = self._registry.get(previous_key)
             if stale is not None:
                 stale.state = ModuleContainerState.REPLACING
-                cleanup_container(self._runner, stale.container_id)
+                self._retire_container_strict(
+                    container_id=stale.container_id,
+                    module_id=stale.module_id,
+                    boundary_fingerprint=stale.boundary_fingerprint,
+                    record=stale,
+                )
             self._registry.records.pop(previous_key, None)
         for key, record in list(self._registry.records.items()):
             if record.module_id != module_id or key == active_key:
                 continue
             record.state = ModuleContainerState.REPLACING
-            cleanup_container(self._runner, record.container_id)
+            self._retire_container_strict(
+                container_id=record.container_id,
+                module_id=record.module_id,
+                boundary_fingerprint=record.boundary_fingerprint,
+                record=record,
+            )
             self._registry.records.pop(key, None)
 
     def _retire_discovered_module_containers(self, request: ContainerRequest, active_key: str) -> None:
@@ -528,16 +693,54 @@ class ModuleContainerManager:
         project_label = request.labels.get("bridle.project", "")
         if not project_label:
             return
-        for container_id, _stored_req, _result in list_fn(project_label, request.module_id):
+        for container_id, _stored_req, _result in list_fn(
+            project_label,
+            request.module_id,
+            self._owner_namespace,
+        ):
             rebuild = getattr(self._runner, "rebuild_request_from_inspect", None) or getattr(
                 self._runner, "get_stored_request", None
             )
             inspected_req = rebuild(container_id) if rebuild is not None else None
             if inspected_req is None:
-                registered = self._registry.get(active_key)
-                if registered is not None and _container_ids_match(container_id, registered.container_id):
-                    continue
-                cleanup_container(self._runner, container_id)
+                inspected_req = _stored_req
+            if inspected_req is None:
+                logger.info(
+                    "module_container_discovery_rejected",
+                    extra={
+                        "action": "module_container_discovery_rejected",
+                        "status": "rejected",
+                        "error_code": ModuleContainerOwnershipError.error_code,
+                        "detail": {
+                            "container_id": container_id,
+                            "module_id": request.module_id,
+                            "reason": "container_identity_unavailable",
+                        },
+                    },
+                )
+                continue
+            inspected_owner_namespace = inspected_req.labels.get("bridle.owner")
+            if inspected_owner_namespace != self._owner_namespace:
+                inspected_owner_label = (
+                    owner_label(inspected_owner_namespace)
+                    if inspected_owner_namespace
+                    and inspected_owner_namespace.strip()
+                    else None
+                )
+                logger.info(
+                    "module_container_discovery_rejected",
+                    extra={
+                        "action": "module_container_discovery_rejected",
+                        "status": "rejected",
+                        "error_code": ModuleContainerOwnershipError.error_code,
+                        "detail": {
+                            "container_id": container_id,
+                            "module_id": request.module_id,
+                            "expected_owner_label": self._owner_label,
+                            "actual_owner_label": inspected_owner_label,
+                        },
+                    },
+                )
                 continue
             inspected_key = ModuleContainerRegistry.registry_key(
                 project_id=self._project_id,
@@ -547,11 +750,38 @@ class ModuleContainerManager:
             )
             if inspected_key == active_key and inspected_req.name == request.name:
                 continue
-            cleanup_container(self._runner, container_id)
+            registered = self._registry.get(inspected_key)
+            module_identity = ModuleContainerRegistry.module_identity_key(
+                project_id=self._project_id,
+                module_id=inspected_req.module_id,
+            )
+            if registered is None:
+                registered = ModuleContainerRecord(
+                    container_id=container_id,
+                    name=inspected_req.name,
+                    module_id=inspected_req.module_id,
+                    boundary_fingerprint=inspected_req.boundary_fingerprint,
+                    image_version=inspected_req.image_version,
+                    state=ModuleContainerState.REPLACING,
+                )
+                self._registry.upsert(inspected_key, registered)
+            else:
+                registered.container_id = container_id
+                registered.name = inspected_req.name
+                registered.module_id = inspected_req.module_id
+                registered.boundary_fingerprint = inspected_req.boundary_fingerprint
+                registered.image_version = inspected_req.image_version
+                registered.state = ModuleContainerState.REPLACING
+            self._registry.module_active_key[module_identity] = inspected_key
+            self._retire_container_strict(
+                container_id=container_id,
+                module_id=inspected_req.module_id,
+                boundary_fingerprint=inspected_req.boundary_fingerprint,
+                record=registered,
+            )
             self._registry.records.pop(inspected_key, None)
-            if hasattr(self._runner, "remove"):
-                with contextlib.suppress(Exception):
-                    self._runner.remove(container_id)  # type: ignore[attr-defined]
+            if self._registry.module_active_key.get(module_identity) == inspected_key:
+                self._registry.module_active_key.pop(module_identity, None)
 
     def _adopt_existing_by_name(self, request: ContainerRequest, registry_key: str) -> ModuleContainerRecord | None:
         finder = getattr(self._runner, "find_by_name", None)
@@ -566,6 +796,21 @@ class ModuleContainerManager:
         stored_req = get_request(inspected.container_id) if get_request is not None else None
         if stored_req is None:
             cleanup_container(self._runner, inspected.container_id)
+            return None
+        if stored_req.labels.get("bridle.owner") != self._owner_namespace:
+            logger.info(
+                "module_container_adopt_rejected",
+                extra={
+                    "action": "module_container_adopt_rejected",
+                    "status": "rejected",
+                    "error_code": ModuleContainerOwnershipError.error_code,
+                    "detail": {
+                        "container_id": inspected.container_id,
+                        "module_id": request.module_id,
+                        "reason": "owner_namespace_mismatch",
+                    },
+                },
+            )
             return None
         mismatches = validate_container_identity(request, stored_req)
         if mismatches:
@@ -616,6 +861,7 @@ class ModuleContainerManager:
         registry_key: str,
         replace: bool,
     ) -> ModuleAcquireResult:
+        self._validate_request_owner(request)
         validate_container_request_extended(request)
         self._retire_other_module_containers(request.module_id, registry_key)
         self._retire_discovered_module_containers(request, registry_key)
@@ -629,7 +875,7 @@ class ModuleContainerManager:
                 )
             try:
                 inspected = self._runner.inspect(existing.container_id)
-            except (KeyError, ValueError, RuntimeError):
+            except ContainerNotFoundError:
                 inspected = ContainerResult(
                     container_id=existing.container_id,
                     name=existing.name,
@@ -661,12 +907,17 @@ class ModuleContainerManager:
             existing.state = ModuleContainerState.TAINTED
             existing.taint_reason = "health_check_failed"
 
-        if existing and existing.state == ModuleContainerState.TAINTED:
+        if existing and existing.state in tainted_states:
             replace = True
 
         if existing and replace:
             existing.state = ModuleContainerState.REPLACING
-            cleanup_container(self._runner, existing.container_id)
+            self._retire_container_strict(
+                container_id=existing.container_id,
+                module_id=request.module_id,
+                boundary_fingerprint=request.boundary_fingerprint,
+                record=existing,
+            )
             self._registry.records.pop(registry_key, None)
 
         adopted = self._adopt_existing_by_name(request, registry_key)
@@ -681,10 +932,33 @@ class ModuleContainerManager:
 
         try:
             created = self._runner.create(request)
+        except ContainerRuntimeOperationError as exc:
+            create_error = ModuleTransactionCreateError(
+                str(exc),
+                runtime_error=exc,
+            )
+            if exc.container_id:
+                cleanup_outcome = strict_cleanup_container(
+                    self._runner,
+                    exc.container_id,
+                )
+                if cleanup_outcome.needs_secondary:
+                    create_error.attach_cleanup_secondary(cleanup_outcome)
+            raise create_error from exc
         except Exception as exc:
             raise ModuleTransactionCreateError(str(exc)) from exc
         try:
             started = self._runner.start(created.container_id)
+        except ContainerRuntimeOperationError as exc:
+            start_error = ModuleTransactionStartError(
+                str(exc),
+                container_id=created.container_id,
+                runtime_error=exc,
+            )
+            cleanup_outcome = strict_cleanup_container(self._runner, created.container_id)
+            if cleanup_outcome.needs_secondary:
+                start_error.attach_cleanup_secondary(cleanup_outcome)
+            raise start_error from exc
         except Exception as exc:
             start_error = ModuleTransactionStartError(
                 str(exc),
@@ -755,6 +1029,10 @@ class ModuleContainerManager:
     ) -> ContainerResult:
         if record.state == ModuleContainerState.RUNNING:
             raise RuntimeError("module_container_busy")
+        identity_reader = getattr(self._runner, "rebuild_request_from_inspect", None)
+        expected_request = (
+            identity_reader(record.container_id) if callable(identity_reader) else None
+        )
         record.state = ModuleContainerState.RUNNING
         record.last_run_id = run_id
         try:
@@ -769,15 +1047,160 @@ class ModuleContainerManager:
                 raise RuntimeError("container_exec_unsupported")
             record.state = ModuleContainerState.IDLE
             return result
-        except TimeoutError:
+        except (ContainerOperationTimeoutError, TimeoutError) as exc:
             record.state = ModuleContainerState.TAINTED
             record.taint_reason = "exec_timeout"
+            cleanup_diagnostics = self._cleanup_exec_timeout(
+                record,
+                expected_request=expected_request,
+            )
+            exc.cleanup_diagnostics = cleanup_diagnostics  # type: ignore[attr-defined]
             raise
         except Exception as exc:
-            if not self._recover_idle(record):
+            try:
+                recovered = self._recover_idle(record)
+            except ContainerRuntimeOperationError as recovery_exc:
+                recovered = False
+                logger.info(
+                    "module_container_exec_recovery_failed",
+                    extra={
+                        "action": "module_container_exec_recovery_failed",
+                        "status": "failed",
+                        "error_code": recovery_exc.error_code,
+                        "detail": {
+                            "container_id": record.container_id,
+                            "primary_error_code": getattr(
+                                exc,
+                                "error_code",
+                                type(exc).__name__,
+                            ),
+                            "recovery_error_code": recovery_exc.error_code,
+                            "operation": recovery_exc.operation,
+                            "exit_code": recovery_exc.exit_code,
+                            "stdout": recovery_exc.stdout,
+                            "stderr": recovery_exc.stderr,
+                            "timed_out": recovery_exc.timed_out,
+                        },
+                    },
+                )
+            if not recovered:
                 record.state = ModuleContainerState.TAINTED
                 record.taint_reason = str(exc)
             raise
+
+    def _cleanup_exec_timeout(
+        self,
+        record: ModuleContainerRecord,
+        *,
+        expected_request: ContainerRequest | None,
+    ) -> dict[str, object]:
+        """Verify the timed-out container identity, remove it, and prove absence."""
+        diagnostics: dict[str, object] = {
+            "container_id": record.container_id,
+            "status": "failed",
+            "identity_verified": False,
+            "resource_may_remain": True,
+        }
+        identity_reader = getattr(self._runner, "rebuild_request_from_inspect", None)
+        if not callable(identity_reader) or expected_request is None:
+            diagnostics["error_code"] = "container_timeout_identity_unavailable"
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        try:
+            actual_request = identity_reader(record.container_id)
+        except ContainerNotFoundError:
+            diagnostics.update(
+                {
+                    "status": "completed",
+                    "identity_verified": True,
+                    "post_inspect": "not_found",
+                    "resource_may_remain": False,
+                }
+            )
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        except Exception as exc:
+            diagnostics.update(
+                {
+                    "error_code": "container_timeout_identity_inspect_failed",
+                    "detail": _format_cleanup_failure(exc),
+                }
+            )
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        if actual_request is None:
+            diagnostics["error_code"] = "container_timeout_identity_unavailable"
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        mismatches = validate_container_identity(expected_request, actual_request)
+        if mismatches:
+            diagnostics.update(
+                {
+                    "error_code": "container_timeout_identity_mismatch",
+                    "identity_mismatches": mismatches,
+                }
+            )
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        diagnostics["identity_verified"] = True
+        cleanup_outcome = strict_cleanup_container(self._runner, record.container_id)
+        diagnostics.update(cleanup_outcome.to_diagnostics())
+        try:
+            self._runner.inspect(record.container_id)
+        except ContainerNotFoundError:
+            diagnostics["post_inspect"] = "not_found"
+            diagnostics["resource_may_remain"] = False
+        except Exception as exc:
+            diagnostics.update(
+                {
+                    "post_inspect": "failed",
+                    "error_code": "container_timeout_post_inspect_failed",
+                    "post_inspect_detail": _format_cleanup_failure(exc),
+                    "resource_may_remain": True,
+                }
+            )
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        else:
+            diagnostics.update(
+                {
+                    "post_inspect": "present",
+                    "error_code": "container_timeout_cleanup_container_remains",
+                    "resource_may_remain": True,
+                }
+            )
+            self._log_timeout_cleanup(record, diagnostics)
+            return diagnostics
+        if cleanup_outcome.needs_secondary:
+            diagnostics.update(
+                {
+                    "error_code": "container_timeout_cleanup_failed",
+                    "status": "failed",
+                }
+            )
+        else:
+            diagnostics["status"] = "completed"
+        self._log_timeout_cleanup(record, diagnostics)
+        return diagnostics
+
+    @staticmethod
+    def _log_timeout_cleanup(
+        record: ModuleContainerRecord,
+        diagnostics: dict[str, object],
+    ) -> None:
+        logger.info(
+            "module_container_timeout_cleanup",
+            extra={
+                "action": "module_container_timeout_cleanup",
+                "status": diagnostics.get("status", "failed"),
+                "error_code": diagnostics.get("error_code"),
+                "detail": {
+                    "module_id": record.module_id,
+                    "container_id": record.container_id,
+                    **diagnostics,
+                },
+            },
+        )
 
     def mark_slot_root_compromised(self, registry_key: str, *, reason: str) -> None:
         record = self._registry.get(registry_key)
@@ -837,6 +1260,20 @@ class ModuleContainerManager:
                                 run_id=run_id,
                                 environment=env,
                             )
+                        except ContainerRuntimeOperationError as exc:
+                            failure = ModuleTransactionExecError(
+                                str(exc),
+                                container_id=record.container_id,
+                                timed_out=exc.timed_out,
+                                exit_code=exc.exit_code,
+                                run_id=run_id,
+                                stdout_excerpt=exc.stdout[:4096],
+                                stderr_excerpt=exc.stderr[:4096],
+                                runtime_error=exc,
+                            )
+                            cleanup_diagnostics = getattr(exc, "cleanup_diagnostics", None)
+                            if isinstance(cleanup_diagnostics, dict):
+                                failure.attach_timeout_cleanup_secondary(cleanup_diagnostics)
                         except TimeoutError as exc:
                             failure = ModuleTransactionExecError(
                                 str(exc),
@@ -844,6 +1281,9 @@ class ModuleContainerManager:
                                 timed_out=True,
                                 run_id=run_id,
                             )
+                            cleanup_diagnostics = getattr(exc, "cleanup_diagnostics", None)
+                            if isinstance(cleanup_diagnostics, dict):
+                                failure.attach_timeout_cleanup_secondary(cleanup_diagnostics)
                         except Exception as exc:
                             failure = ModuleTransactionExecError(
                                 str(exc),
@@ -897,13 +1337,14 @@ class ModuleContainerManager:
 
     def mark_run_failed(self, registry_key: str) -> None:
         record = self._registry.get(registry_key)
-        if record is not None and record.state != ModuleContainerState.RUNNING:
-            record.state = ModuleContainerState.IDLE
+        if record is not None and record.state == ModuleContainerState.RUNNING:
+            record.state = ModuleContainerState.TAINTED
+            record.taint_reason = "run_failed"
 
     def _recover_idle(self, record: ModuleContainerRecord) -> bool:
         try:
             inspected = self._runner.inspect(record.container_id)
-        except (KeyError, ValueError, RuntimeError):
+        except ContainerNotFoundError:
             return False
         if inspected.status == "running" and inspected.health in {"healthy", "running", "unknown"}:
             record.state = ModuleContainerState.IDLE

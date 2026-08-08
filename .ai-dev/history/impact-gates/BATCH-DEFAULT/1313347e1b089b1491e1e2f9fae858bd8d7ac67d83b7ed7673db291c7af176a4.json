@@ -1,0 +1,14 @@
+{
+  "batch_id": "BATCH-DEFAULT",
+  "blockers": [],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "1313347e1b089b1491e1e2f9fae858bd8d7ac67d83b7ed7673db291c7af176a4",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "720204fd7d86ae47ab12ea7e20904565df5af3e9c57087ab8d01baeb2a4e0e29",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "3c9b1cbdec053b3d537bbc4ec9c35b16e3ab0811d3bdfd204ed9f3d3f699be2c",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-DEFAULT/1313347e1b089b1491e1e2f9fae858bd8d7ac67d83b7ed7673db291c7af176a4.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "targeted"
+}

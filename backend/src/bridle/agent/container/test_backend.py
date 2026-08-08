@@ -53,7 +53,7 @@ class VerificationEvidence:
         }
 
 
-class ModuleContainerTestBackend:
+class ContainerProjectTestBackend:
     """Execute allowed tests inside the module container for one candidate."""
 
     def __init__(
@@ -89,6 +89,18 @@ class ModuleContainerTestBackend:
             required_command_ids=list(self.required_command_ids),
         )
 
+    def authorization_boundary(self) -> dict[str, Any]:
+        """Return a detached snapshot of the real candidate execution boundary."""
+        return {
+            "candidate_id": self._request.candidate_id,
+            "node_id": self._request.node_id,
+            "module_id": self._request.module_id,
+            "write_set": list(self._request.write_set),
+            "readonly_files": list(self._request.readonly_files),
+            "network_allowed": self._request.network_allowed,
+            "boundary_fingerprint": self._request.boundary_fingerprint,
+        }
+
     def collect_evidence(self) -> VerificationEvidence:
         self._sync_evidence_state()
         return self.evidence
@@ -115,6 +127,9 @@ class ModuleContainerTestBackend:
         policy: SandboxPolicy,
     ) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
+        effective_network_allowed = (
+            self._request.network_allowed and policy.network_allowed
+        )
 
         def _run() -> dict[str, Any]:
             return self._backend.run_command_in_candidate(
@@ -129,7 +144,8 @@ class ModuleContainerTestBackend:
                 write_set=list(self._request.write_set),
                 map_seq=self._request.base_map_seq,
                 timeout_seconds=policy.command_timeout_seconds,
-                network_allowed=policy.network_allowed,
+                network_allowed=effective_network_allowed,
+                image=self._request.image_version,
                 image_version=self._request.image_version,
             )
 
@@ -145,10 +161,27 @@ class ModuleContainerTestBackend:
                         "run_id": policy.run_id,
                         "node_id": policy.node_id,
                         "error_code": exc.error_code,
+                        "operation": exc.operation,
+                        "container_id": exc.container_id,
+                        "exit_code": exc.exit_code,
+                        "stdout": exc.stdout,
+                        "stderr": exc.stderr,
+                        "timed_out": exc.timed_out,
+                        "retryable": exc.retryable,
                     },
                 },
             )
-            return {"status": "failed", "error_code": exc.error_code}
+            return {
+                "status": "failed",
+                "error_code": exc.error_code,
+                "retryable": exc.retryable,
+                "operation": exc.operation,
+                "container_id": exc.container_id,
+                "exit_code": exc.exit_code,
+                "stdout_preview": exc.stdout[:2048],
+                "stderr_preview": exc.stderr[:2048],
+                "timed_out": exc.timed_out,
+            }
         result = (payload.get("test_results") or [{}])[0]
         timed_out = bool(result.get("timed_out"))
         return {
@@ -164,7 +197,7 @@ class ModuleContainerTestBackend:
                 "workspace": str(policy.workspace_root),
                 "cwd": "/workspace/project",
                 "non_root": True,
-                "network_allowed": policy.network_allowed,
+                "network_allowed": effective_network_allowed,
                 "cpu_limit": 1,
                 "memory_limit_mb": 512,
                 "pid_limit": 128,
@@ -247,7 +280,11 @@ class ModuleContainerTestBackend:
                 test_entity_id=self._test_entity_id,
                 map_seq=self._request.base_map_seq,
                 timeout_seconds=policy.command_timeout_seconds,
-                network_allowed=policy.network_allowed,
+                network_allowed=(
+                    self._request.network_allowed
+                    and policy.network_allowed
+                ),
+                image=self._request.image_version,
                 image_version=self._request.image_version,
                 replace_container=replace_container,
                 red_verification=self._red_verification,
@@ -269,8 +306,9 @@ class ModuleContainerTestBackend:
                 "status": "failed",
                 "error_code": exc.error_code,
                 "errors": [str(exc)],
-                "results": _results_from_error(exc),
-                "retryable": exc.error_code in {"container_wait_timeout", "container_exec_failed"},
+                "results": [],
+                "retryable": exc.retryable,
+                "detail": dict(exc.detail),
             })
 
         manifest = payload.get("manifest") or {}
@@ -319,7 +357,7 @@ class ModuleContainerTestBackend:
                 "status": "failed",
                 "error_code": self.evidence.error_code,
                 "results": results,
-                "retryable": manifest.get("error_code") == "container_wait_timeout",
+                "retryable": False,
             })
 
         self._sync_evidence_state()
@@ -357,16 +395,3 @@ class ModuleContainerTestBackend:
             },
         )
         return {**result, "red_classification": classification}
-
-
-def _results_from_error(exc: AgentContainerError) -> list[dict[str, Any]]:
-    return [
-        {
-            "command": "",
-            "policy_rejected": False,
-            "exit_code": -1,
-            "stdout_preview": "",
-            "stderr_preview": str(exc),
-            "timed_out": exc.error_code == "container_wait_timeout",
-        }
-    ]

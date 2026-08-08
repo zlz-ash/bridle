@@ -68,7 +68,8 @@ def test_module_id_differs_from_node_for_interfaces(test_workspace: Path) -> Non
     connection = sqlite3.connect(store.database_path)
     try:
         connection.execute(
-            "INSERT INTO module_interfaces(id, from_module, to_module, symbol, signature, mock, confidence, status) "
+            "INSERT INTO module_interfaces("
+            "id, from_module, to_module, symbol, signature, contract, confidence, status) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 "iface-1",

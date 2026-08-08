@@ -36,7 +36,6 @@ from bridle.agent.tools.test_command_policy import (
     ParsedCommand,
     parse_command_argv,
 )
-from bridle.config import get_config
 
 # Per-pipe output cap. Bounds memory while still draining the pipe.
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024  # 10 MiB per pipe
@@ -335,21 +334,10 @@ class Executor:
         }
 
     def _resolve_run_output_dir(self, run_id: str) -> Path | None:
-        if not run_id:
+        if not run_id or self._runs_dir is None:
             return None
 
-        if self._runs_dir is not None:
-            run_dir = self._runs_dir / run_id
-        else:
-            try:
-                config = get_config()
-            except RuntimeError:
-                if not self.workspace:
-                    return None
-                run_dir = Path(self.workspace) / ".bridle-runs" / run_id
-            else:
-                run_dir = config.runs_dir / run_id
-
+        run_dir = self._runs_dir / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 

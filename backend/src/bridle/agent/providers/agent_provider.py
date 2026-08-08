@@ -1,29 +1,19 @@
-"""Agent provider abstraction, factory, and configured stub.
-
-V1 constraints:
-- Default provider is 'fake' -no network, deterministic output.
-- ConfiguredStubProvider validates the config/timeout/error chain without real LLM.
-- Proxy defaults to http://127.0.0.1:7890 per project rules.
-- API keys are never logged.
-"""
+"""Agent provider abstraction and fail-closed provider factory."""
 from __future__ import annotations
 
-import asyncio
-import hashlib
+import ipaddress
 import logging
 import os
-import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
-from bridle.agent.runtime.schemas import AgentContext, AgentProposalSchema, FilePatchSchema
+from bridle.agent.runtime.schemas import AgentContext, AgentProposalSchema
+
+if TYPE_CHECKING:
+    from bridle.agent.tools.registry import AgentToolRegistry
 
 logger = logging.getLogger("bridle")
-
-
-# ---------------------------------------------------------------------------
-# AgentProvider protocol
-# ---------------------------------------------------------------------------
 
 
 class AgentProvider(Protocol):
@@ -38,324 +28,456 @@ class AgentProvider(Protocol):
         ...
 
 
-# ---------------------------------------------------------------------------
-# Fake provider (default, no network)
-# ---------------------------------------------------------------------------
+class AgentProviderBuilder(Protocol):
+    """Application-owned provider construction boundary."""
 
-
-class FakeAgentProvider:
-    """Default provider -deterministic, no I/O, no network.
-
-    Implements AgentProvider protocol.
-    """
-
-    name = "fake"
-
-    async def generate(self, context: AgentContext) -> AgentProposalSchema:
-        instruction = context.instruction
-        allowed_files = context.allowed_files
-        accessible = context.accessible_context
-
-        summary = self._build_summary(instruction, allowed_files, accessible)
-        file_patches = self._build_file_patches(allowed_files, instruction)
-        tests_to_run = self._build_tests(context.tests)
-
-        return AgentProposalSchema(
-            terminal_status="completed",
-            reason="",
-            summary=summary,
-            file_patches=file_patches,
-            tests_to_run=tests_to_run,
-        )
-
-    async def optimize_memory(self, summary: str, evicted: list[dict[str, Any]]) -> str:
-        """Produce a deterministic local summary without tools or network I/O."""
-        parts = [summary.strip()] if summary.strip() else []
-        parts.extend(
-            f"{item.get('role', 'unknown')}: {str(item.get('content', '')).strip()}"
-            for item in evicted
-            if str(item.get("content", "")).strip()
-        )
-        result = " | ".join(parts) or "No prior conversation retained"
-        logger.info(
-            "agent_memory_optimizer_completed",
-            extra={
-                "action": "agent_memory_optimizer_completed",
-                "status": "completed",
-                "detail": {"provider": self.name, "evicted_count": len(evicted)},
-            },
-        )
-        return result
-
-    @staticmethod
-    def _build_summary(instruction: str, allowed_files: list[str], accessible: dict) -> str:
-        file_list = ", ".join(allowed_files) if allowed_files else "no files"
-        iface_nodes = [a.get("node_id", "") for a in accessible.get("accessible", []) if "error" not in a]
-        iface_info = f" with interfaces from {', '.join(iface_nodes)}" if iface_nodes else ""
-        return f"[DRY-RUN] Proposal for: {instruction}. Allowed files: [{file_list}]{iface_info}."
-
-    @staticmethod
-    def _build_file_patches(allowed_files: list[str], instruction: str) -> list[FilePatchSchema]:
-        if not allowed_files:
-            return []
-        patches = []
-        for path in allowed_files:
-            digest = hashlib.sha256(f"{instruction}:{path}".encode()).hexdigest()[:16]
-            stub_line = f"# [DRY-RUN stub diff {digest}]"
-            diff = (
-                "--- /dev/null\n"
-                f"+++ b/{path}\n"
-                "@@ -0,0 +1,1 @@\n"
-                f"+{stub_line}\n"
-            )
-            patches.append(FilePatchSchema(path=path, change_type="add", diff=diff))
-        return patches
-
-    @staticmethod
-    def _build_tests(node_tests: list[str]) -> list[str]:
-        return [str(t) for t in node_tests if str(t).strip()]
-
-
-# ---------------------------------------------------------------------------
-# Configured stub provider (tests config/timeout/error chain)
-# ---------------------------------------------------------------------------
-
-
-class ConfiguredStubProvider:
-    """Provider that validates the full configuration chain without real LLM.
-
-    Accepts model, timeout, and proxy config. Produces deterministic output
-    like FakeAgentProvider, but tagged with the configured model name.
-    """
-
-    name = "configured_stub"
-
-    def __init__(self, model: str, timeout_seconds: int, proxy: str | None) -> None:
-        self._model = model
-        self._timeout = timeout_seconds
-        self._proxy = proxy
-
-    async def generate(self, context: AgentContext) -> AgentProposalSchema:
-        start = time.monotonic()
-        # Simulate async work respecting timeout
-        await asyncio.sleep(0)
-        elapsed = time.monotonic() - start
-        if elapsed > self._timeout:
-            raise TimeoutError(
-                f"ConfiguredStubProvider timed out after {self._timeout}s "
-                f"(elapsed: {elapsed:.3f}s)"
-            )
-
-        instruction = context.instruction
-        allowed_files = context.allowed_files
-
-        summary = f"[STUB:{self._model}] Proposal for: {instruction}. Files: {len(allowed_files)}."
-        file_patches = []
-        for path in allowed_files:
-            digest = hashlib.sha256(f"stub:{self._model}:{instruction}:{path}".encode()).hexdigest()[:16]
-            file_patches.append(FilePatchSchema(
-                path=path,
-                change_type="modify",
-                diff=f"[STUB:{self._model} diff {digest}]",
-            ))
-
-        tests_to_run = [str(t) for t in context.tests if str(t).strip()]
-
-        return AgentProposalSchema(
-            terminal_status="completed",
-            reason="",
-            summary=summary,
-            file_patches=file_patches,
-            tests_to_run=tests_to_run,
-        )
-
-    async def optimize_memory(self, summary: str, evicted: list[dict[str, Any]]) -> str:
-        result = await FakeAgentProvider().optimize_memory(summary, evicted)
-        return f"[STUB:{self._model}] {result}"
-
-
-# ---------------------------------------------------------------------------
-# Provider factory
-# ---------------------------------------------------------------------------
-
-
-class AgentProviderFactory:
-    """Creates agent providers based on environment configuration.
-
-    Env vars:
-    - BRIDLE_AGENT_PROVIDER: provider name (default: "fake")
-    - BRIDLE_AGENT_MODEL: model name (default: "unknown")
-    - BRIDLE_AGENT_API_KEY: API key (required for non-fake providers)
-    - BRIDLE_AGENT_TIMEOUT_SECONDS: timeout (default: 120)
-    - HTTPS_PROXY: proxy URL (default: http://127.0.0.1:7890)
-    - BRIDLE_DEEPSEEK_STRICT_TOOLS: use beta strict tools (default: false)
-    - BRIDLE_DEEPSEEK_MAX_WALL_SECONDS: wall-clock budget per generate (default: 300)
-    """
-
-    DEFAULT_PROXY = "http://127.0.0.1:7890"
-    DEFAULT_TIMEOUT = 120
-    DEFAULT_MODEL = "unknown"
-    DEFAULT_MAX_WALL_SECONDS = 300.0
-
-    @staticmethod
     def create(
+        self,
         context: AgentContext | None = None,
         *,
         budget_override: dict[str, float] | None = None,
-        runtime_tool_handlers: dict[
-            str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
-        ] | None = None,
-        test_backend: Any | None = None,
+        tool_registry: AgentToolRegistry | None = None,
     ) -> AgentProvider:
-        """Create a provider based on current environment config.
+        ...
 
-        Args:
-            context: AgentContext for tool registry (deepseek path requires it).
-            budget_override: Optional per-call wall-clock watchdog override.
-        """
-        cfg = AgentProviderFactory.get_config()
-        provider_name = cfg["provider"]
-        api_key = cfg["api_key"]
-        model = cfg["model"]
-        timeout = cfg["timeout_seconds"]
-        proxy = cfg["proxy"]
+    def create_memory_optimizer(
+        self,
+    ) -> Callable[[str, list[dict[str, Any]]], Awaitable[str]]:
+        ...
 
-        if provider_name == "fake":
-            return FakeAgentProvider()
 
-        # Non-fake provider requires API key
-        if not api_key:
-            logger.warning(
-                "agent_provider_fallback",
-                extra={
-                    "action": "agent_provider_fallback",
-                    "status": "fallback",
-                    "detail": {
-                        "configured_provider": provider_name,
-                        "reason": "Missing BRIDLE_AGENT_API_KEY",
-                    },
-                },
-            )
-            return FakeAgentProvider()
+class ProviderConfigurationError(RuntimeError):
+    """Typed, value-redacted provider configuration failure."""
 
-        if provider_name == "configured_stub":
-            return ConfiguredStubProvider(model=model, timeout_seconds=timeout, proxy=proxy)
+    code = "provider_configuration_invalid"
 
-        if provider_name == "deepseek" or provider_name == "openai_compatible":
-            from bridle.agent.providers.deepseek_agent_provider import DeepSeekAgentProvider
-            from bridle.agent.providers.deepseek_client import DEEPSEEK_BETA_BASE, DEEPSEEK_DEFAULT_BASE
-            from bridle.agent.providers.openai_client import HttpOpenAICompatibleClient
-            from bridle.agent.tools.registry import AgentToolRegistry
+    def __init__(self, invalid_fields: list[str] | tuple[str, ...]) -> None:
+        self.invalid_fields = tuple(dict.fromkeys(invalid_fields))
+        fields = ", ".join(self.invalid_fields)
+        super().__init__(f"Invalid agent provider configuration fields: {fields}")
 
-            if context is None:
-                logger.warning(
-                    "agent_provider_fallback",
-                    extra={
-                        "action": "agent_provider_fallback",
-                        "status": "fallback",
-                        "detail": {
-                            "configured_provider": provider_name,
-                            "reason": "Provider requires AgentContext for sandbox registry",
-                        },
-                    },
-                )
-                return FakeAgentProvider()
 
-            if cfg["deepseek_strict_tools"]:
-                base_url = cfg["beta_base_url"] or DEEPSEEK_BETA_BASE
-            else:
-                base_url = cfg["base_url"] or DEEPSEEK_DEFAULT_BASE
-            registry = AgentToolRegistry.from_context(
-                context,
-                runtime_handlers=runtime_tool_handlers,
-                test_backend=test_backend,
-            )
-            client = HttpOpenAICompatibleClient(api_key=api_key, base_url=base_url, proxy=proxy)
-            snap = context.tool_capabilities.get("sandbox", {}) if context.tool_capabilities else {}
-            override = budget_override or {}
-            max_wall_seconds = float(override.get("max_wall_seconds", cfg["deepseek_max_wall_seconds"]))
-            return DeepSeekAgentProvider(
-                client=client,
-                model=model,
-                max_wall_seconds=max_wall_seconds,
-                registry=registry,
-                strict_tools=cfg["deepseek_strict_tools"],
-                timeout_seconds=float(timeout),
-                run_id=str(snap.get("run_id")),
-                node_id=str(snap.get("node_id")),
-            )
+class BoundAgentProviderFactory:
+    """Build providers from one validated, application-owned config snapshot."""
 
-        # Unknown provider ->fallback to fake
-        logger.warning(
-            "agent_provider_fallback",
-            extra={
-                "action": "agent_provider_fallback",
-                "status": "fallback",
-                "detail": {
-                    "configured_provider": provider_name,
-                    "reason": f"Unknown provider '{provider_name}'",
-                },
-            },
+    def __init__(self, config: dict[str, Any], http_client: Any) -> None:
+        self._config = dict(config)
+        self._http_client = http_client
+
+    @property
+    def http_client(self) -> Any:
+        """Return the application-owned client borrowed by every provider."""
+        return self._http_client
+
+    def create(
+        self,
+        context: AgentContext | None = None,
+        *,
+        budget_override: dict[str, float] | None = None,
+        tool_registry: AgentToolRegistry | None = None,
+    ) -> AgentProvider:
+        return AgentProviderFactory._create_from_config(
+            self._config,
+            http_client=self._http_client,
+            context=context,
+            require_context=True,
+            budget_override=budget_override,
+            tool_registry=tool_registry,
+            operation="proposal",
         )
-        return FakeAgentProvider()
+
+    def create_memory_optimizer(
+        self,
+    ) -> Callable[[str, list[dict[str, Any]]], Awaitable[str]]:
+        provider = AgentProviderFactory._create_from_config(
+            self._config,
+            http_client=self._http_client,
+            context=None,
+            require_context=False,
+            budget_override=None,
+            tool_registry=None,
+            operation="memory_optimizer",
+        )
+        return provider.optimize_memory
+
+
+class AgentProviderFactory:
+    """Create only explicitly configured, network-capable providers.
+
+    Env vars:
+    - BRIDLE_AGENT_PROVIDER: ``deepseek`` or ``openai_compatible``
+    - BRIDLE_AGENT_MODEL: explicit model name
+    - BRIDLE_AGENT_API_KEY: explicit API key
+    - BRIDLE_AGENT_BASE_URL: explicit non-local HTTP(S) endpoint
+    - BRIDLE_AGENT_TIMEOUT_SECONDS: timeout (default: 120)
+    - BRIDLE_AGENT_PROXY: provider-specific proxy override
+    - HTTPS_PROXY / HTTP_PROXY: standard proxy fallback
+    - BRIDLE_DEEPSEEK_STRICT_TOOLS: must remain disabled
+    - BRIDLE_DEEPSEEK_MAX_WALL_SECONDS: wall-clock budget per generate (default: 900)
+    """
+
+    DEFAULT_TIMEOUT = 120
+    DEFAULT_MAX_WALL_SECONDS = 900.0
+    SUPPORTED_PROVIDERS = frozenset({"deepseek", "openai_compatible"})
+    DEEPSEEK_MODEL = "deepseek-v4-flash"
+    DEEPSEEK_UNVERSIONED_ALIASES = frozenset({"chat", "reasoner"})
 
     @staticmethod
-    def create_memory_optimizer() -> Callable[[str, list[dict[str, Any]]], Awaitable[str]]:
-        """Create the configured provider's tool-free memory optimizer entry."""
-        cfg = AgentProviderFactory.get_config()
-        provider_name = cfg["provider"]
-        if provider_name == "configured_stub":
-            return ConfiguredStubProvider(
-                model=cfg["model"],
-                timeout_seconds=cfg["timeout_seconds"],
-                proxy=cfg["proxy"],
-            ).optimize_memory
-        if provider_name not in {"deepseek", "openai_compatible"} or not cfg["api_key"]:
-            return FakeAgentProvider().optimize_memory
+    def bind_environment(
+        *,
+        http_client_builder: Callable[[str | None], Any],
+    ) -> BoundAgentProviderFactory:
+        """Validate and freeze the current environment for one application."""
+        provider_hint = os.getenv("BRIDLE_AGENT_PROVIDER", "").strip()
+        readiness_config: dict[str, Any] = {
+            "provider": provider_hint,
+            "model": os.getenv("BRIDLE_AGENT_MODEL", "").strip(),
+            "base_url": os.getenv("BRIDLE_AGENT_BASE_URL", "").strip(),
+            "proxy_mode": AgentProviderFactory._proxy_configuration()[1],
+        }
+        started = False
+        try:
+            config = AgentProviderFactory.get_config()
+            readiness_config = config
+            AgentProviderFactory._log_configuration(
+                "started",
+                provider=config["provider"],
+                operation="bind_environment",
+                readiness_config=readiness_config,
+            )
+            started = True
+            AgentProviderFactory._validate_config(
+                config,
+                context=None,
+                require_context=False,
+                tool_registry=None,
+            )
+        except ProviderConfigurationError as exc:
+            if not started:
+                AgentProviderFactory._log_configuration(
+                    "started",
+                    provider=provider_hint,
+                    operation="bind_environment",
+                    readiness_config=readiness_config,
+                )
+            AgentProviderFactory._log_configuration(
+                "failed",
+                provider=provider_hint,
+                operation="bind_environment",
+                error_code=exc.code,
+                invalid_fields=exc.invalid_fields,
+                readiness_config=readiness_config,
+            )
+            raise
+        except Exception as exc:
+            if not started:
+                AgentProviderFactory._log_configuration(
+                    "started",
+                    provider=provider_hint,
+                    operation="bind_environment",
+                    readiness_config=readiness_config,
+                )
+            AgentProviderFactory._log_configuration(
+                "failed",
+                provider=provider_hint,
+                operation="bind_environment",
+                error_code=type(exc).__name__,
+                readiness_config=readiness_config,
+            )
+            raise
 
-        from bridle.agent.providers.deepseek_agent_provider import DeepSeekAgentProvider
-        from bridle.agent.providers.deepseek_client import DEEPSEEK_BETA_BASE, DEEPSEEK_DEFAULT_BASE
-        from bridle.agent.providers.openai_client import HttpOpenAICompatibleClient
-
-        base_url = (
-            cfg["beta_base_url"] or DEEPSEEK_BETA_BASE
-            if cfg["deepseek_strict_tools"]
-            else cfg["base_url"] or DEEPSEEK_DEFAULT_BASE
+        AgentProviderFactory._log_configuration(
+            "completed",
+            provider=config["provider"],
+            operation="bind_environment",
+            readiness_config=readiness_config,
         )
-        client = HttpOpenAICompatibleClient(
-            api_key=cfg["api_key"],
-            base_url=base_url,
-            proxy=cfg["proxy"],
+        return BoundAgentProviderFactory(
+            config,
+            http_client_builder(config["proxy"]),
         )
-        return DeepSeekAgentProvider(
-            client=client,
-            model=cfg["model"],
-            max_wall_seconds=cfg["deepseek_max_wall_seconds"],
-            registry=None,
-            strict_tools=cfg["deepseek_strict_tools"],
-            timeout_seconds=float(cfg["timeout_seconds"]),
-        ).optimize_memory
 
     @staticmethod
     def get_config() -> dict:
         """Read provider configuration from environment."""
-        strict_raw = os.getenv("BRIDLE_DEEPSEEK_STRICT_TOOLS", "false").lower()
+        invalid_fields: list[str] = []
+        proxy, proxy_mode = AgentProviderFactory._proxy_configuration()
+        timeout = AgentProviderFactory._positive_number_from_env(
+            "BRIDLE_AGENT_TIMEOUT_SECONDS",
+            AgentProviderFactory.DEFAULT_TIMEOUT,
+            int,
+            "timeout_seconds",
+            invalid_fields,
+        )
+        max_wall_seconds = AgentProviderFactory._positive_number_from_env(
+            "BRIDLE_DEEPSEEK_MAX_WALL_SECONDS",
+            AgentProviderFactory.DEFAULT_MAX_WALL_SECONDS,
+            float,
+            "deepseek_max_wall_seconds",
+            invalid_fields,
+        )
+        if invalid_fields:
+            raise ProviderConfigurationError(invalid_fields)
         return {
-            "provider": os.getenv("BRIDLE_AGENT_PROVIDER", "fake"),
-            "model": os.getenv("BRIDLE_AGENT_MODEL", AgentProviderFactory.DEFAULT_MODEL),
-            "api_key": os.getenv("BRIDLE_AGENT_API_KEY", ""),
-            "timeout_seconds": int(
-                os.getenv("BRIDLE_AGENT_TIMEOUT_SECONDS", str(AgentProviderFactory.DEFAULT_TIMEOUT))
-            ),
-            "proxy": os.getenv("HTTPS_PROXY", AgentProviderFactory.DEFAULT_PROXY),
-            "deepseek_strict_tools": strict_raw in ("1", "true", "yes"),
-            "deepseek_max_wall_seconds": float(
-                os.getenv(
-                    "BRIDLE_DEEPSEEK_MAX_WALL_SECONDS",
-                    str(AgentProviderFactory.DEFAULT_MAX_WALL_SECONDS),
+            "provider": os.getenv("BRIDLE_AGENT_PROVIDER", "").strip(),
+            "model": os.getenv("BRIDLE_AGENT_MODEL", "").strip(),
+            "api_key": os.getenv("BRIDLE_AGENT_API_KEY", "").strip(),
+            "timeout_seconds": timeout,
+            "proxy": proxy,
+            "proxy_mode": proxy_mode,
+            "deepseek_strict_tools": AgentProviderFactory._strict_tools_requested(),
+            "deepseek_max_wall_seconds": max_wall_seconds,
+            "base_url": os.getenv("BRIDLE_AGENT_BASE_URL", "").strip(),
+        }
+
+    @staticmethod
+    def _create_from_config(
+        config: dict[str, Any],
+        *,
+        http_client: Any,
+        context: AgentContext | None,
+        require_context: bool,
+        budget_override: dict[str, float] | None,
+        tool_registry: AgentToolRegistry | None,
+        operation: str,
+    ) -> AgentProvider:
+        cfg = dict(config)
+        provider_hint = str(cfg.get("provider", ""))
+        AgentProviderFactory._log_configuration(
+            "started",
+            provider=provider_hint,
+            operation=operation,
+        )
+        try:
+            AgentProviderFactory._validate_config(
+                cfg,
+                context=context,
+                require_context=require_context,
+                tool_registry=tool_registry,
+            )
+            provider = AgentProviderFactory._assemble_provider(
+                cfg,
+                http_client=http_client,
+                context=context,
+                budget_override=budget_override,
+                tool_registry=tool_registry,
+            )
+        except ProviderConfigurationError as exc:
+            AgentProviderFactory._log_configuration(
+                "failed",
+                provider=provider_hint,
+                operation=operation,
+                error_code=exc.code,
+                invalid_fields=exc.invalid_fields,
+            )
+            raise
+        except Exception as exc:
+            AgentProviderFactory._log_configuration(
+                "failed",
+                provider=provider_hint,
+                operation=operation,
+                error_code=type(exc).__name__,
+            )
+            raise
+
+        AgentProviderFactory._log_configuration(
+            "completed",
+            provider=cfg["provider"],
+            operation=operation,
+        )
+        return provider
+
+    @staticmethod
+    def _validate_config(
+        cfg: dict[str, Any],
+        *,
+        context: AgentContext | None,
+        require_context: bool,
+        tool_registry: AgentToolRegistry | None,
+    ) -> None:
+        provider = cfg["provider"]
+        if provider not in AgentProviderFactory.SUPPORTED_PROVIDERS:
+            raise ProviderConfigurationError(["provider"])
+
+        invalid_fields: list[str] = []
+        if not cfg["api_key"]:
+            invalid_fields.append("api_key")
+
+        model = cfg["model"]
+        if (
+            provider == "deepseek" and model != AgentProviderFactory.DEEPSEEK_MODEL
+        ) or (
+            provider == "openai_compatible"
+            and (
+                not model
+                or model.lower() == "unknown"
+                or (
+                    model.startswith("deepseek-")
+                    and model.removeprefix("deepseek-")
+                    in AgentProviderFactory.DEEPSEEK_UNVERSIONED_ALIASES
+                )
+            )
+        ):
+            invalid_fields.append("model")
+
+        if not AgentProviderFactory._valid_remote_base_url(cfg["base_url"]):
+            invalid_fields.append("base_url")
+        if cfg["deepseek_strict_tools"]:
+            invalid_fields.append("deepseek_strict_tools")
+        if require_context:
+            if context is None:
+                invalid_fields.append("agent_context")
+            elif tool_registry is None:
+                invalid_fields.append("tool_registry")
+        if invalid_fields:
+            raise ProviderConfigurationError(invalid_fields)
+
+    @staticmethod
+    def _assemble_provider(
+        cfg: dict[str, Any],
+        *,
+        http_client: Any,
+        context: AgentContext | None,
+        budget_override: dict[str, float] | None,
+        tool_registry: AgentToolRegistry | None,
+    ) -> AgentProvider:
+        from bridle.agent.providers.deepseek_agent_provider import DeepSeekAgentProvider
+        from bridle.agent.providers.openai_client import HttpOpenAICompatibleClient
+
+        client = HttpOpenAICompatibleClient(
+            api_key=cfg["api_key"],
+            base_url=cfg["base_url"],
+            http_client=http_client,
+            provider=cfg["provider"],
+        )
+        sandbox = (
+            context.tool_capabilities.get("sandbox", {})
+            if context is not None and context.tool_capabilities
+            else {}
+        )
+        override = budget_override or {}
+        provider = DeepSeekAgentProvider(
+            client=client,
+            model=cfg["model"],
+            max_wall_seconds=float(
+                override.get(
+                    "max_wall_seconds",
+                    cfg["deepseek_max_wall_seconds"],
                 )
             ),
-            "base_url": os.getenv("BRIDLE_AGENT_BASE_URL", ""),
-            "beta_base_url": os.getenv("BRIDLE_AGENT_BETA_BASE_URL", ""),
+            registry=tool_registry,
+            strict_tools=cfg["deepseek_strict_tools"],
+            timeout_seconds=float(cfg["timeout_seconds"]),
+            run_id=str(sandbox.get("run_id")) if sandbox.get("run_id") is not None else None,
+            node_id=str(sandbox.get("node_id")) if sandbox.get("node_id") is not None else None,
+        )
+        provider.name = cfg["provider"]
+        return provider
+
+    @staticmethod
+    def _proxy_configuration() -> tuple[str | None, str]:
+        explicit = os.getenv("BRIDLE_AGENT_PROXY", "").strip()
+        if explicit:
+            return explicit, "explicit"
+        for variable in (
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ):
+            value = os.getenv(variable, "").strip()
+            if value:
+                return value, "standard"
+        return None, "none"
+
+    @staticmethod
+    def _strict_tools_requested() -> bool:
+        raw = os.getenv("BRIDLE_DEEPSEEK_STRICT_TOOLS", "").strip().casefold()
+        return raw not in {"", "0", "false", "no"}
+
+    @staticmethod
+    def _valid_remote_base_url(value: str) -> bool:
+        if not value:
+            return False
+        try:
+            parsed = urlsplit(value)
+            hostname = parsed.hostname
+        except ValueError:
+            return False
+        if parsed.scheme not in {"http", "https"} or not hostname:
+            return False
+        normalized_host = hostname.rstrip(".").casefold()
+        if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
+            return False
+        try:
+            return not ipaddress.ip_address(normalized_host).is_loopback
+        except ValueError:
+            return True
+
+    @staticmethod
+    def _positive_number_from_env(
+        env_name: str,
+        default: int | float,
+        converter: type[int] | type[float],
+        field_name: str,
+        invalid_fields: list[str],
+    ) -> int | float:
+        raw = os.getenv(env_name)
+        if raw is None:
+            return default
+        try:
+            value = converter(raw)
+        except (TypeError, ValueError):
+            invalid_fields.append(field_name)
+            return default
+        if value <= 0:
+            invalid_fields.append(field_name)
+            return default
+        return value
+
+    @staticmethod
+    def _log_configuration(
+        status: str,
+        *,
+        provider: str,
+        operation: str,
+        error_code: str | None = None,
+        invalid_fields: tuple[str, ...] = (),
+        readiness_config: dict[str, Any] | None = None,
+    ) -> None:
+        action = f"agent_provider_configuration_{status}"
+        safe_provider = (
+            provider
+            if provider in AgentProviderFactory.SUPPORTED_PROVIDERS
+            else "missing_or_invalid"
+        )
+        detail: dict[str, Any] = {
+            "operation": operation,
+            "provider": safe_provider,
         }
+        if readiness_config is not None:
+            try:
+                base_host = urlsplit(readiness_config["base_url"]).hostname
+            except (TypeError, ValueError):
+                base_host = None
+            detail.update(
+                {
+                    "model": readiness_config["model"],
+                    "base_host": base_host,
+                    "proxy_mode": readiness_config["proxy_mode"],
+                }
+            )
+        if error_code is not None:
+            detail["error_code"] = error_code
+        if invalid_fields:
+            detail["invalid_fields"] = list(invalid_fields)
+        log = logger.error if status == "failed" else logger.info
+        log(
+            action,
+            extra={
+                "action": action,
+                "status": status,
+                "detail": detail,
+            },
+        )
 

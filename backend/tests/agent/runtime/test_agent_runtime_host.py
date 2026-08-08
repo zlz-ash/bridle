@@ -67,7 +67,24 @@ async def _database(
     )
 
 
-def _grant(project_id: str, *, tools: tuple[str, ...] = (), skills: tuple[str, ...] = ()):
+async def _runtime_record_ids(
+    sessions: async_sessionmaker[AsyncSession],
+) -> tuple[str, ...]:
+    from sqlalchemy import select
+
+    from bridle.models.agent_runtime import AgentRuntimeRecord
+
+    async with sessions() as session:
+        return tuple(await session.scalars(select(AgentRuntimeRecord.id)))
+
+
+def _grant(
+    project_id: str,
+    *,
+    tools: tuple[str, ...] = (),
+    skills: tuple[str, ...] = (),
+    agent_id: str | None = None,
+):
     from bridle.agent.runtime.authorization import (
         AgentAuthorizationService,
         AgentIdentity,
@@ -82,6 +99,7 @@ def _grant(project_id: str, *, tools: tuple[str, ...] = (), skills: tuple[str, .
             role=AgentRole.COORDINATOR,
             project_id=project_id,
             session_id="session-1",
+            agent_id=agent_id,
         ),
         policy_version="v1",
         tool_grants=tuple(ToolGrant(tool_id) for tool_id in tools),
@@ -111,6 +129,156 @@ def _claimed_mailbox(root: Path, *, project_id: str, agent_id: str, consumer_id:
     )
     assert mailbox.claim(target).status == "claimed"
     return mailbox, target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure_stage", "error_type", "error_message"),
+    (
+        ("capability_view", ValueError, "capability_view_failed"),
+        ("create_record", RuntimeError, "commit_failed"),
+    ),
+)
+async def test_pre_handle_creation_failure_revokes_owned_grant_without_residue(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+    error_type: type[Exception],
+    error_message: str,
+) -> None:
+    import bridle.agent.runtime.host as host_module
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.host import AgentRuntimeHost
+
+    if failure_stage == "create_record":
+        TrackingSession.identities = []
+        TrackingSession.fail_next_commit = False
+        TrackingSession.commit_count = 0
+        TrackingSession.fail_commit_numbers = {1}
+        engine, sessions = await _database(
+            test_workspace,
+            session_class=TrackingSession,
+        )
+    else:
+        engine, sessions = await _database(test_workspace)
+    captured = CapturingSink()
+    host = AgentRuntimeHost(
+        sessions,
+        facade=LoggingFacade(sinks=[captured]),
+        trace_id="trace-host-create",
+    )
+    grant = _grant("project-pre-handle-failure", agent_id="parent")
+
+    if failure_stage == "capability_view":
+
+        def fail_capability_view(**_kwargs: Any) -> None:
+            raise ValueError("capability_view_failed")
+
+        monkeypatch.setattr(host_module, "CapabilityView", fail_capability_view)
+    with pytest.raises(error_type, match=error_message):
+        await host.create_runtime(
+            role=RuntimeRole.PARENT,
+            project_id="project-pre-handle-failure",
+            session_id="session-1",
+            agent_id="parent",
+            generation=1,
+            grant=grant,
+        )
+
+    runtime_record_ids = await _runtime_record_ids(sessions)
+    await engine.dispose()
+    assert grant.revocation.revoked is True
+    assert host.active_handles() == ()
+    assert host._singletons == {}
+    assert runtime_record_ids == ()
+    assert [
+        event
+        for event in captured.events
+        if event.action == "runtime_record.created"
+    ] == []
+    failure_events = [
+        event for event in captured.events if event.action == "runtime.creation_failed"
+    ]
+    assert len(failure_events) == 1
+    failure = failure_events[0].to_dict()
+    assert failure["status"] == "failed"
+    assert failure["trace_id"] == "trace-host-create"
+    assert failure["error_code"] == error_type.__name__
+    assert failure["detail"] == {
+        "role": RuntimeRole.PARENT.value,
+        "parent_runtime_id": None,
+        "grant_id": grant.grant_id,
+        "grant_revoked": True,
+        "failure_stage": failure_stage,
+    }
+
+
+@pytest.mark.asyncio
+async def test_pre_handle_creation_cancellation_revokes_owned_grant_without_residue(
+    test_workspace: Path,
+) -> None:
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.host import AgentRuntimeHost
+
+    create_record_entered = asyncio.Event()
+
+    class BlockingCommitSession(AsyncSession):
+        async def commit(self) -> None:
+            create_record_entered.set()
+            await asyncio.Event().wait()
+
+    engine, sessions = await _database(
+        test_workspace,
+        session_class=BlockingCommitSession,
+    )
+    captured = CapturingSink()
+    host = AgentRuntimeHost(
+        sessions,
+        facade=LoggingFacade(sinks=[captured]),
+        trace_id="trace-host-cancel",
+    )
+    grant = _grant("project-pre-handle-cancel", agent_id="parent")
+    creation = asyncio.create_task(
+        host.create_runtime(
+            role=RuntimeRole.PARENT,
+            project_id="project-pre-handle-cancel",
+            session_id="session-1",
+            agent_id="parent",
+            generation=1,
+            grant=grant,
+        )
+    )
+    await asyncio.wait_for(create_record_entered.wait(), timeout=1)
+    creation.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await creation
+
+    runtime_record_ids = await _runtime_record_ids(sessions)
+    await engine.dispose()
+    assert grant.revocation.revoked is True
+    assert host.active_handles() == ()
+    assert host._singletons == {}
+    assert runtime_record_ids == ()
+    assert [
+        event
+        for event in captured.events
+        if event.action == "runtime_record.created"
+    ] == []
+    failure_events = [
+        event for event in captured.events if event.action == "runtime.creation_failed"
+    ]
+    assert len(failure_events) == 1
+    failure = failure_events[0].to_dict()
+    assert failure["status"] == "failed"
+    assert failure["trace_id"] == "trace-host-cancel"
+    assert failure["error_code"] == "CancelledError"
+    assert failure["detail"] == {
+        "role": RuntimeRole.PARENT.value,
+        "parent_runtime_id": None,
+        "grant_id": grant.grant_id,
+        "grant_revoked": True,
+        "failure_stage": "create_record",
+    }
 
 
 @pytest.mark.asyncio
@@ -245,13 +413,11 @@ async def test_each_transition_uses_new_session_and_commit_failure_is_retryable(
         agent_id="map",
         consumer_id="failed-owner",
     )
-    task_finished = asyncio.Event()
+    task_started = asyncio.Event()
 
     async def runtime_task(_handle) -> None:
-        try:
-            await asyncio.Event().wait()
-        finally:
-            task_finished.set()
+        task_started.set()
+        await asyncio.Event().wait()
 
     TrackingSession.fail_commit_numbers = {TrackingSession.commit_count + 2}
     with pytest.raises(RuntimeError, match="commit_failed"):
@@ -264,7 +430,7 @@ async def test_each_transition_uses_new_session_and_commit_failure_is_retryable(
             task_factory=runtime_task,
             mailbox=mailbox,
         )
-    await asyncio.wait_for(task_finished.wait(), timeout=1)
+    assert not task_started.is_set()
     assert all(item.spec.project_id != "project-create-failure" for item in host.active_handles())
     from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 
@@ -283,15 +449,13 @@ async def test_each_transition_uses_new_session_and_commit_failure_is_retryable(
         agent_id="map",
         consumer_id="cancelled-owner",
     )
-    runtime_task_finished = asyncio.Event()
+    runtime_task_started = asyncio.Event()
     ready_transition_entered = asyncio.Event()
     cancelled_runtime_ids: list[str] = []
 
     async def cancelled_runtime_task(_handle) -> None:
-        try:
-            await asyncio.Event().wait()
-        finally:
-            runtime_task_finished.set()
+        runtime_task_started.set()
+        await asyncio.Event().wait()
 
     original_transition = host.transition
 
@@ -321,7 +485,7 @@ async def test_each_transition_uses_new_session_and_commit_failure_is_retryable(
     cancelled_creation.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled_creation
-    await asyncio.wait_for(runtime_task_finished.wait(), timeout=1)
+    assert not runtime_task_started.is_set()
     cancelled_records = [
         event.to_dict().get("detail", {}).get("to_state")
         for event in captured.events
@@ -644,6 +808,147 @@ async def test_stop_destroy_are_lifo_idempotent_and_cascade_children(
         await asyncio.gather(outer_destroy, return_exceptions=True)
         await engine.dispose()
     assert reentrant_parent.state == RuntimeState.DESTROYED
+
+
+@pytest.mark.asyncio
+async def test_terminal_transition_revokes_parent_and_child_before_stale_call_starts(
+    test_workspace: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from bridle.agent.runtime.agent_runtime import RuntimeRole, RuntimeState
+    from bridle.agent.runtime.authorization import (
+        AgentAuthorizationService,
+        AgentIdentity,
+        AgentRole,
+        BudgetGrant,
+        RuntimeAuthorizationContext,
+        ToolGrant,
+    )
+    from bridle.agent.runtime.host import AgentRuntimeHost
+
+    engine, sessions = await _database(test_workspace)
+    now = datetime(2026, 7, 31, 8, 0, tzinfo=UTC)
+    service = AgentAuthorizationService(clock=lambda: now)
+    parent_grant = service.resolve(
+        identity=AgentIdentity(
+            principal_id="parent",
+            role=AgentRole.COORDINATOR,
+            project_id="project-terminal-revoke",
+            session_id="session-1",
+            agent_id="parent",
+        ),
+        policy_version="v1",
+        tool_grants=(ToolGrant("visible"),),
+    )
+    child_grant = service.derive(
+        parent_grant,
+        identity=AgentIdentity(
+            principal_id="child",
+            role=AgentRole.IMPLEMENTER,
+            project_id="project-terminal-revoke",
+            session_id="session-1",
+            agent_id="child",
+        ),
+        resource_scopes=(),
+        tool_grants=(ToolGrant("visible"),),
+        skill_grants=(),
+        budget_grant=BudgetGrant(),
+        expires_at=now + timedelta(minutes=5),
+    )
+    child_turn = service.derive(
+        child_grant,
+        identity=child_grant.identity,
+        resource_scopes=(),
+        tool_grants=(ToolGrant("visible"),),
+        skill_grants=(),
+        budget_grant=BudgetGrant(),
+        expires_at=now + timedelta(minutes=1),
+    )
+    child_context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=child_turn,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="child",
+        generation=1,
+        candidate_tool_ids=frozenset({"visible"}),
+    )
+    parent_context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=parent_grant,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="parent",
+        generation=1,
+        candidate_tool_ids=frozenset({"visible"}),
+    )
+    child_handle_context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=child_grant,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="child",
+        generation=1,
+        candidate_tool_ids=frozenset({"visible"}),
+    )
+    calls: list[str] = []
+
+    async def visible(_arguments):
+        calls.append("visible")
+        return {"status": "completed"}
+
+    host = AgentRuntimeHost(sessions)
+    parent = await host.create_runtime(
+        role=RuntimeRole.PARENT,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="parent",
+        generation=1,
+        grant=parent_grant,
+        tools={"visible": visible},
+        authorization_context=parent_context,
+    )
+    child = await host.create_runtime(
+        role=RuntimeRole.CHILD,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="child",
+        generation=1,
+        parent=parent,
+        grant=child_grant,
+        tools={"visible": visible},
+        authorization_context=child_handle_context,
+    )
+    wrong_generation = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=child_turn,
+        project_id="project-terminal-revoke",
+        session_id="session-1",
+        agent_id="child",
+        generation=2,
+        candidate_tool_ids=frozenset({"visible"}),
+    )
+    assert child.capabilities.list_tools(wrong_generation) == ()
+    await host.transition(parent, RuntimeState.RUNNING, reason="run")
+    stale = child.capabilities.execute_tool(
+        "visible",
+        {},
+        authorization_context=child_context,
+    )
+
+    await host.transition(parent, RuntimeState.STOPPING, reason="stop_requested")
+    assert parent_grant.revocation.revoked is True
+    assert child_grant.revocation.revoked is True
+    blocked = await stale
+    assert blocked["error_code"] == "grant_revoked"
+    assert calls == []
+    assert parent_grant.revocation.revoke() is False
+
+    await host.destroy(parent)
+    assert parent.state is RuntimeState.DESTROYED
+    assert child.state is RuntimeState.DESTROYED
+    await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -987,23 +1292,56 @@ async def test_runtime_and_capability_events_are_correlated_and_sink_safe(
     caplog,
 ) -> None:
     from bridle.agent.runtime.agent_runtime import RuntimeRole, RuntimeState
+    from bridle.agent.runtime.authorization import (
+        AgentAuthorizationService,
+        BudgetGrant,
+        RuntimeAuthorizationContext,
+        ToolGrant,
+    )
     from bridle.agent.runtime.host import AgentRuntimeHost
 
     captured = CapturingSink()
     facade = LoggingFacade(sinks=[FailingSink(), captured])
     engine, sessions = await _database(test_workspace)
     host = AgentRuntimeHost(sessions, facade=facade, trace_id="trace-runtime")
+    parent_grant = _grant(
+        "project-log",
+        tools=("visible",),
+        agent_id="parent",
+    )
     handle = await host.create_runtime(
         role=RuntimeRole.PARENT,
         project_id="project-log",
         session_id="session-1",
         agent_id="parent",
         generation=1,
-        grant=_grant("project-log", tools=("visible",)),
+        grant=parent_grant,
         tools={"visible": lambda arguments: arguments, "hidden": lambda arguments: arguments},
     )
     await host.transition(handle, RuntimeState.RUNNING, reason="run")
-    assert handle.capabilities.execute_tool("missing", {}) == {
+    service = AgentAuthorizationService()
+    turn_grant = service.derive(
+        parent_grant,
+        identity=parent_grant.identity,
+        resource_scopes=(),
+        tool_grants=(ToolGrant("visible"),),
+        skill_grants=(),
+        budget_grant=BudgetGrant(),
+    )
+    turn_context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=turn_grant,
+        project_id="project-log",
+        session_id="session-1",
+        agent_id="parent",
+        generation=1,
+        candidate_tool_ids=frozenset({"visible"}),
+    )
+    assert await handle.capabilities.execute_tool(
+        "missing",
+        {},
+        authorization_context=turn_context,
+    ) == {
         "status": "failed",
         "error_code": "unknown_capability",
     }
@@ -1028,3 +1366,156 @@ async def test_runtime_and_capability_events_are_correlated_and_sink_safe(
         assert "hidden" not in serialized
         assert "D:/secret" not in serialized
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_capability_refresh_events_follow_each_authorization_context(
+    test_workspace: Path,
+) -> None:
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.authorization import (
+        AgentAuthorizationService,
+        RuntimeAuthorizationContext,
+    )
+    from bridle.agent.runtime.host import AgentRuntimeHost
+
+    captured = CapturingSink()
+    engine, sessions = await _database(test_workspace)
+    host = AgentRuntimeHost(
+        sessions,
+        facade=LoggingFacade(sinks=[captured]),
+        trace_id="trace-host-created",
+    )
+    parent_grant = _grant(
+        "project-refresh-log",
+        tools=("visible",),
+        agent_id="parent",
+    )
+    handle = await host.create_runtime(
+        role=RuntimeRole.PARENT,
+        project_id="project-refresh-log",
+        session_id="session-1",
+        agent_id="parent",
+        generation=7,
+        grant=parent_grant,
+    )
+    service = AgentAuthorizationService()
+
+    for turn in (1, 2):
+        context = RuntimeAuthorizationContext(
+            authorization_service=service,
+            grant=parent_grant,
+            project_id="project-refresh-log",
+            session_id="session-1",
+            agent_id="parent",
+            generation=7,
+            candidate_tool_ids=frozenset({"visible"}),
+            trace_id=f"trace-turn-{turn}",
+            turn_id=f"turn-{turn}",
+            node_id=f"node-{turn}",
+        )
+        host.refresh_capabilities(
+            handle,
+            tools={"visible": lambda arguments: arguments},
+            authorization_context=context,
+        )
+
+    refresh_events = [
+        event.to_dict()
+        for event in captured.events
+        if event.action == "runtime.capability_view_refreshed"
+    ]
+    await host.destroy(handle)
+    await engine.dispose()
+    assert [
+        (
+            event["trace_id"],
+            event["node_id"],
+            event["generation"],
+            event["detail"]["turn_id"],
+        )
+        for event in refresh_events
+    ] == [
+        ("trace-turn-1", "node-1", 7, "turn-1"),
+        ("trace-turn-2", "node-2", 7, "turn-2"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persisted_status", ("INTERRUPTED", "COMPLETED"))
+async def test_host_finalizes_only_matching_interrupted_child_after_restart(
+    test_workspace: Path,
+    persisted_status: str,
+) -> None:
+    from sqlalchemy import select
+
+    from bridle.agent.runtime.host import AgentRuntimeHost
+    from bridle.models.agent_runtime import AgentRuntimeRecord
+
+    captured = CapturingSink()
+    engine, sessions = await _database(test_workspace)
+    async with sessions() as session:
+        record = AgentRuntimeRecord(
+            runtime_type="child",
+            owner_type="session",
+            owner_id="session-restart",
+            project_id="project-restart",
+            session_id="session-restart",
+            parent_agent_id="session-session-restart",
+            parent_runtime_id="parent-runtime",
+            agent_id="child-attempt-restart",
+            generation=3,
+            status=persisted_status,
+            status_reason="process_restart",
+        )
+        session.add(record)
+        await session.commit()
+        runtime_id = record.id
+
+    host = AgentRuntimeHost(
+        sessions,
+        facade=LoggingFacade(sinks=[captured]),
+        trace_id="trace-recovered-child",
+    )
+    try:
+        changed = await host.destroy_recovered_runtime(
+            runtime_id,
+            project_id="project-restart",
+            session_id="session-restart",
+            agent_id="child-attempt-restart",
+            generation=3,
+        )
+        duplicate = await host.destroy_recovered_runtime(
+            runtime_id,
+            project_id="project-restart",
+            session_id="session-restart",
+            agent_id="child-attempt-restart",
+            generation=3,
+        )
+
+        assert changed is True
+        assert duplicate is False
+        async with sessions() as session:
+            persisted = await session.scalar(
+                select(AgentRuntimeRecord).where(AgentRuntimeRecord.id == runtime_id)
+            )
+        assert persisted is not None
+        assert persisted.status == "DESTROYED"
+        assert persisted.status_reason == "restart_finalized"
+        assert host.active_handles() == ()
+        assert [
+            event.status
+            for event in captured.events
+            if event.action == "runtime.recovered_destroyed"
+        ] == ["completed", "existing"]
+
+        with pytest.raises(RuntimeError, match="runtime_recovery_identity_mismatch"):
+            await host.destroy_recovered_runtime(
+                runtime_id,
+                project_id="wrong-project",
+                session_id="session-restart",
+                agent_id="child-attempt-restart",
+                generation=3,
+            )
+    finally:
+        await engine.dispose()

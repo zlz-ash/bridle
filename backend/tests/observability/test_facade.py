@@ -1,14 +1,20 @@
-"""Tests for observability facade and adapters."""
+"""Production degradation and fail-closed facade contracts."""
 from __future__ import annotations
 
-import logging
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from bridle.observability.config import ObservabilityConfig
-from bridle.observability.facade import ObservabilityFacade, _build_adapter, get_observability, reset_observability
+from bridle.observability.facade import (
+    ObservabilityFacade,
+    _build_adapter,
+    reset_observability,
+)
+from bridle.observability.langfuse_adapter import LangfuseObservabilityAdapter
 from bridle.observability.noop_adapter import NoopObservabilityAdapter
-from bridle.observability.schema import ObservabilityContext
+from bridle.observability.schema import ObservabilityContext, ObservabilityDeliveryError
 
 from .fake_langfuse import FakeLangfuse
 
@@ -20,121 +26,139 @@ def _reset_obs() -> None:
     reset_observability()
 
 
-class TestObservabilityFacade:
-    def test_uses_noop_when_disabled(self) -> None:
-        facade = ObservabilityFacade(ObservabilityConfig.disabled())
-        assert isinstance(facade.adapter, NoopObservabilityAdapter)
-        trace = facade.start_trace("node_agent.run", session_id="s1", run_id="r1")
+def _config(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        mode="local_langfuse",
+        enabled=True,
+        provider="langfuse",
+        langfuse_public_key="pk-local",
+        langfuse_secret_key="sk-local",
+        langfuse_host="http://localhost:3000",
+        outbox_path=(
+            tmp_path
+            / ".ai-dev-runtime"
+            / "observability"
+            / "trace-outbox.sqlite3"
+        ),
+    )
+
+
+def test_off_mode_is_noop_and_reports_off(tmp_path: Path) -> None:
+    facade = ObservabilityFacade(ObservabilityConfig.disabled())
+
+    trace = facade.start_trace("turn.run")
+    facade.record_event("runtime.event")
+    result = facade.flush()
+
+    assert isinstance(facade.adapter, NoopObservabilityAdapter)
+    assert trace.trace_id == "noop"
+    assert facade.status().mode == "off"
+    assert facade.status().status == "off"
+    assert facade.status().pending_count == 0
+    assert result.status == "off"
+    assert not (tmp_path / ".ai-dev-runtime" / "observability").exists()
+
+
+def test_enabled_init_failure_never_falls_back_to_noop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _broken(**_kwargs: object) -> FakeLangfuse:
+        raise RuntimeError("SDK init failed")
+
+    monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", _broken)
+
+    adapter = _build_adapter(_config(tmp_path))
+
+    assert isinstance(adapter, LangfuseObservabilityAdapter)
+    assert adapter.status().status == "degraded"
+    assert adapter.status().last_error_code == "observability_sdk_init_failed"
+    trace = adapter.start_trace("turn.run", trace_id="trace-a")
+    trace.end(status="failed", error_code="turn_failed")
+    assert adapter.status().pending_count == 3
+
+
+def test_production_export_failure_degrades_but_business_calls_return(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = FakeLangfuse(fail_batch=True)
+    monkeypatch.setattr(
+        "bridle.observability.langfuse_adapter.Langfuse",
+        lambda **_kwargs: client,
+    )
+    facade = ObservabilityFacade(_config(tmp_path))
+    with facade.bind_context(
+        ObservabilityContext(trace_id="trace-b", run_mode="production")
+    ):
+        trace = facade.start_trace("turn.run")
+        facade.record_event("runtime.child.completed", metadata={"attempt": 1})
         trace.end(status="completed")
-        assert trace.trace_id == "noop"
+        result = facade.flush()
 
-    def test_delegates_to_langfuse_adapter_when_configured(self) -> None:
-        from unittest.mock import MagicMock
-
-        mock_adapter = MagicMock()
-        mock_trace = MagicMock()
-        mock_trace.trace_id = "lf-1"
-        mock_adapter.start_trace.return_value = mock_trace
-
-        facade = ObservabilityFacade(ObservabilityConfig.disabled(), adapter=mock_adapter)
-        trace = facade.start_trace("node_agent.run", session_id="s1")
-        trace.end(status="completed")
-
-        mock_adapter.start_trace.assert_called_once()
-        mock_trace.end.assert_called_once_with(status="completed")
-
-    def test_swallows_adapter_errors(self) -> None:
-        from unittest.mock import MagicMock
-
-        mock_adapter = MagicMock()
-        mock_adapter.start_trace.side_effect = RuntimeError("langfuse down")
-
-        facade = ObservabilityFacade(ObservabilityConfig.disabled(), adapter=mock_adapter)
-        trace = facade.start_trace("node_agent.run")
-        assert trace.trace_id == "noop"
-        facade.record_generation(model="m", input_summary={"x": 1}, output_summary={"y": 2})
-        facade.record_tool_call(
-            tool_name="read",
-            input_summary={"path": "a.py"},
-            output_summary={"status": "completed"},
-            status="completed",
-        )
-
-    def test_get_observability_singleton_respects_env(self) -> None:
-        from unittest.mock import patch
-
-        with patch.dict(
-            "os.environ",
-            {
-                "BRIDLE_OBSERVABILITY_ENABLED": "0",
-            },
-            clear=False,
-        ):
-            obs = get_observability()
-            assert isinstance(obs.adapter, NoopObservabilityAdapter)
-
-    def test_context_binding(self) -> None:
-        facade = ObservabilityFacade(ObservabilityConfig.disabled())
-        with facade.bind_context(ObservabilityContext(session_id="s1", run_id="r1")):
-            ctx = facade.current_context()
-            assert ctx.session_id == "s1"
-            assert ctx.run_id == "r1"
+    assert result.status == "degraded"
+    assert result.pending_count == 5
+    assert facade.status().last_error_code == "observability_ingestion_batch_failed"
 
 
-class TestBuildAdapterFailFast:
-    def _langfuse_config(self) -> ObservabilityConfig:
-        return ObservabilityConfig(
-            enabled=True,
-            provider="langfuse",
-            langfuse_public_key="pk",
-            langfuse_secret_key="sk",
-            langfuse_host="https://langfuse.example",
-        )
+def test_live_test_export_failure_raises_stable_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        "bridle.observability.langfuse_adapter.Langfuse",
+        lambda **_kwargs: FakeLangfuse(fail_batch=True),
+    )
+    facade = ObservabilityFacade(_config(tmp_path))
+    with facade.bind_context(ObservabilityContext(run_mode="live_test")):
+        facade.start_trace("turn.run", trace_id="trace-c")
+        with pytest.raises(ObservabilityDeliveryError) as caught:
+            facade.replay_pending()
+    assert caught.value.code == "observability_ingestion_batch_failed"
 
-    def test_missing_sdk_method_falls_back_to_noop(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        def _broken(**kwargs: object) -> FakeLangfuse:
-            return FakeLangfuse(omit_methods=frozenset({"flush"}), **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", _broken)
-        with caplog.at_level(logging.WARNING):
-            adapter = _build_adapter(self._langfuse_config())
+def test_record_event_persists_completed_child_under_active_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", FakeLangfuse)
+    facade = ObservabilityFacade(_config(tmp_path))
+    trace = facade.start_trace("turn.run", trace_id="trace-d")
 
-        assert isinstance(adapter, NoopObservabilityAdapter)
-        assert any("observability_langfuse_init_failed" in r.message for r in caplog.records)
+    observation_id = facade.record_event(
+        "runtime.mail.acknowledged",
+        metadata={"message_id": "m1"},
+        status="completed",
+    )
 
-    def test_incompatible_sdk_no_runtime_failed_logs(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        def _broken(**kwargs: object) -> FakeLangfuse:
-            return FakeLangfuse(omit_observation_methods=frozenset({"update"}), **kwargs)  # type: ignore[arg-type]
+    assert observation_id not in (None, "noop")
+    assert facade.local_observation_count(trace.trace_id) == 2
 
-        monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", _broken)
-        with caplog.at_level(logging.WARNING):
-            adapter = _build_adapter(self._langfuse_config())
 
-        assert isinstance(adapter, NoopObservabilityAdapter)
-        facade = ObservabilityFacade(self._langfuse_config(), adapter=adapter)
-        with caplog.at_level(logging.ERROR):
-            facade.start_trace("node_agent.run")
-            facade.record_generation(model="m", input_summary={"x": 1}, output_summary={"y": 2})
-        assert not any("observability_start_trace_failed" in r.message for r in caplog.records)
-        assert not any("observability_record_generation_failed" in r.message for r in caplog.records)
+def test_record_log_event_without_trace_does_not_create_orphan_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", FakeLangfuse)
+    facade = ObservabilityFacade(_config(tmp_path))
 
-    def test_compatible_sdk_logs_ready(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", FakeLangfuse)
-        with caplog.at_level(logging.INFO):
-            adapter = _build_adapter(self._langfuse_config())
+    observation_id = facade.record_log_event(
+        "runtime.detached",
+        trace_id=None,
+        metadata={"project_id": "p1"},
+    )
 
-        assert not isinstance(adapter, NoopObservabilityAdapter)
-        assert any("observability_langfuse_ready" in r.message for r in caplog.records)
+    assert observation_id is None
+    assert facade.status().pending_count == 0
 
-    def test_init_does_not_open_network_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _forbidden(*args: object, **kwargs: object) -> None:
-            raise AssertionError("socket used during Langfuse adapter init")
 
-        monkeypatch.setattr("socket.socket", _forbidden)
-        monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", FakeLangfuse)
-        adapter = _build_adapter(self._langfuse_config())
-        assert not isinstance(adapter, NoopObservabilityAdapter)
+def test_record_log_event_with_different_active_trace_does_not_cross_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("bridle.observability.langfuse_adapter.Langfuse", FakeLangfuse)
+    facade = ObservabilityFacade(_config(tmp_path))
+    active = facade.start_trace("http.request", trace_id="trace-http")
+
+    observation_id = facade.record_log_event(
+        "turn.submitted",
+        trace_id="trace-turn",
+        metadata={"project_id": "p1"},
+    )
+
+    assert observation_id is None
+    assert facade.local_observation_count(active.trace_id) == 1

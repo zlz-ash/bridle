@@ -115,7 +115,9 @@
 .brd-field--pill .brd-field-ic { color: var(--text-ink-2); }
 .brd-field--pill:focus-within { box-shadow: var(--shadow-card), 0 0 0 3px var(--amber-40); }
 .brd-field--invalid.brd-field--field { border-color: var(--accent-copper); }
-.brd-field[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
+.brd-field[aria-disabled='true'],
+.brd-field--disabled { opacity: 0.5; pointer-events: none; }
+.brd-field--disabled .brd-input-history { opacity: 1; pointer-events: auto; }
 
 /* ---------- Badge ---------- */
 .brd-badge {
@@ -466,47 +468,6 @@
   max-width: 100%;
 }
 
-/* Signature overlay — when the conversation card is open, every
-   flowchart node behind the card collapses into a soft state-color
-   blob (text crushed by the card's 40px blur). We target BOTH the
-   ds AgentNode (`.brd-node--*`) and the legacy Flow node markup
-   (`.node[data-st="..."]`) so the overlay works regardless of which
-   renderer is in use. */
-.bridle-canvas-zone.flow--overlay .brd-node *,
-.bridle-canvas-zone.flow--overlay .node * {
-  color: transparent !important;
-}
-.bridle-canvas-zone.flow--overlay .brd-node,
-.bridle-canvas-zone.flow--overlay .node {
-  border-color: transparent !important;
-}
-.bridle-canvas-zone.flow--overlay .brd-node--running,
-.bridle-canvas-zone.flow--overlay .node[data-st='running'] {
-  background: rgb(255, 200, 87) !important;
-  mix-blend-mode: screen;
-  box-shadow: 0 0 140px rgba(255, 200, 87, 1), 0 0 64px rgba(255, 200, 87, 0.95) !important;
-  animation: bridle-glow 2.6s var(--ease-in-out) infinite, bridle-pulse 2.6s var(--ease-in-out) infinite !important;
-}
-.bridle-canvas-zone.flow--overlay .brd-node--completed,
-.bridle-canvas-zone.flow--overlay .node[data-st='completed'] {
-  background: rgb(127, 184, 155) !important;
-  box-shadow: 0 0 56px rgba(127, 184, 155, 0.85) !important;
-}
-.bridle-canvas-zone.flow--overlay .brd-node--failed,
-.bridle-canvas-zone.flow--overlay .node[data-st='failed'] {
-  background: rgb(224, 136, 85) !important;
-  box-shadow: 0 0 56px rgba(224, 136, 85, 0.85) !important;
-}
-.bridle-canvas-zone.flow--overlay .brd-node--idle,
-.bridle-canvas-zone.flow--overlay .node[data-st='pending'],
-.bridle-canvas-zone.flow--overlay .node[data-st='ready'],
-.bridle-canvas-zone.flow--overlay .node[data-st='blocked'],
-.bridle-canvas-zone.flow--overlay .node[data-st='cancelled'],
-.bridle-canvas-zone.flow--overlay .node[data-st='archived'] {
-  background: rgba(45, 63, 54, 1) !important;
-  box-shadow: 0 0 22px rgba(45, 63, 54, 0.70) !important;
-}
-
 /* Dynamic Island pill entrance */
 @keyframes bridle-island-in {
   from {
@@ -524,13 +485,6 @@
   border-radius: 999px;
 }
 .brd-chat-scroll::-webkit-scrollbar-track { background: transparent; }
-
-@media (prefers-reduced-motion: reduce) {
-  .bridle-canvas-zone.flow--overlay .brd-node--running,
-  .bridle-canvas-zone.flow--overlay .node[data-st='running'] {
-    animation: none !important;
-  }
-}
 
 /* Flow.tsx still renders its own <section class="graph"> with a
    `.graph-head` toolbar (stats + zoom + door). In the new shell we

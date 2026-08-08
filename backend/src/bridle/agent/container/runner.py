@@ -1,37 +1,72 @@
-"""Container runner abstractions for isolated agent execution."""
+"""Fail-closed Docker container runner for isolated agent execution."""
 from __future__ import annotations
 
+import hashlib
 import logging
-import os
-import shutil
 import subprocess
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Literal, Protocol
+
+from bridle.agent.container.image_identity import require_immutable_image_reference
 
 logger = logging.getLogger("bridle")
 
 
-class ContainerRemoveError(RuntimeError):
-    """Raised when docker rm -f returns a non-zero exit code or times out."""
+class ContainerRuntimeOperationError(RuntimeError):
+    """Base class for a failed container runtime operation."""
+
+    error_code = "container_runtime_operation_failed"
 
     def __init__(
         self,
-        message: str,
+        message: str | None = None,
         *,
-        container_id: str,
-        exit_code: int | None,
-        stderr: str = "",
+        operation: str,
+        container_id: str | None = None,
+        name: str | None = None,
+        exit_code: int | None = None,
         stdout: str = "",
+        stderr: str = "",
         timed_out: bool = False,
     ) -> None:
-        super().__init__(message)
+        detail = (message or "").strip()
+        super().__init__(f"{self.error_code}: {detail}" if detail else self.error_code)
+        self.operation = operation
         self.container_id = container_id
+        self.name = name
         self.exit_code = exit_code
-        self.stderr = stderr
         self.stdout = stdout
+        self.stderr = stderr
         self.timed_out = timed_out
+
+
+class ContainerRuntimeUnavailableError(ContainerRuntimeOperationError):
+    error_code = "container_runtime_unavailable"
+
+
+class ContainerNotFoundError(ContainerRuntimeOperationError):
+    error_code = "container_not_found"
+
+
+class ContainerCommandFailedError(ContainerRuntimeOperationError):
+    error_code = "container_command_failed"
+
+
+class ContainerInspectFailedError(ContainerRuntimeOperationError):
+    error_code = "container_inspect_failed"
+
+
+class ContainerLogsFailedError(ContainerRuntimeOperationError):
+    error_code = "container_logs_failed"
+
+
+class ContainerOperationTimeoutError(ContainerRuntimeOperationError):
+    error_code = "container_operation_timeout"
 
 
 NetworkMode = Literal["bridge", "none"]
@@ -66,7 +101,7 @@ class ContainerRequest:
     boundary_fingerprint: str = ""
     image_version: str = "local"
     image_id: str = ""
-    run_user: str = "1000"
+    run_user: str = "1000:1000"
     read_only_root: bool = True
     memory: str = "512m"
     cpus: str = "1.0"
@@ -92,6 +127,9 @@ class ContainerResult:
 
 
 class ContainerRunner(Protocol):
+    def readiness(self) -> None:
+        ...
+
     def create(self, request: ContainerRequest) -> ContainerResult:
         ...
 
@@ -122,330 +160,177 @@ class ContainerRunner(Protocol):
         environment: dict[str, str] | None = None,
     ) -> ContainerResult:
         ...
-
-
-class FakeContainerRunner:
-    """In-memory runner used by tests and dry runs."""
-
-    _SENSITIVE_DIR_NAMES = frozenset({".git", ".ssh", ".docker"})
-    _SENSITIVE_TARGETS = frozenset({"/proc", "/sys", "/dev", "/etc", "/var/run/docker.sock"})
-
-    def __init__(self, workspace_root: str | Path | None = None) -> None:
-        self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else None
-        self._containers: dict[str, tuple[ContainerRequest, ContainerResult]] = {}
-        self._logs: dict[str, list[str]] = {}
-        self._next_id = 1
-
-    def create(self, request: ContainerRequest) -> ContainerResult:
-        network_mode = self._validate_request(request)
-        container_id = f"fake-container-{self._next_id}"
-        self._next_id += 1
-        result = ContainerResult(
-            container_id=container_id,
-            name=request.name,
-            status="created",
-            network_mode=network_mode,
-            health="starting",
-        )
-        self._containers[container_id] = (request, result)
-        self._logs[container_id] = [f"created {request.name}"]
-        logger.info(
-            "container_created",
-            extra={
-                "action": "container_created",
-                "status": "completed",
-                "detail": {
-                    "container_id": container_id,
-                    "name": request.name,
-                    "network_mode": network_mode,
-                },
-            },
-        )
-        return result
-
-    def start(self, container_id: str) -> ContainerResult:
-        request, current = self._load(container_id)
-        result = ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="running",
-            network_mode=current.network_mode,
-            health="healthy",
-            started_at=datetime.now(UTC),
-        )
-        self._containers[container_id] = (request, result)
-        self._logs[container_id].append(f"started {container_id}")
-        logger.info(
-            "container_started",
-            extra={
-                "action": "container_started",
-                "status": "completed",
-                "detail": {"container_id": container_id, "name": current.name},
-            },
-        )
-        return result
-
-    def stop(self, container_id: str) -> ContainerResult:
-        request, current = self._load(container_id)
-        result = ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="stopped",
-            network_mode=current.network_mode,
-            health="stopped",
-            finished_at=datetime.now(UTC),
-            exit_code=0,
-        )
-        self._containers[container_id] = (request, result)
-        self._logs[container_id].append(f"stopped {container_id}")
-        return result
-
-    def wait(self, container_id: str, timeout_seconds: int) -> ContainerResult:
-        if timeout_seconds <= 0:
-            raise TimeoutError("container_wait_timeout")
-        request, current = self._load(container_id)
-        result = ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="stopped",
-            network_mode=current.network_mode,
-            health="healthy",
-            finished_at=datetime.now(UTC),
-            exit_code=0,
-        )
-        self._containers[container_id] = (request, result)
-        self._logs[container_id].append(f"waited {container_id} exit_code=0")
-        return result
-
-    def inspect(self, container_id: str) -> ContainerResult:
-        _, result = self._load(container_id)
-        return result
-
-    def remove(self, container_id: str) -> None:
-        self._containers.pop(container_id, None)
-        self._logs.pop(container_id, None)
 
     def find_by_name(self, name: str) -> ContainerResult | None:
-        for _, (_, result) in self._containers.items():
-            if result.name == name and result.status == "running":
-                return result
-        return None
-
-    def get_stored_request(self, container_id: str) -> ContainerRequest | None:
-        if container_id not in self._containers:
-            return None
-        request, _ = self._containers[container_id]
-        return request
+        ...
 
     def rebuild_request_from_inspect(self, container_id: str) -> ContainerRequest | None:
-        return self.get_stored_request(container_id)
+        ...
+
+    def get_stored_request(self, container_id: str) -> ContainerRequest | None:
+        ...
 
     def list_by_module_labels(
-        self, project_label: str, module_id: str
-    ) -> list[tuple[str, ContainerRequest, ContainerResult]]:
-        matches: list[tuple[str, ContainerRequest, ContainerResult]] = []
-        for container_id, (request, result) in self._containers.items():
-            if request.labels.get("bridle.project") != project_label:
-                continue
-            if request.labels.get("bridle.module") != module_id:
-                continue
-            matches.append((container_id, request, result))
-        return matches
-
-    def exists(self, container_id: str) -> bool:
-        return container_id in self._containers
-
-    def collect_logs(self, container_id: str) -> list[str]:
-        self._load(container_id)
-        return list(self._logs[container_id])
-
-    def exec(
         self,
-        container_id: str,
-        command: list[str],
-        *,
-        timeout_seconds: int,
-        environment: dict[str, str] | None = None,
-    ) -> ContainerResult:
-        if timeout_seconds <= 0:
-            raise TimeoutError("container_wait_timeout")
-        request, current = self._load(container_id)
-        cmd_text = " ".join(command)
-        env = environment or {}
-        exit_code = 0
-        stdout = f"exec:{cmd_text}"
-        stderr = ""
-        if "--run-task" in command and request.module_mount_root:
-            import subprocess
-            import sys
+        project_label: str,
+        module_id: str,
+        owner_namespace: str,
+    ) -> list[tuple[str, ContainerRequest, ContainerResult]]:
+        ...
 
-            child_env = dict(os.environ)
-            for key, value in env.items():
-                child_env[key] = str(value)
-            child_env["BRIDLE_SLOT_ROOT"] = str(request.module_mount_root)
-            child_env["BRIDLE_TASK_TIMEOUT"] = str(timeout_seconds)
-            child_env["BRIDLE_FAKE_CONTAINER_RUNNER"] = "1"
-            child_env["PYTHONIOENCODING"] = "utf-8"
-            proc = subprocess.run(
-                [sys.executable, "-m", "bridle.agent.container.entrypoint", "--run-task"],
-                env=child_env,
-                capture_output=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-            exit_code = int(proc.returncode)
-            stdout = proc.stdout.decode("utf-8", errors="replace")
-            stderr = proc.stderr.decode("utf-8", errors="replace")
-        self._logs[container_id].append(stdout or f"exec:{cmd_text} exit={exit_code}")
-        result = ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="running" if current.status == "running" else "stopped",
-            network_mode=current.network_mode,
-            health="healthy" if exit_code == 0 else "failed",
-            finished_at=datetime.now(UTC),
-            exit_code=exit_code,
-            stdout=stdout,
-            stderr=stderr,
-        )
-        self._containers[container_id] = (request, result)
-        return result
 
-    def _load(self, container_id: str) -> tuple[ContainerRequest, ContainerResult]:
-        if container_id not in self._containers:
-            raise KeyError(container_id)
-        return self._containers[container_id]
+_SENSITIVE_DIR_NAMES = frozenset({".git", ".ssh", ".docker"})
+_SENSITIVE_TARGETS = frozenset({"/proc", "/sys", "/dev", "/etc", "/var/run/docker.sock"})
 
-    def _validate_network_mode(self, value: str) -> NetworkMode:
-        if value not in {"bridge", "none"}:
-            raise ValueError("Container network_mode must be bridge or none")
-        return value  # type: ignore[return-value]
 
-    def _validate_mounts(self, mounts: list[ContainerMount]) -> None:
-        for mount in mounts:
-            if not mount.target.startswith("/"):
-                raise ValueError("Container mount target must be absolute")
-            if str(mount.source).strip() == "":
-                raise ValueError("Container mount source is required")
+def _is_subpath(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
-    def _validate_request_safety(self, request: ContainerRequest) -> None:
-        if request.privileged:
-            raise ValueError("Container must not be privileged")
-        if request.timeout_seconds <= 0 or request.timeout_seconds > 3600:
-            raise ValueError("Container timeout_seconds must be between 1 and 3600")
-        if request.role == "agent" and not request.allowed_mount_roots:
-            logger.info(
-                "container_mount_rejected",
-                extra={
-                    "action": "container_mount_rejected",
-                    "status": "rejected",
-                    "detail": {"role": request.role, "reject_reason": "allowed_mount_roots_empty"},
-                },
-            )
-            raise ValueError("Agent container allowed_mount_roots must not be empty")
-        for mount in request.mounts:
-            if request.role == "agent":
-                self._validate_agent_target(mount)
-            source_text = mount.source.as_posix().lower()
-            target_text = mount.target.lower()
-            if source_text.endswith("/var/run/docker.sock") or target_text == "/var/run/docker.sock":
-                raise ValueError("Docker socket mount is not allowed")
-            if request.role == "agent":
-                self._validate_agent_mount(mount, request)
-            logger.info(
-                "container_mount_allowed",
-                extra={
-                    "action": "container_mount_allowed",
-                    "status": "completed",
-                    "detail": {
-                        "role": request.role,
-                        "source": str(mount.source),
-                        "target": mount.target,
-                        "readonly": mount.readonly,
-                    },
-                },
-            )
 
-    def _validate_agent_mount(self, mount: ContainerMount, request: ContainerRequest) -> None:
+def _log_mount_rejected(
+    mount: ContainerMount,
+    request: ContainerRequest | None,
+    reason: str,
+) -> None:
+    logger.info(
+        "container_mount_rejected",
+        extra={
+            "action": "container_mount_rejected",
+            "status": "rejected",
+            "detail": {
+                "role": request.role if request else "agent",
+                "source": str(mount.source),
+                "target": mount.target,
+                "reason": reason,
+            },
+        },
+    )
+
+
+def _validate_agent_target(mount: ContainerMount) -> None:
+    target_lower = mount.target.lower()
+    for sensitive in _SENSITIVE_TARGETS:
+        if target_lower == sensitive or target_lower.startswith(f"{sensitive}/"):
+            _log_mount_rejected(mount, None, f"sensitive target: {mount.target}")
+            raise ValueError(f"Agent container must not mount sensitive target: {mount.target}")
+
+
+def _validate_agent_mount(
+    mount: ContainerMount,
+    request: ContainerRequest,
+    workspace_root: Path | None,
+) -> None:
+    try:
+        resolved_source = mount.source.resolve()
+    except OSError:
+        resolved_source = mount.source
+
+    if workspace_root is not None:
         try:
-            resolved_source = mount.source.resolve()
+            if resolved_source == workspace_root.resolve():
+                _log_mount_rejected(mount, request, "workspace root")
+                raise ValueError("Agent container must not mount workspace root")
         except OSError:
-            resolved_source = mount.source
+            pass
 
-        if self.workspace_root is not None:
-            try:
-                if resolved_source == self.workspace_root.resolve():
-                    self._log_mount_rejected(mount, request, "workspace root")
-                    raise ValueError("Agent container must not mount workspace root")
-            except OSError:
-                pass
+    if resolved_source.anchor == str(resolved_source):
+        _log_mount_rejected(mount, request, "host root")
+        raise ValueError("Agent container must not mount host root")
 
-        if resolved_source.anchor == str(resolved_source):
-            self._log_mount_rejected(mount, request, "host root")
-            raise ValueError("Agent container must not mount host root")
+    home_dir = Path.home()
+    try:
+        if resolved_source == home_dir or any(
+            resolved_source == (home_dir / directory).resolve()
+            for directory in _SENSITIVE_DIR_NAMES
+        ):
+            _log_mount_rejected(mount, request, f"sensitive path: {mount.source}")
+            raise ValueError(f"Agent container must not mount sensitive path: {mount.source}")
+    except OSError:
+        pass
 
-        home_dir = Path.home()
+    if workspace_root is not None:
         try:
-            if resolved_source == home_dir or any(
-                resolved_source == (home_dir / d).resolve() for d in self._SENSITIVE_DIR_NAMES
-            ):
-                self._log_mount_rejected(mount, request, f"sensitive path: {mount.source}")
+            if resolved_source == workspace_root.resolve() / ".git":
+                _log_mount_rejected(mount, request, f"sensitive path: {mount.source}")
                 raise ValueError(f"Agent container must not mount sensitive path: {mount.source}")
         except OSError:
             pass
 
-        try:
-            if self.workspace_root is not None:
-                git_dir = self.workspace_root.resolve() / ".git"
-                if resolved_source == git_dir:
-                    self._log_mount_rejected(mount, request, f"sensitive path: {mount.source}")
-                    raise ValueError(f"Agent container must not mount sensitive path: {mount.source}")
-        except OSError:
-            pass
-
-        allowed = any(
-            resolved_source == Path(root).resolve() or self._is_subpath(resolved_source, Path(root).resolve())
-            for root in request.allowed_mount_roots
+    allowed = any(
+        resolved_source == Path(root).resolve()
+        or _is_subpath(resolved_source, Path(root).resolve())
+        for root in request.allowed_mount_roots
+    )
+    if not allowed:
+        _log_mount_rejected(
+            mount,
+            request,
+            f"not in allowed_mount_roots: {mount.source}",
         )
-        if not allowed:
-            self._log_mount_rejected(mount, request, f"not in allowed_mount_roots: {mount.source}")
-            raise ValueError(f"Agent container mount source {mount.source} is not in allowed_mount_roots")
+        raise ValueError(
+            f"Agent container mount source {mount.source} is not in allowed_mount_roots"
+        )
 
-    def _validate_agent_target(self, mount: ContainerMount) -> None:
-        target_lower = mount.target.lower()
-        for sensitive in self._SENSITIVE_TARGETS:
-            if target_lower == sensitive or target_lower.startswith(sensitive + "/"):
-                self._log_mount_rejected(mount, None, f"sensitive target: {mount.target}")
-                raise ValueError(f"Agent container must not mount sensitive target: {mount.target}")
 
-    def _log_mount_rejected(self, mount: ContainerMount, request: ContainerRequest | None, reason: str) -> None:
+def validate_container_request(
+    request: ContainerRequest,
+    *,
+    workspace_root: str | Path | None = None,
+) -> NetworkMode:
+    """Validate request safety for both production and test-only runners."""
+    if request.network_mode not in {"bridge", "none"}:
+        raise ValueError("Container network_mode must be bridge or none")
+    for mount in request.mounts:
+        if not mount.target.startswith("/"):
+            raise ValueError("Container mount target must be absolute")
+        if not str(mount.source).strip():
+            raise ValueError("Container mount source is required")
+    if request.privileged:
+        raise ValueError("Container must not be privileged")
+    if request.timeout_seconds <= 0 or request.timeout_seconds > 3600:
+        raise ValueError("Container timeout_seconds must be between 1 and 3600")
+    if request.role == "agent" and not request.allowed_mount_roots:
         logger.info(
             "container_mount_rejected",
             extra={
                 "action": "container_mount_rejected",
                 "status": "rejected",
                 "detail": {
-                    "role": request.role if request else "agent",
-                    "source": str(mount.source),
-                    "target": mount.target,
-                    "reason": reason,
+                    "role": request.role,
+                    "reject_reason": "allowed_mount_roots_empty",
                 },
             },
         )
+        raise ValueError("Agent container allowed_mount_roots must not be empty")
 
-    @staticmethod
-    def _is_subpath(path: Path, parent: Path) -> bool:
-        try:
-            path.relative_to(parent)
-            return True
-        except ValueError:
-            return False
-
-    def _validate_request(self, request: ContainerRequest) -> NetworkMode:
-        network_mode = self._validate_network_mode(request.network_mode)
-        self._validate_mounts(request.mounts)
-        self._validate_request_safety(request)
-        return network_mode
+    resolved_workspace = Path(workspace_root).resolve() if workspace_root is not None else None
+    for mount in request.mounts:
+        if request.role == "agent":
+            _validate_agent_target(mount)
+        source_text = mount.source.as_posix().lower()
+        target_text = mount.target.lower()
+        if source_text.endswith("/var/run/docker.sock") or target_text == "/var/run/docker.sock":
+            raise ValueError("Docker socket mount is not allowed")
+        if request.role == "agent":
+            _validate_agent_mount(mount, request, resolved_workspace)
+        logger.info(
+            "container_mount_allowed",
+            extra={
+                "action": "container_mount_allowed",
+                "status": "completed",
+                "detail": {
+                    "role": request.role,
+                    "source": str(mount.source),
+                    "target": mount.target,
+                    "readonly": mount.readonly,
+                },
+            },
+        )
+    return request.network_mode  # type: ignore[return-value]
 
 
 def _format_bind_mount(mount: ContainerMount) -> str:
@@ -455,25 +340,279 @@ def _format_bind_mount(mount: ContainerMount) -> str:
     return f"type=bind,src={source},dst={mount.target}"
 
 
-class LocalContainerRuntimeRunner(FakeContainerRunner):
-    """Executes Docker CLI for container lifecycle when use_docker=True."""
+@dataclass
+class _OperationLogState:
+    container_id: str | None
+    name: str | None
+    exit_code: int | None = None
+    timed_out: bool = False
+    owner_label: str | None = None
+
+
+def _stream_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+def _normalized_cli_error(stderr: str) -> str:
+    return stderr.strip().lower()
+
+
+def _is_container_not_found_error(stderr: str) -> bool:
+    detail = _normalized_cli_error(stderr)
+    direct_prefixes = (
+        "error: no such container:",
+        "error: no such object:",
+    )
+    if detail.startswith(direct_prefixes):
+        return True
+    daemon_prefixes = (
+        "error response from daemon:",
+        "docker: error response from daemon:",
+    )
+    return detail.startswith(daemon_prefixes) and (
+        "no such container:" in detail or "no such object:" in detail
+    )
+
+
+def _is_runtime_unavailable_error(stderr: str) -> bool:
+    detail = _normalized_cli_error(stderr)
+    prefixes = (
+        "cannot connect to the docker daemon",
+        "docker: cannot connect to the docker daemon",
+        "error during connect:",
+        "docker: error during connect:",
+    )
+    if detail.startswith(prefixes):
+        return True
+    if not _is_daemon_error_envelope(stderr):
+        return False
+    return any(
+        marker in detail
+        for marker in (
+            "connect: connection refused",
+            "docker daemon is not running",
+            "failed to connect to the docker api",
+        )
+    )
+
+
+def _is_daemon_error_envelope(stderr: str) -> bool:
+    detail = _normalized_cli_error(stderr)
+    return detail.startswith(
+        (
+            "error response from daemon:",
+            "docker: error response from daemon:",
+        )
+    )
+
+
+class LocalContainerRuntimeRunner:
+    """Execute every container operation through an explicit Docker CLI."""
 
     def __init__(
         self,
         workspace_root: str | Path,
         *,
         executable: str = "docker",
-        use_docker: bool | None = None,
     ) -> None:
-        super().__init__(workspace_root=workspace_root)
+        self.workspace_root = Path(workspace_root).resolve()
         self.executable = executable
-        self.use_docker = use_docker if use_docker is not None else shutil.which(executable) is not None
+        self._requests: dict[str, ContainerRequest] = {}
+
+    @contextmanager
+    def _operation(
+        self,
+        operation: str,
+        *,
+        container_id: str | None = None,
+        name: str | None = None,
+        owner_label: str | None = None,
+    ) -> Iterator[_OperationLogState]:
+        started_at = monotonic()
+        state = _OperationLogState(
+            container_id=container_id,
+            name=name,
+            owner_label=owner_label,
+        )
+        self._log_operation("started", operation, state, None, 0)
+        try:
+            yield state
+        except ContainerRuntimeOperationError as exc:
+            failed_state = _OperationLogState(
+                container_id=exc.container_id or state.container_id,
+                name=exc.name or state.name,
+                exit_code=exc.exit_code,
+                timed_out=exc.timed_out,
+                owner_label=state.owner_label,
+            )
+            self._log_operation(
+                "failed",
+                operation,
+                failed_state,
+                exc.error_code,
+                int((monotonic() - started_at) * 1000),
+            )
+            raise
+        except Exception as exc:
+            self._log_operation(
+                "failed",
+                operation,
+                state,
+                getattr(exc, "error_code", "container_operation_failed"),
+                int((monotonic() - started_at) * 1000),
+            )
+            raise
+        else:
+            self._log_operation(
+                "completed",
+                operation,
+                state,
+                None,
+                int((monotonic() - started_at) * 1000),
+            )
+
+    @staticmethod
+    def _log_operation(
+        status: str,
+        operation: str,
+        state: _OperationLogState,
+        error_code: str | None,
+        duration_ms: int,
+    ) -> None:
+        detail: dict[str, object] = {
+            "operation": operation,
+            "container_id": state.container_id,
+            "name": state.name,
+            "error_code": error_code,
+            "exit_code": state.exit_code,
+            "timed_out": state.timed_out,
+            "duration_ms": duration_ms,
+        }
+        if state.owner_label is not None:
+            detail["owner_label"] = state.owner_label
+        logger.info(
+            "container_runtime_operation",
+            extra={
+                "action": "container_runtime_operation",
+                "status": status,
+                "detail": detail,
+            },
+        )
+
+    def _run_process(
+        self,
+        command: list[str],
+        *,
+        operation: str,
+        timeout: int,
+        container_id: str | None = None,
+        name: str | None = None,
+        failure_type: type[ContainerRuntimeOperationError] = ContainerCommandFailedError,
+        allow_command_failure: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        if timeout <= 0:
+            raise ContainerOperationTimeoutError(
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                timed_out=True,
+            )
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ContainerOperationTimeoutError(
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                stdout=_stream_text(exc.stdout),
+                stderr=_stream_text(exc.stderr),
+                timed_out=True,
+            ) from exc
+        except OSError as exc:
+            raise ContainerRuntimeUnavailableError(
+                str(exc),
+                operation=operation,
+                container_id=container_id,
+                name=name,
+            ) from exc
+
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        if result.returncode != 0 and _is_runtime_unavailable_error(stderr):
+            raise ContainerRuntimeUnavailableError(
+                stderr.strip() or stdout.strip(),
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                exit_code=int(result.returncode),
+                stdout=stdout,
+                stderr=stderr,
+            )
+        if result.returncode != 0 and _is_container_not_found_error(stderr):
+            raise ContainerNotFoundError(
+                stderr.strip() or stdout.strip(),
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                exit_code=int(result.returncode),
+                stdout=stdout,
+                stderr=stderr,
+            )
+        if (
+            result.returncode != 0
+            and allow_command_failure
+            and _is_daemon_error_envelope(stderr)
+        ):
+            raise ContainerCommandFailedError(
+                stderr.strip(),
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                exit_code=int(result.returncode),
+                stdout=stdout,
+                stderr=stderr,
+            )
+        if result.returncode != 0 and not allow_command_failure:
+            raise failure_type(
+                stderr.strip() or stdout.strip(),
+                operation=operation,
+                container_id=container_id,
+                name=name,
+                exit_code=int(result.returncode),
+                stdout=stdout,
+                stderr=stderr,
+            )
+        return result
+
+    def readiness(self) -> None:
+        """Fail closed unless the Docker CLI can reach its daemon."""
+        with self._operation("readiness") as state:
+            result = self._run_process(
+                [self.executable, "info", "--format", "{{.ServerVersion}}"],
+                operation="readiness",
+                timeout=5,
+                failure_type=ContainerRuntimeUnavailableError,
+            )
+            state.exit_code = int(result.returncode)
 
     def build_create_command(self, request: ContainerRequest) -> list[str]:
-        self._validate_request(request)
+        validate_container_request(request, workspace_root=self.workspace_root)
+        image = require_immutable_image_reference(request.image)
         command = [
             self.executable,
             "create",
+            "--pull",
+            "never",
             "--name",
             request.name,
             "--network",
@@ -490,8 +629,13 @@ class LocalContainerRuntimeRunner(FakeContainerRunner):
             request.cpus,
         ]
         if request.read_only_root:
-            command.append("--read-only")
-            command.extend(["--tmpfs", "/tmp:rw,noexec,nosuid,size=64m"])
+            command.extend(
+                [
+                    "--read-only",
+                    "--tmpfs",
+                    "/tmp:rw,noexec,nosuid,size=64m",
+                ]
+            )
         if request.run_user:
             command.extend(["--user", request.run_user])
         for key, value in sorted(request.environment.items()):
@@ -505,85 +649,256 @@ class LocalContainerRuntimeRunner(FakeContainerRunner):
         if request.health_check:
             command.extend(["--health-cmd", " ".join(request.health_check)])
         command.extend(["--stop-timeout", str(request.timeout_seconds)])
-        command.append(request.image)
+        command.append(image)
         command.extend(request.command)
         return command
 
-    def _normalize_container_id(self, container_id: str) -> str:
-        try:
-            result = self._run_command(
-                [self.executable, "inspect", "-f", "{{.Id}}", container_id],
-                timeout=10,
-            )
-        except RuntimeError:
-            return container_id
-        if result.returncode != 0 or not result.stdout.strip():
-            return container_id
-        return result.stdout.strip()
+    def _inspect_data(
+        self,
+        container_id: str,
+        *,
+        operation: str,
+    ) -> dict[str, object]:
+        from bridle.agent.container.docker_inspect import parse_docker_inspect_json
 
-    def find_by_name(self, name: str) -> ContainerResult | None:
-        if self.use_docker:
-            result = self._run_command(
-                [self.executable, "ps", "-aq", "--filter", f"name=^{name}$", "--filter", "status=running"]
-            )
-            if result.returncode != 0 or not result.stdout.strip():
-                return super().find_by_name(name)
-            container_id = self._normalize_container_id(result.stdout.strip().splitlines()[0].strip())
-            inspected = self.inspect(container_id)
-            if inspected.health == "missing":
-                return None
-            if container_id not in self._containers:
-                placeholder = ContainerRequest(name=name, image="", labels={})
-                self._containers[container_id] = (
-                    placeholder,
-                    ContainerResult(
-                        container_id=container_id,
-                        name=name,
-                        status=inspected.status,
-                        network_mode=inspected.network_mode,
-                        health=inspected.health,
-                    ),
-                )
-            return inspected
-        return super().find_by_name(name)
-
-    def rebuild_request_from_inspect(self, container_id: str) -> ContainerRequest | None:
-        if not self.use_docker:
-            return super().get_stored_request(container_id)
-        from bridle.agent.container.docker_inspect import inspect_container_request
-
-        return inspect_container_request(executable=self.executable, container_id=container_id)
-
-    def get_stored_request(self, container_id: str) -> ContainerRequest | None:
-        stored = super().get_stored_request(container_id)
-        if stored is not None:
-            return stored
-        if self.use_docker:
-            return self.rebuild_request_from_inspect(container_id)
-        return None
-
-    def list_by_module_labels(
-        self, project_label: str, module_id: str
-    ) -> list[tuple[str, ContainerRequest, ContainerResult]]:
-        if not self.use_docker:
-            return super().list_by_module_labels(project_label, module_id)
-        filter_module = f"label=bridle.module={module_id}"
-        filter_project = f"label=bridle.project={project_label}"
-        result = self._run_command(
-            [self.executable, "ps", "-aq", "--filter", filter_module, "--filter", filter_project]
+        result = self._run_process(
+            [
+                self.executable,
+                "inspect",
+                "--format",
+                "{{json .}}",
+                container_id,
+            ],
+            operation=operation,
+            timeout=30,
+            container_id=container_id,
+            failure_type=ContainerInspectFailedError,
         )
-        if result.returncode != 0:
-            return []
-        matches: list[tuple[str, ContainerRequest, ContainerResult]] = []
-        for container_id in [line.strip() for line in result.stdout.splitlines() if line.strip()]:
-            container_id = self._normalize_container_id(container_id)
-            stored = self.rebuild_request_from_inspect(container_id)
-            inspected = self.inspect(container_id)
-            if stored is None:
-                matches.append((container_id, None, inspected))  # type: ignore[arg-type]
-                continue
-            matches.append((container_id, stored, inspected))
-        return matches
+        try:
+            return parse_docker_inspect_json(result.stdout)
+        except (TypeError, ValueError) as exc:
+            raise ContainerInspectFailedError(
+                str(exc),
+                operation=operation,
+                container_id=container_id,
+                exit_code=int(result.returncode),
+                stdout=result.stdout,
+                stderr=result.stderr,
+            ) from exc
+
+    @staticmethod
+    def _request_from_inspect_payload(
+        data: dict[str, object],
+        *,
+        operation: str,
+        container_id: str,
+    ) -> ContainerRequest:
+        from bridle.agent.container.docker_inspect import request_from_inspect_data
+
+        try:
+            request = request_from_inspect_data(data)
+        except (TypeError, ValueError) as exc:
+            raise ContainerInspectFailedError(
+                str(exc),
+                operation=operation,
+                container_id=container_id,
+            ) from exc
+        if request is None:
+            raise ContainerInspectFailedError(
+                "inspect payload did not contain a request",
+                operation=operation,
+                container_id=container_id,
+            )
+        return request
+
+    @staticmethod
+    def _result_from_inspect_data(
+        data: dict[str, object],
+        *,
+        requested_id: str,
+    ) -> ContainerResult:
+        config = data.get("Config")
+        config_data = config if isinstance(config, dict) else {}
+        host_config = data.get("HostConfig")
+        host_data = host_config if isinstance(host_config, dict) else {}
+        state = data.get("State")
+        state_data = state if isinstance(state, dict) else {}
+
+        raw_status = str(state_data.get("Status") or "").lower()
+        try:
+            exit_code = int(state_data["ExitCode"]) if "ExitCode" in state_data else None
+        except (TypeError, ValueError):
+            exit_code = None
+        if raw_status == "created":
+            status: ContainerStatus = "created"
+            health = "starting"
+        elif raw_status == "running":
+            status = "running"
+            health_data = state_data.get("Health")
+            health_mapping = health_data if isinstance(health_data, dict) else {}
+            health = str(health_mapping.get("Status") or "healthy")
+        elif raw_status == "exited" and exit_code == 0:
+            status = "stopped"
+            health = "stopped"
+        else:
+            status = "failed"
+            health = raw_status or "unknown"
+
+        network_mode = str(host_data.get("NetworkMode") or "bridge")
+        name = str(data.get("Name") or config_data.get("Hostname") or "").lstrip("/")
+        return ContainerResult(
+            container_id=str(data.get("Id") or requested_id),
+            name=name,
+            status=status,
+            network_mode="none" if network_mode == "none" else "bridge",
+            health=health,
+            exit_code=exit_code,
+        )
+
+    def create(self, request: ContainerRequest) -> ContainerResult:
+        with self._operation("create", name=request.name) as state:
+            command = self.build_create_command(request)
+            created = self._run_process(
+                command,
+                operation="create",
+                timeout=120,
+                name=request.name,
+            )
+            container_id = next(
+                (line.strip() for line in created.stdout.splitlines() if line.strip()),
+                "",
+            )
+            if not container_id:
+                raise ContainerCommandFailedError(
+                    "runtime returned no container id",
+                    operation="create",
+                    name=request.name,
+                    exit_code=int(created.returncode),
+                    stdout=created.stdout,
+                    stderr=created.stderr,
+                )
+            data = self._inspect_data(container_id, operation="create")
+            result = self._result_from_inspect_data(data, requested_id=container_id)
+            self._requests[result.container_id] = request
+            state.container_id = result.container_id
+            state.exit_code = int(created.returncode)
+            return result
+
+    def start(self, container_id: str) -> ContainerResult:
+        with self._operation("start", container_id=container_id) as state:
+            started = self._run_process(
+                [self.executable, "start", container_id],
+                operation="start",
+                timeout=120,
+                container_id=container_id,
+            )
+            data = self._inspect_data(container_id, operation="start")
+            result = replace(
+                self._result_from_inspect_data(data, requested_id=container_id),
+                started_at=datetime.now(UTC),
+            )
+            state.container_id = result.container_id
+            state.name = result.name
+            state.exit_code = int(started.returncode)
+            return result
+
+    def inspect(self, container_id: str) -> ContainerResult:
+        with self._operation("inspect", container_id=container_id) as state:
+            data = self._inspect_data(container_id, operation="inspect")
+            result = self._result_from_inspect_data(data, requested_id=container_id)
+            state.container_id = result.container_id
+            state.name = result.name
+            state.exit_code = 0
+            return result
+
+    def stop(self, container_id: str) -> ContainerResult:
+        with self._operation("stop", container_id=container_id) as state:
+            stopped = self._run_process(
+                [self.executable, "stop", "-t", "1", container_id],
+                operation="stop",
+                timeout=30,
+                container_id=container_id,
+            )
+            data = self._inspect_data(container_id, operation="stop")
+            result = replace(
+                self._result_from_inspect_data(data, requested_id=container_id),
+                finished_at=datetime.now(UTC),
+            )
+            if result.status == "running":
+                raise ContainerCommandFailedError(
+                    "container remained running after stop",
+                    operation="stop",
+                    container_id=result.container_id,
+                    name=result.name,
+                    exit_code=int(stopped.returncode),
+                    stdout=stopped.stdout,
+                    stderr=stopped.stderr,
+                )
+            state.container_id = result.container_id
+            state.name = result.name
+            state.exit_code = int(stopped.returncode)
+            return result
+
+    def wait(self, container_id: str, timeout_seconds: int) -> ContainerResult:
+        with self._operation("wait", container_id=container_id) as state:
+            waited = self._run_process(
+                [self.executable, "wait", container_id],
+                operation="wait",
+                timeout=timeout_seconds,
+                container_id=container_id,
+            )
+            try:
+                exit_code = int(waited.stdout.strip())
+            except ValueError as exc:
+                raise ContainerCommandFailedError(
+                    "runtime returned an invalid exit code",
+                    operation="wait",
+                    container_id=container_id,
+                    exit_code=int(waited.returncode),
+                    stdout=waited.stdout,
+                    stderr=waited.stderr,
+                ) from exc
+            data = self._inspect_data(container_id, operation="wait")
+            inspected = self._result_from_inspect_data(data, requested_id=container_id)
+            result = replace(
+                inspected,
+                status="stopped" if exit_code == 0 else "failed",
+                health="stopped" if exit_code == 0 else "failed",
+                exit_code=exit_code,
+                finished_at=datetime.now(UTC),
+            )
+            state.container_id = result.container_id
+            state.name = result.name
+            state.exit_code = exit_code
+            return result
+
+    def collect_logs(self, container_id: str) -> list[str]:
+        with self._operation("logs", container_id=container_id) as state:
+            result = self._run_process(
+                [self.executable, "logs", container_id],
+                operation="logs",
+                timeout=120,
+                container_id=container_id,
+                failure_type=ContainerLogsFailedError,
+            )
+            state.exit_code = int(result.returncode)
+            return [
+                line
+                for stream in (result.stdout, result.stderr)
+                for line in stream.splitlines()
+                if line
+            ]
+
+    def remove(self, container_id: str) -> None:
+        with self._operation("remove", container_id=container_id) as state:
+            result = self._run_process(
+                [self.executable, "rm", "-f", container_id],
+                operation="remove",
+                timeout=120,
+                container_id=container_id,
+            )
+            state.exit_code = int(result.returncode)
+            self._requests.pop(container_id, None)
 
     def exec(
         self,
@@ -593,187 +908,131 @@ class LocalContainerRuntimeRunner(FakeContainerRunner):
         timeout_seconds: int,
         environment: dict[str, str] | None = None,
     ) -> ContainerResult:
-        if not self.use_docker:
-            return super().exec(
-                container_id,
-                command,
-                timeout_seconds=timeout_seconds,
-                environment=environment,
+        with self._operation("exec", container_id=container_id) as state:
+            runtime_command = [self.executable, "exec"]
+            for key, value in sorted((environment or {}).items()):
+                runtime_command.extend(["-e", f"{key}={value}"])
+            runtime_command.extend([container_id, *command])
+            executed = self._run_process(
+                runtime_command,
+                operation="exec",
+                timeout=timeout_seconds,
+                container_id=container_id,
+                allow_command_failure=True,
             )
-        self._load(container_id)
-        exec_cmd = [self.executable, "exec"]
-        for key, value in sorted((environment or {}).items()):
-            exec_cmd.extend(["-e", f"{key}={value}"])
-        exec_cmd.extend([container_id, *command])
-        try:
-            result = self._run_command(exec_cmd, timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError("container_wait_timeout") from exc
-        request, current = self._load(container_id)
-        exit_code = result.returncode
-        return ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="running" if current.status == "running" else "stopped",
-            network_mode=current.network_mode,
-            health="healthy" if exit_code == 0 else "failed",
-            exit_code=exit_code,
-            stdout=result.stdout,
-            stderr=result.stderr,
-            finished_at=datetime.now(UTC),
-        )
-
-    def _run_command(self, command: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
-        try:
-            return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        except OSError as exc:
-            raise RuntimeError(f"container_runtime_unavailable: {self.executable}") from exc
-
-    def create(self, request: ContainerRequest) -> ContainerResult:
-        if not self.use_docker:
-            return super().create(request)
-        command = self.build_create_command(request)
-        result = self._run_command(command)
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "container_create_failed")
-        container_id = self._normalize_container_id(result.stdout.strip())
-        network_mode = self._validate_request(request)
-        container_result = ContainerResult(
-            container_id=container_id,
-            name=request.name,
-            status="created",
-            network_mode=network_mode,
-            health="starting",
-        )
-        self._containers[container_id] = (request, container_result)
-        self._logs[container_id] = [f"created {request.name}"]
-        return container_result
-
-    def start(self, container_id: str) -> ContainerResult:
-        if not self.use_docker:
-            return super().start(container_id)
-        request, current = self._load(container_id)
-        result = self._run_command([self.executable, "start", container_id])
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "container_start_failed")
-        started = ContainerResult(
-            container_id=container_id,
-            name=request.name,
-            status="running",
-            network_mode=current.network_mode,
-            health="healthy",
-            started_at=datetime.now(UTC),
-        )
-        self._containers[container_id] = (request, started)
-        self._logs[container_id].append(f"started {container_id}")
-        return started
-
-    def inspect(self, container_id: str) -> ContainerResult:
-        if not self.use_docker:
-            return super().inspect(container_id)
-        container_id = self._normalize_container_id(container_id)
-        status_result = self._run_command(
-            [self.executable, "inspect", "-f", "{{.State.Status}}|{{.Name}}|{{.HostConfig.NetworkMode}}", container_id]
-        )
-        if status_result.returncode != 0:
+            request = self._requests.get(container_id)
+            exit_code = int(executed.returncode)
+            state.exit_code = exit_code
+            state.name = request.name if request is not None else None
             return ContainerResult(
                 container_id=container_id,
-                name="",
-                status="failed",
-                network_mode="bridge",
-                health="missing",
+                name=request.name if request is not None else "",
+                status="running",
+                network_mode=(
+                    "none"
+                    if request is None or request.network_mode == "none"
+                    else "bridge"
+                ),
+                health="healthy" if exit_code == 0 else "failed",
+                stdout=executed.stdout,
+                stderr=executed.stderr,
+                exit_code=exit_code,
+                finished_at=datetime.now(UTC),
             )
-        state, name, net_mode = (status_result.stdout.strip() + "||").split("|", 2)[:3]
-        network_mode: NetworkMode = "none" if net_mode == "none" else "bridge"
-        health = "healthy" if state == "running" else state
-        return ContainerResult(
-            container_id=container_id,
-            name=name.lstrip("/"),
-            status="running" if health == "healthy" else "failed",
-            network_mode=network_mode,
-            health=health,
-        )
 
-    def stop(self, container_id: str) -> ContainerResult:
-        if not self.use_docker:
-            return super().stop(container_id)
-        self._load(container_id)
-        try:
-            result = self._run_command(
-                [self.executable, "stop", "-t", "1", container_id],
+    def find_by_name(self, name: str) -> ContainerResult | None:
+        with self._operation("find", name=name) as state:
+            found = self._run_process(
+                [
+                    self.executable,
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"name=^{name}$",
+                    "--filter",
+                    "status=running",
+                ],
+                operation="find",
+                timeout=30,
+                name=name,
+            )
+            state.exit_code = int(found.returncode)
+            container_id = next(
+                (line.strip() for line in found.stdout.splitlines() if line.strip()),
+                "",
+            )
+            if not container_id:
+                return None
+            data = self._inspect_data(container_id, operation="find")
+            result = self._result_from_inspect_data(data, requested_id=container_id)
+            state.container_id = result.container_id
+            state.name = result.name
+            return result
+
+    def rebuild_request_from_inspect(self, container_id: str) -> ContainerRequest | None:
+        with self._operation("inspect_request", container_id=container_id) as state:
+            data = self._inspect_data(container_id, operation="inspect_request")
+            request = self._request_from_inspect_payload(
+                data,
+                operation="inspect_request",
+                container_id=container_id,
+            )
+            state.container_id = str(data.get("Id") or container_id)
+            state.name = request.name
+            state.exit_code = 0
+            return request
+
+    def get_stored_request(self, container_id: str) -> ContainerRequest | None:
+        return self.rebuild_request_from_inspect(container_id)
+
+    def list_by_module_labels(
+        self,
+        project_label: str,
+        module_id: str,
+        owner_namespace: str,
+    ) -> list[tuple[str, ContainerRequest, ContainerResult]]:
+        owner_log_label = hashlib.sha256(
+            owner_namespace.encode("utf-8")
+        ).hexdigest()[:16]
+        with self._operation("list", owner_label=owner_log_label) as state:
+            if not owner_namespace.strip():
+                raise ValueError("owner_namespace_required")
+            listed = self._run_process(
+                [
+                    self.executable,
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"label=bridle.module={module_id}",
+                    "--filter",
+                    f"label=bridle.project={project_label}",
+                    "--filter",
+                    f"label=bridle.owner={owner_namespace}",
+                ],
+                operation="list",
                 timeout=30,
             )
-            if result.returncode != 0:
-                raise RuntimeError(result.stderr.strip() or "container_stop_failed")
-        except subprocess.TimeoutExpired:
-            logger.info(
-                "container_stop_timeout",
-                extra={
-                    "action": "container_stop_timeout",
-                    "status": "timeout",
-                    "detail": {"container_id": container_id},
-                },
-            )
-        return super().stop(container_id)
-
-    def remove(self, container_id: str) -> None:
-        if self.use_docker:
-            try:
-                result = self._run_command([self.executable, "rm", "-f", container_id])
-            except subprocess.TimeoutExpired as exc:
-                raise ContainerRemoveError(
-                    "container_remove_timeout",
+            state.exit_code = int(listed.returncode)
+            matches: list[tuple[str, ContainerRequest, ContainerResult]] = []
+            for container_id in (
+                line.strip() for line in listed.stdout.splitlines() if line.strip()
+            ):
+                data = self._inspect_data(container_id, operation="list")
+                request = self._request_from_inspect_payload(
+                    data,
+                    operation="list",
                     container_id=container_id,
-                    exit_code=None,
-                    stdout=str(exc.stdout or ""),
-                    stderr=str(exc.stderr or ""),
-                    timed_out=True,
-                ) from exc
-            if result.returncode != 0:
-                raise ContainerRemoveError(
-                    result.stderr.strip() or "container_remove_failed",
-                    container_id=container_id,
-                    exit_code=int(result.returncode),
-                    stderr=result.stderr,
-                    stdout=result.stdout,
                 )
-        self._containers.pop(container_id, None)
-        self._logs.pop(container_id, None)
+                result = self._result_from_inspect_data(
+                    data,
+                    requested_id=container_id,
+                )
+                matches.append((result.container_id, request, result))
+            return matches
 
-    def wait(self, container_id: str, timeout_seconds: int) -> ContainerResult:
-        if not self.use_docker:
-            return super().wait(container_id, timeout_seconds)
-        request, current = self._load(container_id)
+    def exists(self, container_id: str) -> bool:
         try:
-            result = self._run_command([self.executable, "wait", container_id], timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError("container_wait_timeout") from exc
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "container_wait_failed")
-        try:
-            exit_code = int(result.stdout.strip())
-        except ValueError:
-            exit_code = None
-        waited = ContainerResult(
-            container_id=container_id,
-            name=current.name,
-            status="stopped" if exit_code in (0, None) else "failed",
-            network_mode=current.network_mode,
-            health="healthy" if exit_code in (0, None) else "failed",
-            exit_code=exit_code,
-            finished_at=datetime.now(UTC),
-        )
-        self._containers[container_id] = (request, waited)
-        self._logs.setdefault(container_id, []).append(f"waited {container_id} exit_code={exit_code}")
-        return waited
-
-    def collect_logs(self, container_id: str) -> list[str]:
-        if not self.use_docker:
-            return super().collect_logs(container_id)
-        self._load(container_id)
-        result = self._run_command([self.executable, "logs", container_id])
-        if result.returncode != 0:
-            return list(self._logs.get(container_id, []))
-        lines = [line for line in result.stdout.splitlines() if line]
-        self._logs[container_id] = lines or list(self._logs.get(container_id, []))
-        return list(self._logs[container_id])
+            self.inspect(container_id)
+        except ContainerNotFoundError:
+            return False
+        return True

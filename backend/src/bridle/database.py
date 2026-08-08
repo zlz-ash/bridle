@@ -1,22 +1,24 @@
 """Database engine and session factory — workspace-anchored."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from bridle.config import get_config
+from bridle.config import WorkspaceConfig
 
 
-def _create_engine():
-    config = get_config()
-    engine = create_async_engine(config.database_url, echo=False)
-    configure_sqlite_engine(engine)
-    return engine
+@dataclass(frozen=True, slots=True)
+class DatabaseResources:
+    """Application-local database resources owned by one lifecycle."""
+
+    engine: AsyncEngine
+    session_factory: async_sessionmaker[AsyncSession]
 
 
 def configure_sqlite_engine(engine: AsyncEngine) -> AsyncEngine:
     """Configure SQLite for workspace-local environments with limited file locks."""
-
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragmas(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
@@ -26,24 +28,16 @@ def configure_sqlite_engine(engine: AsyncEngine) -> AsyncEngine:
     return engine
 
 
-def _create_session_factory():
-    engine = _create_engine()
-    return engine, async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-
-# Lazy initialization — created on first use after workspace is set.
-_engine = None
-async_session = None
-
-
-def _ensure_engine():
-    global _engine, async_session
-    if _engine is None:
-        _engine, async_session = _create_session_factory()
-
-
-async def get_db() -> AsyncSession:
-    """FastAPI dependency that yields a database session."""
-    _ensure_engine()
-    async with async_session() as session:
-        yield session
+def create_database_resources(config: WorkspaceConfig) -> DatabaseResources:
+    """Create an engine and session factory owned by the caller."""
+    engine = configure_sqlite_engine(
+        create_async_engine(config.database_url, echo=False)
+    )
+    return DatabaseResources(
+        engine=engine,
+        session_factory=async_sessionmaker(
+            engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        ),
+    )

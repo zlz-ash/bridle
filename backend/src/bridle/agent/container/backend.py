@@ -40,19 +40,67 @@ _RUN_TASK_COMMAND = ["python", "-m", "bridle.agent.container.entrypoint", "--run
 
 
 class AgentContainerError(Exception):
-    def __init__(self, error_code: str, *, message: str = "", detail: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        error_code: str,
+        *,
+        message: str = "",
+        detail: dict[str, Any] | None = None,
+        operation: str | None = None,
+        container_id: str | None = None,
+        exit_code: int | None = None,
+        stdout: str = "",
+        stderr: str = "",
+        timed_out: bool = False,
+        retryable: bool = False,
+    ) -> None:
+        structured = dict(detail or {})
         self.error_code = error_code
-        self.detail = detail or {}
+        self.operation = operation or structured.get("operation")
+        self.container_id = container_id or structured.get("container_id")
+        self.exit_code = (
+            exit_code if exit_code is not None else structured.get("exit_code")
+        )
+        self.stdout = stdout or str(structured.get("stdout") or "")
+        self.stderr = stderr or str(structured.get("stderr") or "")
+        self.timed_out = timed_out or bool(structured.get("timed_out"))
+        self.retryable = retryable
+        structured.update(
+            {
+                "operation": self.operation,
+                "container_id": self.container_id,
+                "exit_code": self.exit_code,
+                "stdout": self.stdout,
+                "stderr": self.stderr,
+                "timed_out": self.timed_out,
+                "retryable": self.retryable,
+            }
+        )
+        self.detail = structured
         super().__init__(message or error_code)
 
 
 class AgentContainerBackend:
     """Run tests and commands inside a reusable module container."""
 
-    def __init__(self, workspace_root: str | Path, *, runner: ContainerRunner | None = None) -> None:
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        owner_namespace: str,
+        runner: ContainerRunner | None = None,
+    ) -> None:
+        normalized_owner = owner_namespace.strip()
+        if not normalized_owner:
+            raise ValueError("container_owner_namespace_required")
         self.workspace_root = Path(workspace_root).resolve()
+        self.owner_namespace = normalized_owner
         resolved_runner = resolve_container_runner(self.workspace_root, runner=runner)
-        self._orchestrator = ContainerOrchestrator(resolved_runner, self.workspace_root)
+        self._orchestrator = ContainerOrchestrator(
+            resolved_runner,
+            self.workspace_root,
+            owner_namespace=self.owner_namespace,
+        )
         self._runner = resolved_runner
 
     @property
@@ -74,7 +122,7 @@ class AgentContainerBackend:
         map_seq: int,
         timeout_seconds: int = 300,
         network_allowed: bool = False,
-        image: str = "bridle-agent:local",
+        image: str = "",
         image_version: str = "local",
     ) -> dict[str, Any]:
         logger.info(
@@ -102,7 +150,7 @@ class AgentContainerBackend:
             "red_verification": False,
             "protected_hashes": {
                 "baseline": tree_hashes(candidate_root.resolve() / "baseline"),
-                "mocks": tree_hashes(candidate_root.resolve() / "mocks"),
+                "contracts": tree_hashes(candidate_root.resolve() / "contracts"),
             },
         }
         result = self.run_tests_in_candidate(
@@ -149,7 +197,7 @@ class AgentContainerBackend:
         map_seq: int,
         timeout_seconds: int = 300,
         network_allowed: bool = False,
-        image: str = "bridle-agent:local",
+        image: str = "",
         image_version: str = "local",
         replace_container: bool = False,
         red_verification: bool = False,
@@ -173,7 +221,7 @@ class AgentContainerBackend:
                 "red_verification": red_verification,
                 "protected_hashes": {
                     "baseline": tree_hashes(candidate_root / "baseline"),
-                    "mocks": tree_hashes(candidate_root / "mocks"),
+                    "contracts": tree_hashes(candidate_root / "contracts"),
                 },
             }
         else:
@@ -194,6 +242,7 @@ class AgentContainerBackend:
             slot_mounts = build_slot_mounts(layout)
             labels = build_container_labels(
                 project_root=self.workspace_root,
+                owner_namespace=self.owner_namespace,
                 module_id=module_id,
                 boundary_fingerprint=boundary_fingerprint,
                 image_version=resolved_image_id,
@@ -205,13 +254,14 @@ class AgentContainerBackend:
             return ContainerRequest(
                 name=build_module_container_name(
                     project_root=self.workspace_root,
+                    owner_namespace=self.owner_namespace,
                     module_id=module_id,
                     boundary_fingerprint=boundary_fingerprint,
                     image_version=resolved_image_id,
                 ),
-                image=image,
+                image=resolved_image_id,
                 image_id=resolved_image_id,
-                run_user="1000",
+                run_user="1000:1000",
                 network_mode=network_mode,
                 mounts=slot_mounts,
                 environment=env,
@@ -298,12 +348,31 @@ class AgentContainerBackend:
                 extra={
                     "action": "container_test_failed",
                     "status": "failed",
-                    "detail": {"run_id": run_id, "node_id": node_id, "error_code": exc.error_code},
+                    "error_code": exc.error_code,
+                    "detail": {
+                        "run_id": run_id,
+                        "node_id": node_id,
+                        "error_code": exc.error_code,
+                        "operation": exc.operation,
+                        "container_id": exc.container_id,
+                        "exit_code": exc.exit_code,
+                        "stdout": exc.stdout,
+                        "stderr": exc.stderr,
+                        "timed_out": exc.timed_out,
+                        "retryable": exc.retryable,
+                    },
                 },
             )
             raise AgentContainerError(
                 exc.error_code,
                 detail={**exc.detail, "run_id": run_id, "node_id": node_id, "container_id": exc.container_id},
+                operation=exc.operation,
+                container_id=exc.container_id,
+                exit_code=exc.exit_code,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
+                timed_out=exc.timed_out,
+                retryable=exc.retryable,
             ) from exc
 
         try:

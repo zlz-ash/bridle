@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import pickle
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
+from datetime import UTC, datetime, timedelta, timezone
 from threading import Event, Thread
 
 import pytest
@@ -10,9 +14,12 @@ from bridle.agent.runtime.authorization import (
     AgentAuthorizationService,
     AgentIdentity,
     AgentRole,
+    AuthorizationRequest,
     BudgetGrant,
+    ContinuationStartReservation,
     ResourceScope,
     RevocationToken,
+    RuntimeAuthorizationContext,
     SkillGrant,
     ToolGrant,
 )
@@ -743,3 +750,522 @@ def test_revoke_waits_for_pending_start_reservation(monkeypatch: pytest.MonkeyPa
 
     assert results[0].executed is True
     assert results[0].result == "completed"
+
+
+def test_grant_expiration_is_utc_aware_hashed_and_bounded_by_parent() -> None:
+    now = [datetime(2026, 7, 31, 8, 0, tzinfo=UTC)]
+    service = AgentAuthorizationService(clock=lambda: now[0])
+    scope = _scope("candidate", "read", candidate_id="candidate-1")
+    deadline = now[0] + timedelta(minutes=5)
+    finite = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        resource_scopes=(scope,),
+        expires_at=deadline,
+    )
+    permanent = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        resource_scopes=(scope,),
+        expires_at=None,
+    )
+
+    assert finite.expires_at == deadline
+    assert finite.grant_hash != permanent.grant_hash
+    assert service.authorize(
+        finite,
+        action="read",
+        resource_type="candidate",
+        attributes={"candidate_id": "candidate-1"},
+    ).allowed
+
+    inherited = service.derive(
+        finite,
+        identity=_identity("agent-child", role=AgentRole.IMPLEMENTER),
+        resource_scopes=(scope,),
+        tool_grants=(),
+        skill_grants=(),
+        budget_grant=BudgetGrant(),
+        expires_at=None,
+    )
+    assert inherited.expires_at == deadline
+    with pytest.raises(ValueError, match="scope_escalation.*expires_at"):
+        service.derive(
+            finite,
+            identity=_identity("agent-child", role=AgentRole.IMPLEMENTER),
+            resource_scopes=(scope,),
+            tool_grants=(),
+            skill_grants=(),
+            budget_grant=BudgetGrant(),
+            expires_at=deadline + timedelta(microseconds=1),
+        )
+
+    now[0] = deadline
+    expired = service.authorize(
+        finite,
+        action="read",
+        resource_type="candidate",
+        attributes={"candidate_id": "candidate-1"},
+    )
+    assert expired.allowed is False
+    assert expired.reason == "grant_expired"
+
+    with pytest.raises(ValueError, match="expires_at.*UTC"):
+        service.resolve(
+            identity=_identity(),
+            policy_version="v1",
+            expires_at=datetime(2026, 7, 31, 8, 5),
+        )
+    with pytest.raises(ValueError, match="expires_at.*UTC"):
+        service.resolve(
+            identity=_identity(),
+            policy_version="v1",
+            expires_at=datetime(
+                2026,
+                7,
+                31,
+                16,
+                5,
+                tzinfo=timezone(timedelta(hours=8)),
+            ),
+        )
+
+
+def test_runtime_authorization_context_is_frozen_and_not_serializable() -> None:
+    service = AgentAuthorizationService()
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        tool_grants=(ToolGrant("read_project_map"),),
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=4,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+        trace_id="trace-1",
+        turn_id="turn-1",
+        node_id="node-1",
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        context.generation = 5  # type: ignore[misc]
+    with pytest.raises(TypeError, match="runtime_authorization_context_not_serializable"):
+        pickle.dumps(context)
+
+
+@pytest.mark.asyncio
+async def test_async_tool_authorization_is_atomic_for_tool_and_all_resources() -> None:
+    now = [datetime(2026, 7, 31, 8, 0, tzinfo=UTC)]
+    service = AgentAuthorizationService(clock=lambda: now[0])
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        resource_scopes=(
+            _scope("candidate", "read", candidate_id="candidate-1"),
+            _scope("workspace_path", "read", path="src"),
+        ),
+        tool_grants=(ToolGrant("read_project_map"),),
+        expires_at=now[0] + timedelta(minutes=5),
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=1,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+    )
+    calls: list[str] = []
+
+    async def handler() -> str:
+        calls.append("handler")
+        await asyncio.sleep(0)
+        return "completed"
+
+    allowed = await service.execute_tool_authorized(
+        context,
+        tool_id="read_project_map",
+        resource_requests=(
+            AuthorizationRequest(
+                "candidate",
+                "read",
+                (("candidate_id", "candidate-1"),),
+            ),
+            AuthorizationRequest(
+                "workspace_path",
+                "read",
+                (("path", "src/a.py"),),
+            ),
+        ),
+        continuation=handler,
+    )
+    assert allowed.executed is True
+    assert allowed.result == "completed"
+
+    denied = await service.execute_tool_authorized(
+        context,
+        tool_id="read_project_map",
+        resource_requests=(
+            AuthorizationRequest(
+                "candidate",
+                "read",
+                (("candidate_id", "candidate-1"),),
+            ),
+            AuthorizationRequest(
+                "workspace_path",
+                "write",
+                (("path", "src/a.py"),),
+            ),
+        ),
+        continuation=handler,
+    )
+    assert denied.executed is False
+    assert denied.decision.reason == "default_deny"
+    assert calls == ["handler"]
+
+    delayed = service.execute_tool_authorized(
+        context,
+        tool_id="read_project_map",
+        resource_requests=(),
+        continuation=handler,
+    )
+    assert grant.revocation.revoke() is True
+    revoked = await delayed
+    assert revoked.executed is False
+    assert revoked.decision.reason == "grant_revoked"
+    assert calls == ["handler"]
+
+
+@pytest.mark.asyncio
+async def test_revocation_after_reservation_prevents_continuation_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict[str, object]] = []
+    service = AgentAuthorizationService(
+        decision_logger=lambda event: events.append(dict(event))
+    )
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        tool_grants=(ToolGrant("read_project_map"),),
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=1,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+    )
+    calls: list[str] = []
+    original_enter = ContinuationStartReservation.enter
+    revoke_thread: Thread | None = None
+
+    def enter_after_revocation(
+        reservation: ContinuationStartReservation,
+        *,
+        is_expired=None,
+    ) -> bool:
+        nonlocal revoke_thread
+        revoke_thread = Thread(target=grant.revocation.revoke)
+        revoke_thread.start()
+        assert grant.revocation._event.wait(timeout=1)
+        if is_expired is None:
+            return original_enter(reservation)
+        return original_enter(reservation, is_expired=is_expired)
+
+    monkeypatch.setattr(
+        ContinuationStartReservation,
+        "enter",
+        enter_after_revocation,
+    )
+
+    result = await service.execute_tool_authorized(
+        context,
+        tool_id="read_project_map",
+        resource_requests=(),
+        continuation=lambda: calls.append("handler"),
+    )
+    assert revoke_thread is not None
+    revoke_thread.join(timeout=1)
+
+    assert revoke_thread.is_alive() is False
+    assert result.executed is False
+    assert result.decision.reason == "grant_revoked"
+    assert calls == []
+    assert len(events) == 1
+    assert events[0]["allowed"] is False
+    assert events[0]["reason"] == "grant_revoked"
+
+
+@pytest.mark.asyncio
+async def test_expiration_after_reservation_prevents_continuation_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [datetime(2026, 7, 31, 8, 0, tzinfo=UTC)]
+    deadline = now[0] + timedelta(minutes=5)
+    events: list[dict[str, object]] = []
+    service = AgentAuthorizationService(
+        clock=lambda: now[0],
+        decision_logger=lambda event: events.append(dict(event)),
+    )
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        tool_grants=(ToolGrant("read_project_map"),),
+        expires_at=deadline,
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=1,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+    )
+    calls: list[str] = []
+    original_enter = ContinuationStartReservation.enter
+
+    def enter_after_expiration(
+        reservation: ContinuationStartReservation,
+        *,
+        is_expired=None,
+    ) -> bool:
+        now[0] = deadline
+        if is_expired is None:
+            return original_enter(reservation)
+        return original_enter(reservation, is_expired=is_expired)
+
+    monkeypatch.setattr(
+        ContinuationStartReservation,
+        "enter",
+        enter_after_expiration,
+    )
+
+    result = await service.execute_tool_authorized(
+        context,
+        tool_id="read_project_map",
+        resource_requests=(),
+        continuation=lambda: calls.append("handler"),
+    )
+
+    assert result.executed is False
+    assert result.decision.reason == "grant_expired"
+    assert calls == []
+    assert grant.revocation._pending_starts[0] == 0
+    assert len(events) == 1
+    assert events[0]["allowed"] is False
+    assert events[0]["reason"] == "grant_expired"
+
+
+@pytest.mark.asyncio
+async def test_expiration_check_base_exception_cancels_lineage_and_logs_once() -> None:
+    class AuthorizationCheckAbort(BaseException):
+        pass
+
+    now = datetime(2026, 7, 31, 8, 0, tzinfo=UTC)
+    deadline = now + timedelta(minutes=5)
+    clock_calls = 0
+    failure = AuthorizationCheckAbort("clock_failed")
+
+    def clock() -> datetime:
+        nonlocal clock_calls
+        clock_calls += 1
+        if clock_calls <= 2:
+            return now
+        raise failure
+
+    events: list[dict[str, object]] = []
+    service = AgentAuthorizationService(
+        clock=clock,
+        decision_logger=lambda event: events.append(dict(event)),
+    )
+    parent = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        tool_grants=(ToolGrant("read_project_map"),),
+        expires_at=deadline,
+    )
+    grant = service.derive(
+        parent,
+        identity=_identity("agent-child", role=AgentRole.IMPLEMENTER),
+        resource_scopes=(),
+        tool_grants=(ToolGrant("read_project_map"),),
+        skill_grants=(),
+        budget_grant=BudgetGrant(),
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-child",
+        generation=3,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+        trace_id="trace-check-failed",
+        turn_id="turn-check-failed",
+        node_id="node-check-failed",
+    )
+    calls: list[str] = []
+
+    with pytest.raises(AuthorizationCheckAbort) as error:
+        await service.execute_tool_authorized(
+            context,
+            tool_id="read_project_map",
+            resource_requests=(),
+            continuation=lambda: calls.append("handler"),
+        )
+
+    assert error.value is failure
+    assert calls == []
+    assert parent.revocation._pending_starts[0] == 0
+    assert grant.revocation._pending_starts[0] == 0
+    assert len(events) == 1
+    assert events[0]["event"] == "runtime.authorization_decision"
+    assert events[0]["allowed"] is False
+    assert events[0]["reason"] == "authorization_check_failed"
+    assert events[0]["tool"] == "read_project_map"
+    assert events[0]["trace_id"] == "trace-check-failed"
+    assert events[0]["turn_id"] == "turn-check-failed"
+    assert events[0]["run_id"] == "run-1"
+    assert events[0]["node_id"] == "node-check-failed"
+    assert events[0]["generation"] == 3
+    assert str(events[0]["decision_id"]).startswith("decision-")
+
+    revoke_finished = Event()
+    revoke_result: list[bool] = []
+
+    def revoke_parent() -> None:
+        revoke_result.append(parent.revocation.revoke())
+        revoke_finished.set()
+
+    revoke_thread = Thread(target=revoke_parent)
+    revoke_thread.start()
+    assert revoke_finished.wait(timeout=1)
+    revoke_thread.join(timeout=1)
+    assert revoke_thread.is_alive() is False
+    assert revoke_result == [True]
+
+
+@pytest.mark.asyncio
+async def test_runtime_context_generation_must_match_grant_binding() -> None:
+    events: list[dict[str, object]] = []
+    service = AgentAuthorizationService(
+        decision_logger=lambda event: events.append(dict(event))
+    )
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        tool_grants=(ToolGrant("read_project_map"),),
+    )
+    canonical = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=4,
+        candidate_tool_ids=frozenset({"read_project_map"}),
+    )
+    forged = replace(canonical, generation=5)
+    calls: list[str] = []
+
+    result = await service.execute_tool_authorized(
+        forged,
+        tool_id="read_project_map",
+        resource_requests=(),
+        continuation=lambda: calls.append("handler"),
+    )
+
+    assert result.executed is False
+    assert result.decision.reason == "runtime_authorization_context_mismatch"
+    assert calls == []
+    assert len(events) == 1
+    assert events[0]["allowed"] is False
+    assert events[0]["reason"] == "runtime_authorization_context_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_authorization_decision_logs_are_single_and_redacted() -> None:
+    events: list[dict[str, object]] = []
+    service = AgentAuthorizationService(
+        decision_logger=lambda event: events.append(dict(event))
+    )
+    grant = service.resolve(
+        identity=_identity(),
+        policy_version="v1",
+        resource_scopes=(
+            _scope(
+                "agent_run",
+                "execute_command",
+                run_id="run-1",
+                node_id="node-1",
+            ),
+        ),
+        tool_grants=(ToolGrant("run_command"),),
+    )
+    context = RuntimeAuthorizationContext(
+        authorization_service=service,
+        grant=grant,
+        project_id="project-1",
+        session_id="session-1",
+        agent_id="agent-root",
+        generation=2,
+        candidate_tool_ids=frozenset({"run_command"}),
+        trace_id="trace-1",
+        turn_id="turn-1",
+        node_id="node-1",
+    )
+
+    allowed = await service.execute_tool_authorized(
+        context,
+        tool_id="run_command",
+        resource_requests=(
+            AuthorizationRequest(
+                "agent_run",
+                "execute_command",
+                (
+                    ("run_id", "run-1"),
+                    ("node_id", "node-1"),
+                    ("command", "secret --api-key hidden"),
+                ),
+            ),
+        ),
+        continuation=lambda: {"status": "completed", "stdout": "private output"},
+    )
+    denied = await service.execute_tool_authorized(
+        context,
+        tool_id="not-granted",
+        resource_requests=(),
+        continuation=lambda: "unsafe",
+    )
+
+    assert allowed.executed is True
+    assert denied.executed is False
+    assert len(events) == 2
+    assert [event["allowed"] for event in events] == [True, False]
+    assert [event["reason"] for event in events] == ["allowed", "tool_not_granted"]
+    for event in events:
+        assert {
+            "decision_id",
+            "grant_id",
+            "grant_hash",
+            "tool",
+            "resource_type",
+            "trace_id",
+            "turn_id",
+            "run_id",
+            "node_id",
+            "reason",
+            "allowed",
+        } <= event.keys()
+    serialized = json.dumps(events, ensure_ascii=False)
+    assert "secret --api-key hidden" not in serialized
+    assert "private output" not in serialized

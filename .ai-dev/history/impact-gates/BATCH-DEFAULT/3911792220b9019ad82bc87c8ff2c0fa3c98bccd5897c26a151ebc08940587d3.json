@@ -1,0 +1,24 @@
+{
+  "batch_id": "BATCH-DEFAULT",
+  "blockers": [
+    {
+      "action": "request explicit authorization for exact full commands",
+      "category": "full-scope-authorization",
+      "code": "CROSS_DOMAIN_RISK",
+      "fixable": false,
+      "reasons": [
+        "high-risk-change:security"
+      ]
+    }
+  ],
+  "checkpoint": "a7dcbcb246b69ca00e50110d7b387ff3d1ea7519f38f8129ea8749ab7d3637aa",
+  "gate_hash": "3911792220b9019ad82bc87c8ff2c0fa3c98bccd5897c26a151ebc08940587d3",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "1737a45c7d31497cb9a7a0bee853e5c28ba073f876530baff6e584b599f84800",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "00cba45efa007e9191580c4e3604edd9645a7f50e176a485e89f0e7646e60d03",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-DEFAULT/3911792220b9019ad82bc87c8ff2c0fa3c98bccd5897c26a151ebc08940587d3.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

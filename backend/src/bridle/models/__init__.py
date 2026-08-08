@@ -1,7 +1,7 @@
 """ORM models — re-export all record classes."""
 from bridle.models.agent_runtime import (
     AgentRuntimeRecord,
-    RuntimeChildResultReceiptRecord,
+    RuntimeChildAttemptReceiptRecord,
     RuntimeInputDeliveryRecord,
     RuntimeInputResultRecord,
 )
@@ -20,7 +20,7 @@ __all__ = [
     "ProjectRuntimeRecoveryRecord",
     "ProjectSessionMemoryRecord",
     "AgentRuntimeRecord",
-    "RuntimeChildResultReceiptRecord",
+    "RuntimeChildAttemptReceiptRecord",
     "RuntimeInputDeliveryRecord",
     "RuntimeInputResultRecord",
 ]

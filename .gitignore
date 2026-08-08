@@ -9,7 +9,6 @@
 # Documentation publishing scope
 *.md
 !/README.md
-!/plan.md
 !/docs/
 !/docs/**/*.md
 !/tests/
@@ -18,16 +17,6 @@
 # Runtime artifacts
 .bridle/runtime/
 /.ai-dev-runtime/
-.ai-dev/evidence/final-audit.json
-.ai-dev/ci/runs/release-full-local/
-.ai-dev/*
-!.ai-dev/state/
-.ai-dev/state/*
-!.ai-dev/state/impact-baseline.json
-!.ai-dev/state/completed-modules.json
-!.ai-dev/knowledge/
-.ai-dev/knowledge/*
-!.ai-dev/knowledge/index.json
 external-fixtures/
 *.sqlite3
 *.sqlite3-journal
@@ -83,21 +72,9 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# Test workspaces and generated scratch data
-.test-workspaces/
-.test-tmp/
-.pytest-tmp/
-.pytest-tmp-manual/
-/pytest-cache-files-*/
-/tmp????????/
+# Manual test output
 tests/manual/results/*
 !tests/manual/results/.gitkeep
-
-# Local runtime artifacts from launcher scripts
-scripts/.app-logs/
-
-# Local scratch (design bundles, exploration)
-.tmp/
 
 # CI / runner temporary artifacts
 ci-artifact*.zip
@@ -116,6 +93,22 @@ run-jobs.json
 
 # Local Langfuse runtime data
 langfuse/
+!/deploy/langfuse/
+!/deploy/langfuse/compose.yml
+!/deploy/langfuse/.env.example
+!/deploy/langfuse/README.md
 
 # Local creative pitch scratch
 bridle-creative-pitch/
+
+# Project development facts and evidence are always versioned.
+!/.ai-dev/
+!/.ai-dev/**
+
+# Generated Python bytecode stays transient inside versioned AI facts.
+/.ai-dev/**/__pycache__/
+/.ai-dev/**/*.py[cod]
+
+# Local Codex scratch and the transient storage-layout lock never enter Git.
+/.codex-tmp/
+/.ai-dev/.storage-layout.lock

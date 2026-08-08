@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- READ_WHEN: 设计或修改父/子/Map Runtime、对话上下文、工具结果、模型终止、Runtime 间通信、正式补丁、工具/Skill 授权或资源回收时 -->
 <!-- SKIP_WHEN: 只需要当前已实现的 HTTP 字段或前端视觉规范时 -->
-<!-- PRIMARY_SOURCES: .ai-dev/project-docs/context-window.json, docs/project/requirements.md, backend/src/bridle/agent, backend/src/bridle/features/sessions, backend/src/bridle/features/project_map -->
+<!-- PRIMARY_SOURCES: docs/project/requirements.md, backend/src/bridle/agent, backend/src/bridle/features/sessions, backend/src/bridle/features/project_map, backend/src/bridle/models -->
 <!-- NO_CODE_EXAMPLES: 本文定义目标契约与边界，具体实现以源码和测试为准。 -->
 
 # Agent Runtime 目标架构
@@ -29,7 +29,7 @@
 
 > **实现边界：** 会话消息与 `runtime_input_deliveries` 在既有应用 SQLite 的同一事务生成稳定 `message_id` 并记录目标 Runtime、投递状态、Mail 执行 attempt 与应用回执。relay 以同一 `message_id` 幂等写入项目 Mail；lease、ACK 与 NACK 仍只属于 `.bridle/mail.db`。
 
-本文是 Agent Runtime 架构的权威入口。Runtime/Mail 基线为 [FR-BRD-025~029](requirements.md#functional-requirements)，上下文窗口、工具结果和模型终止基线为 [FR-BRD-050~057](requirements.md#functional-requirements)，后者的确认合同保存在 `.ai-dev/project-docs/context-window.json`。BATCH-CONTEXT-WINDOW-V1 已通过 20 项目标测试、50 项相关回归、Ruff 及独立 Spec/Test、Quality、Test Contract 三类 clean 复审；可复查状态与证据见 [实现状态](implementation_status.md)。
+本文是 Agent Runtime 架构的权威入口。Runtime/Mail 基线为 [FR-BRD-025~029](requirements.md#functional-requirements)，上下文窗口、工具结果和模型终止基线为 [FR-BRD-050~057](requirements.md#functional-requirements)。[上下文合同](../../.ai-dev/project-docs/context-window.json) 与对应 run-stage 记录仍存在并已重新纳入版本管理；部分独立复审产物只位于本机 `.ai-dev-runtime`，因此历史运行结果可复查，但不能冒充本次外部 CI 或完整发布闭环。当前状态见 [实现状态](implementation_status.md)。
 
 ## 设计不变量
 
@@ -208,7 +208,7 @@ Runtime 使用统一状态语义：`CREATING → READY → RUNNING → STOPPING 
 
 **Verification:**
 
-- 对照 `.ai-dev/evidence/requirements-agent-runtime-mail-map-20260713.json` 与 `FR-BRD-025~029`。
+- 对照 `FR-BRD-025~029`、当前 Runtime/Mail/Outbox/Map 源码和对应测试。
 - 确认文中状态没有在代码和测试证据之前从 `Planned` 提升。
 - 确认 Mail 只传输、Runtime/会话同库存储、Map 副作用按 `message_id` 幂等。
 - 确认未授权能力根本不可见，且调用路径没有逐次 RBAC/数据库检查。

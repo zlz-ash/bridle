@@ -1,0 +1,33 @@
+{
+  "batch_id": "BATCH-DEFAULT",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing"
+      ]
+    }
+  ],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "185dcd25202aff9e40bce8092f194a85f38375d2504b5e5930da6663b6533409",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "db097d591046bf83ca6298707693f4d5c6e4144779e123863887e8121b85706e",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "a4230f73fb6581168af1629db6863d38bdeddd6409bfa0f2973d65fa5c7f68a1",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-DEFAULT/185dcd25202aff9e40bce8092f194a85f38375d2504b5e5930da6663b6533409.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

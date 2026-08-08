@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -30,12 +31,29 @@ from bridle.agent.container.candidate_path_guard import CandidatePathError
 from bridle.agent.container.entrypoint import run_active_slot_task
 
 
+def test_contracts_slot_is_the_only_readonly_interface_mount(tmp_path: Path) -> None:
+    layout = slot_layout(tmp_path / "slot")
+    mounts = build_slot_mounts(layout)
+    by_target = {mount.target: mount for mount in mounts}
+
+    assert layout.contracts == tmp_path / "slot" / "contracts"
+    assert by_target["/workspace/contracts"].source == layout.contracts
+    assert by_target["/workspace/contracts"].readonly is True
+    assert set(by_target) == {
+        "/workspace/project",
+        "/workspace/baseline",
+        "/workspace/contracts",
+        "/workspace/output",
+        "/workspace/diagnostics",
+    }
+
+
 def test_align_rw_mount_roots_for_agent_uid_invokes_root_chown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BRIDLE_RUN_DOCKER_TESTS", "1")
-    monkeypatch.setenv("BRIDLE_WORKER_IMAGE", "bridle-worker:test")
+    monkeypatch.setenv("BRIDLE_WORKER_IMAGE_DIGEST", f"sha256:{'a' * 64}")
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -53,7 +71,7 @@ def test_align_rw_mount_roots_for_agent_uid_invokes_root_chown(
         slot_root=tmp_path / "slot",
         project=tmp_path / "slot" / "project",
         baseline=tmp_path / "slot" / "baseline",
-        mocks=tmp_path / "slot" / "mocks",
+        contracts=tmp_path / "slot" / "contracts",
         output=tmp_path / "slot" / "output",
         diagnostics=tmp_path / "slot" / "diagnostics",
     )
@@ -65,12 +83,86 @@ def test_align_rw_mount_roots_for_agent_uid_invokes_root_chown(
     assert all("1000:1000" in call for call in calls)
 
 
+def test_align_rw_mount_roots_rolls_back_changed_roots_after_partial_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("BRIDLE_RUN_DOCKER_TESTS", "1")
+    monkeypatch.setenv("BRIDLE_WORKER_IMAGE_DIGEST", f"sha256:{'a' * 64}")
+    monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 2002, raising=False)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+
+        class Result:
+            returncode = 1 if len(calls) == 3 else 0
+            stdout = ""
+            stderr = "third root failed" if returncode else ""
+
+        return Result()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    layout = ActiveSlotLayout(
+        slot_root=tmp_path / "slot",
+        project=tmp_path / "slot" / "project",
+        baseline=tmp_path / "slot" / "baseline",
+        contracts=tmp_path / "slot" / "contracts",
+        output=tmp_path / "slot" / "output",
+        diagnostics=tmp_path / "slot" / "diagnostics",
+    )
+    for path in (layout.project, layout.output, layout.diagnostics):
+        path.mkdir(parents=True, exist_ok=True)
+
+    with (
+        caplog.at_level(logging.INFO, logger="bridle"),
+        pytest.raises(CandidatePathError) as exc_info,
+    ):
+        align_rw_mount_roots_for_agent_uid(layout)
+
+    assert exc_info.value.error_code == "active_slot_uid_align_failed"
+    assert len(calls) == 5
+    assert calls[0][-2] == "1000:1000"
+    assert calls[1][-2] == "1000:1000"
+    assert calls[2][-2] == "1000:1000"
+    assert calls[3][-2] == "2001:2002"
+    assert calls[4][-2] == "2001:2002"
+    first_mount = calls[0][calls[0].index("-v") + 1]
+    second_mount = calls[1][calls[1].index("-v") + 1]
+    assert calls[3][calls[3].index("-v") + 1] == second_mount
+    assert calls[4][calls[4].index("-v") + 1] == first_mount
+    failure_record = next(
+        record
+        for record in caplog.records
+        if getattr(record, "action", None) == "active_slot_uid_align_failed"
+    )
+    assert failure_record.status == "failed"
+    assert failure_record.error_code == "active_slot_uid_align_failed"
+    assert failure_record.detail["failed_root"] in {"project", "output", "diagnostics"}
+    assert failure_record.detail["rollback"] == [
+        {
+            "root": second_mount.removesuffix(":/mnt:rw"),
+            "status": "succeeded",
+            "uid": 2001,
+            "gid": 2002,
+        },
+        {
+            "root": first_mount.removesuffix(":/mnt:rw"),
+            "status": "succeeded",
+            "uid": 2001,
+            "gid": 2002,
+        }
+    ]
+
+
 def test_restore_rw_mount_roots_for_host_worker_chowns_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BRIDLE_RUN_DOCKER_TESTS", "1")
-    monkeypatch.setenv("BRIDLE_WORKER_IMAGE", "bridle-worker:test")
+    monkeypatch.setenv("BRIDLE_WORKER_IMAGE_DIGEST", f"sha256:{'a' * 64}")
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -88,7 +180,7 @@ def test_restore_rw_mount_roots_for_host_worker_chowns_back(
         slot_root=tmp_path / "slot",
         project=tmp_path / "slot" / "project",
         baseline=tmp_path / "slot" / "baseline",
-        mocks=tmp_path / "slot" / "mocks",
+        contracts=tmp_path / "slot" / "contracts",
         output=tmp_path / "slot" / "output",
         diagnostics=tmp_path / "slot" / "diagnostics",
     )
@@ -103,7 +195,7 @@ def test_restore_rw_mount_roots_for_host_worker_chowns_back(
 
 def _candidate(module_root: Path, candidate_id: str) -> Path:
     root = module_root / "candidates" / candidate_id
-    for sub in ("project", "baseline", "mocks", "output", "diagnostics"):
+    for sub in ("project", "baseline", "contracts", "output", "diagnostics"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     return root
 
@@ -143,7 +235,7 @@ class TestStableMountRoots:
         ids_b = slot_mount_identities(layout_b)
         assert ids_a == ids_b
         assert (layout_b.project / "marker.txt").read_text(encoding="utf-8") == "beta\n"
-        for name in ("project", "baseline", "mocks", "output", "diagnostics"):
+        for name in ("project", "baseline", "contracts", "output", "diagnostics"):
             assert getattr(layout_b, name).is_dir()
 
     def test_clear_slot_contents_removes_symlink_without_following(self, test_workspace: Path) -> None:
@@ -357,7 +449,7 @@ class TestMountRootLinkRejection:
 
 class TestActiveSlotParentAndDanglingRejection:
     def _outside_slot_tree(self, base: Path) -> Path:
-        for name in ("project", "baseline", "mocks", "output", "diagnostics"):
+        for name in ("project", "baseline", "contracts", "output", "diagnostics"):
             (base / name).mkdir(parents=True, exist_ok=True)
         nested = base / "project" / "nested"
         nested.mkdir(parents=True, exist_ok=True)
@@ -461,7 +553,7 @@ class TestActiveSlotMounts:
         (cand / "project" / "tests" / "test_ok.py").write_text("def test_ok(): assert True\n")
         (cand / "baseline" / "tests").mkdir(parents=True)
         (cand / "baseline" / "tests" / "test_ok.py").write_text("def test_ok(): assert True\n")
-        (cand / "mocks" / "iface.py").write_text("mock\n")
+        (cand / "contracts" / "iface.py").write_text("contract\n")
 
         layout = prepare_active_slot(
             module_root,
@@ -476,7 +568,7 @@ class TestActiveSlotMounts:
         assert by_target["/workspace/output"].readonly is False
         assert by_target["/workspace/diagnostics"].readonly is False
         assert by_target["/workspace/baseline"].readonly is True
-        assert by_target["/workspace/mocks"].readonly is True
+        assert by_target["/workspace/contracts"].readonly is True
 
     def test_lease_written_and_verified(self, test_workspace: Path) -> None:
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / "m2"
@@ -527,7 +619,7 @@ class TestEntrypointBaselineGuard:
         (cand / "baseline" / "tests" / "test_ok.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
         approved_cmd = "python -m pytest tests/test_ok.py -q"
         baseline_hashes = tree_hashes(cand / "baseline")
-        mock_hashes = tree_hashes(cand / "mocks")
+        contract_hashes = tree_hashes(cand / "contracts")
         (cand / "diagnostics" / "test-request.json").write_text(
             json.dumps(
                 {
@@ -540,7 +632,10 @@ class TestEntrypointBaselineGuard:
                         }
                     ],
                     "write_set": ["tests/test_ok.py"],
-                    "protected_hashes": {"baseline": baseline_hashes, "mocks": mock_hashes},
+                    "protected_hashes": {
+                        "baseline": baseline_hashes,
+                        "contracts": contract_hashes,
+                    },
                 }
             ),
             encoding="utf-8",
@@ -557,7 +652,7 @@ class TestEntrypointBaselineGuard:
         exit_code = run_active_slot_task(layout.slot_root)
         manifest = json.loads((layout.output / "manifest.json").read_text(encoding="utf-8"))
         assert exit_code == 5
-        assert manifest["error_code"] == "baseline_or_mock_tampered"
+        assert manifest["error_code"] == "baseline_or_contract_tampered"
 
     def test_runtime_baseline_write_triggers_post_exec_guard(self, test_workspace: Path) -> None:
         module_root = test_workspace / ".bridle" / "runtime" / "modules" / "m5"
@@ -580,7 +675,7 @@ def test_attempt_baseline_write():
         (cand / "baseline" / "tests" / "test_ok.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
         approved_cmd = "python -m pytest tests/test_tamper.py -q"
         baseline_hashes = tree_hashes(cand / "baseline")
-        mock_hashes = tree_hashes(cand / "mocks")
+        contract_hashes = tree_hashes(cand / "contracts")
         (cand / "diagnostics" / "test-request.json").write_text(
             json.dumps(
                 {
@@ -593,7 +688,10 @@ def test_attempt_baseline_write():
                         }
                     ],
                     "write_set": ["tests/test_tamper.py"],
-                    "protected_hashes": {"baseline": baseline_hashes, "mocks": mock_hashes},
+                    "protected_hashes": {
+                        "baseline": baseline_hashes,
+                        "contracts": contract_hashes,
+                    },
                 }
             ),
             encoding="utf-8",
@@ -608,7 +706,9 @@ def test_attempt_baseline_write():
         exit_code = run_active_slot_task(layout.slot_root)
         manifest = json.loads((layout.output / "manifest.json").read_text(encoding="utf-8"))
         assert exit_code == 5
-        assert manifest["error_code"] == "baseline_or_mock_tampered"
+        assert manifest["error_code"] == "baseline_or_contract_tampered"
+        assert not (layout.project / ".pytest_cache").exists()
+        assert list(layout.project.glob("pytest-cache-files-*")) == []
         assert tree_hashes(cand / "baseline") == baseline_hashes
 
 

@@ -169,6 +169,7 @@ def test_worker_sandbox_mounts_critical_evidence_acks_read_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     worker_sandbox = _load("bridle_worker_sandbox_critical_ack", "worker_sandbox.py")
+    monkeypatch.setenv("BRIDLE_WORKER_IMAGE_DIGEST", f"sha256:{'a' * 64}")
     captured: dict[str, list[str]] = {}
 
     class _Input:

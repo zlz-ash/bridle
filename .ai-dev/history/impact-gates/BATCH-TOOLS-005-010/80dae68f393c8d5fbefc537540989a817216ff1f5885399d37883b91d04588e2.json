@@ -1,0 +1,14 @@
+{
+  "batch_id": "BATCH-TOOLS-005-010",
+  "blockers": [],
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "gate_hash": "80dae68f393c8d5fbefc537540989a817216ff1f5885399d37883b91d04588e2",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "ef02f37b5d32bdda599fcd9610e6fc34b882026b5123553b54053cc1abe98023",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "179a2578ae9065c8494e1c5c7567ce6eecb0f1abaf9409f00c6a914fa231d707",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-TOOLS-005-010/80dae68f393c8d5fbefc537540989a817216ff1f5885399d37883b91d04588e2.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "targeted"
+}

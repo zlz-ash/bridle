@@ -14,7 +14,7 @@
 |---|---|---|
 | Standards | [Documentation Standards](documentation_standards.md), [Development Principles](principles.md) | Rules for writing, reviewing, and maintaining project knowledge |
 | Project | [Requirements](project/requirements.md), [Architecture](project/architecture.md), [Agent Runtime](project/agent_runtime.md), [Technology Stack](project/tech_stack.md), [Implementation Status](project/implementation_status.md) | Current product facts and explicitly marked target runtime design |
-| Interfaces | [API Specification](project/api_spec.md), [Database Schema](project/database_schema.md), [Design Guidelines](project/design_guidelines.md) | External and internal contracts |
+| Interfaces | [API Specification](project/api_spec.md), [Database Schema](project/database_schema.md), [Frontend Overview](project/frontend_overview.md), [Design Guidelines](project/design_guidelines.md) | External, internal, frontend runtime, and visual contracts |
 | Operations | [Infrastructure](project/infrastructure.md), [Runbook](project/runbook.md) | Local operation, CI, container, and recovery guidance |
 | Reference | [Reference Index](reference/README.md), [Project Pitfalls](reference/guides/project-pitfalls.md), [Testing Strategy](reference/guides/testing-strategy.md) | Stable decisions, reusable guidance, and verification strategy |
 | Tasks | [Task Index](tasks/README.md) | Planning, status flow, and review conventions |
@@ -28,6 +28,7 @@
 |---|---|---|
 | Understand product scope | [Requirements](project/requirements.md) | [Implementation Status](project/implementation_status.md) |
 | Trace system boundaries | [Architecture](project/architecture.md) | [Technology Stack](project/tech_stack.md) |
+| Understand or change frontend runtime flow | [Frontend Overview](project/frontend_overview.md) | [Design Guidelines](project/design_guidelines.md) and [API Specification](project/api_spec.md) |
 | Design Agent types, authorization, or lifecycle | [Agent Runtime](project/agent_runtime.md) | [Implementation Status](project/implementation_status.md) and [Testing Strategy](reference/guides/testing-strategy.md) |
 | Change an API or model | [API Specification](project/api_spec.md) | [Database Schema](project/database_schema.md) |
 | Work on project-map behavior | [Architecture](project/architecture.md) | [Testing Strategy](reference/guides/testing-strategy.md) |
@@ -109,4 +110,4 @@ Follow [Documentation Standards](documentation_standards.md) for the complete wr
 - [ ] No unfinished markers or template variables remain.
 - [ ] UTF-8 content is readable through the repository's safe inspection workflow.
 
-**Last Updated:** 2026-07-11
+**Last Updated:** 2026-08-03

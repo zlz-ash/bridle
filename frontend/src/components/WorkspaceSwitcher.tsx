@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronIcon, PlusIcon, CheckIcon, FolderIcon } from './Icons';
 import { pickWorkspaceDirectory } from '../lib/workspaceDirectoryPicker';
+import { parseApiError } from '../api/client';
 
 export interface WorkspaceEntry {
   id: string;
@@ -19,11 +20,10 @@ interface Props {
 export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: Props) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<{ folderName: string; path: string } | null>(null);
-  const [name, setName] = useState('');
   const [picking, setPicking] = useState(false);
   const [pickNotice, setPickNotice] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const cur = workspaces.find((w) => w.id === activeId) || workspaces[0];
+  const cur = activeId === null ? undefined : workspaces.find((w) => w.id === activeId);
 
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
@@ -41,7 +41,7 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
     e.stopPropagation();
   };
 
-  /** Ask the browser for a directory; click input exits with a picked folder or an unsupported notice. */
+  /** Ask the backend to open the system directory picker and return its result. */
   const pickDirectory = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -52,12 +52,9 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
       const selected = await pickWorkspaceDirectory();
       if (selected.status === 'picked') {
         setPicked({ folderName: selected.name, path: selected.path });
-        setName(selected.name);
-        return;
       }
-      if (selected.status === 'unsupported') {
-        setPickNotice('This browser does not support persisting local folder workspaces.');
-      }
+    } catch (error) {
+      setPickNotice(`Could not open the local folder picker. ${parseApiError(error).message}`);
     } finally {
       setPicking(false);
     }
@@ -66,9 +63,8 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
   /** Create a registered project; picked folder input exits after resetting the menu state. */
   const create = () => {
     if (!picked) return;
-    onCreate({ name: name.trim() || picked.folderName, path: picked.path });
+    onCreate({ name: picked.folderName, path: picked.path });
     setPicked(null);
-    setName('');
     setOpen(false);
   };
 
@@ -80,7 +76,7 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
         title={cur ? 'Switch workspace' : 'Open project'}
       >
         <span className="ws-dot" />
-        <span className="ws-path">{cur?.path ?? 'Open project'}</span>
+        <span className="ws-path">{cur?.name ?? 'Open project'}</span>
         <span className="ws-chev"><ChevronIcon /></span>
       </button>
 
@@ -120,23 +116,18 @@ export function WorkspaceSwitcher({ workspaces, activeId, onSwitch, onCreate }: 
               onMouseDown={stopMenuEvent}
               onClick={(e) => { void pickDirectory(e); }}
             >
-              <PlusIcon /> {picking ? 'Opening folder picker…' : 'New workspace from local folder…'}
+              <PlusIcon /> {picking ? 'Opening folder picker...' : 'New workspace from local folder...'}
             </button>
             </>
           ) : (
             <div className="ws-create">
               <div className="ws-create-file"><FolderIcon /> {picked.path}</div>
-              <input
-                className="ws-create-name"
-                value={name}
-                autoFocus
-                onChange={(e) => setName(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && create()}
-                placeholder="workspace name"
-              />
+              <div className="ws-create-name" aria-label="Selected project name">
+                {picked.folderName}
+              </div>
               <div className="ws-create-actions">
                 <button type="button" className="ws-cancel" onClick={() => setPicked(null)}>Cancel</button>
-                <button type="button" className="ws-confirm" onClick={create}>Create workspace</button>
+                <button type="button" className="ws-confirm" onClick={create}>Open project</button>
               </div>
             </div>
           )}

@@ -1,4 +1,4 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:db8e83a44af476c636a6a753adace39ad37863b63c0afd2862db7bbafeeb3944
 
 ARG REVIEW_SOURCE_DIGEST=unknown
 ARG PRODUCER_VERSION=bridle.entrypoint/v1
@@ -19,10 +19,12 @@ RUN printf '%s\n' \
 
 LABEL bridle.review_source_digest="${REVIEW_SOURCE_DIGEST}"
 LABEL bridle.producer_version="${PRODUCER_VERSION}"
+LABEL bridle.base_image_digest="sha256:db8e83a44af476c636a6a753adace39ad37863b63c0afd2862db7bbafeeb3944"
 
-RUN useradd --create-home --uid 1000 bridle
+RUN groupadd --gid 1000 bridle \
+  && useradd --create-home --uid 1000 --gid 1000 bridle
 
-USER bridle
+USER 1000:1000
 WORKDIR /container
 
 CMD ["python", "-m", "bridle.agent.container.entrypoint", "--keep-alive"]

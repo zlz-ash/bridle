@@ -1,0 +1,298 @@
+{
+  "contract_binding": {
+    "schema_version": 1,
+    "kind": "pipeline-contract-binding",
+    "candidate_hash": "89827bd8a7712735cd22ffd8dd2102d5277bd7d9a7d50dfbbd93afadedc8cf19",
+    "analysis_hash": "2741deadc879c91a608ee00cbc9abb74eff54086418e7c2ed490671e8066c562",
+    "confirmation_checkpoint": "1ab7052d3a255327e9043023390452b8981126185f7555fd596eb5c69241d8a4",
+    "confirmation_ref": "user:2026-08-07:start-after-updated-profile",
+    "requirements_receipt_hash": "90cc243718281651c85c009504ed579c8ccbedc0eda71abdef74ccf85e58f240",
+    "profile_hash": "23c5d8e72f3ef866614f2347beda8627c9d51b8694fdc03fdd8fcb5a8652eb91",
+    "default_profile_hash": null,
+    "profile_receipt_hash": "dc2e1af824992daa2103126607cf7e9bfcd59d1c840d1d6ff9bfbf3a94d89d4b",
+    "binding_hash": "09821e3425f2cdd6c54d28150a47a1ccb29aadccca246c308afab44132422f8f"
+  },
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "619715f1b9e3a15b86e6762c3f0ffe13e41b1ed3e7dc8c06d24d80e4da3c1f37",
+  "items": [
+    {
+      "acceptance": [
+        "AC-REALAPI-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-REALAPI-001",
+      "kind": "requirement",
+      "statement": "整改 P0-01、P0-02、P1-08、P1-09：生产 composition root 只能装配真实 Provider 与真实容器 runner，删除生产 Fake/Stub、测试依赖注入和容器 dry-run/fallback；缺 provider、Key、base URL、model 或 Docker 时返回稳定 typed error。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "REQ-REALAPI-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-REALAPI-001",
+      "kind": "acceptance",
+      "statement": "RED/GREEN 覆盖缺 Key、未知 provider、stub 值、空/unknown model、并发 app fixture、Docker 各失败阶段和生产 wheel 内容；backend/src 无测试 Fake/Stub 导入，失败日志脱敏且不返回伪成功。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-HTTP-001"
+      ],
+      "dependencies": [
+        "REQ-REALAPI-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "REQ-HTTP-001",
+      "kind": "requirement",
+      "statement": "整改 P0-03、P1-01、P1-03：以生命周期托管的 httpx.AsyncClient 取代 urllib 线程请求，实现可取消连接、有限 transport retry、进程级限速、Retry-After 和 interrupted_unknown typed error，模糊写后断开不得自动重放。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "REQ-HTTP-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-HTTP-001",
+      "kind": "acceptance",
+      "statement": "本地 wire server 覆盖 Retry-After 秒/HTTP-date、500 后成功、503 超预算、401/400/402/403/422 不重试、取消终止连接和写后断开不重放；request-id、attempt、retryable 可追踪且 Authorization 不入日志。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-TOOLS-001"
+      ],
+      "dependencies": [
+        "REQ-HTTP-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "SEC-TOOLS-001",
+      "kind": "requirement",
+      "statement": "整改 P0-04、P1-02、P1-04、P1-14：由单一 Pydantic 工具目录同时驱动 Provider schema、registry、可见性、参数校验和 Runtime grant 执行授权；删除 strict 半成品与联网搜索占位，连续 3 次相同规范化语义结果直接 blocked/repeated_tool_result。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "SEC-TOOLS-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-TOOLS-001",
+      "kind": "acceptance",
+      "statement": "普通 function-calling schema 与 registry 精确一致，strict 配置被拒绝，未知/越界/过期 grant 同时不可见且不可执行；直接 handler 绕过、成功/失败重复、随机字段和真实进展重置均有测试，且不存在固定模型/工具轮数上限。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-TURN-001"
+      ],
+      "dependencies": [
+        "SEC-TOOLS-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "REQ-TURN-001",
+      "kind": "requirement",
+      "statement": "整改 P0-06、P0-08、P1-12：采用方案 3 持久异步 Turn，提供 POST turns→202、查询、取消、显式新 attempt 与版本化事件；数据库为事实源、SSE 只通知，旧消息不得使用新 context。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "REQ-TURN-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-TURN-001",
+      "kind": "acceptance",
+      "statement": "同一 idempotency key 只产生同一 Turn；queued 可恢复，Provider 发出后崩溃只落 interrupted 且不自动重放；覆盖 queued/running-before-send/running-after-send/waiting_child/completed/cancelled、SSE gap、刷新、重启和重复提交，并连续 3 次验证后台任务先于 DB teardown 结束。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-CHILD-001"
+      ],
+      "dependencies": [
+        "SEC-TOOLS-001",
+        "REQ-TURN-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "SEC-CHILD-001",
+      "kind": "requirement",
+      "statement": "整改 P0-05、P1-05、P1-06、P2-01：在现有 Host、授权和 Mail 基础上派生窄 grant，启动真实 Child Provider generation，以 durable attempt-id 与 await_child_result 回传；删除 snapshot 冒充执行和旧 receipt 吞重试分支。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "SEC-CHILD-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-CHILD-001",
+      "kind": "acceptance",
+      "statement": "端到端证明 Parent generation→dispatch→Child generation→child tool→durable result→Parent generation；active attempt 幂等复用，terminal retry 生成新 generation/supersedes，迟到旧回执不覆盖，跨重启恢复且 child 不越权。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-OBS-001"
+      ],
+      "dependencies": [
+        "REQ-TURN-001",
+        "SEC-CHILD-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "SEC-OBS-001",
+      "kind": "requirement",
+      "statement": "整改 P0-07、P1-07：观测配置只允许 off 或 local_langfuse 与本地 allowlist，拒绝公共云 host 和静默 Noop；覆盖 Turn、Provider、tool、child、Mail、container、test，并为生产提供 D 盘 durable outbox。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "SEC-OBS-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-OBS-001",
+      "kind": "acceptance",
+      "statement": "公共云 host 只存在于拒绝测试；本地 trace 树与数据库 attempt 一致，flush 后无 pending export，断网恢复不重复，Key/Authorization/完整环境不记录；生产故障 health degraded 且业务结果不变，live profile fail closed。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-UXOPS-001"
+      ],
+      "dependencies": [
+        "REQ-REALAPI-001",
+        "REQ-TURN-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "REQ-UXOPS-001",
+      "kind": "requirement",
+      "statement": "整改 P1-10、P1-11：UI 提供明确开始扫描操作，由用户触发持久 MapScanJob，并提供 status/cancel/retry/恢复反馈；容器使用仓库内固定 Dockerfile/build command 与不可变 digest，验证真实 Linux UID/GID、挂载、网络和清理。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "REQ-UXOPS-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-UXOPS-001",
+      "kind": "acceptance",
+      "statement": "open 不自动扫描，用户可完成 open→scan→chat；空/普通/失败/取消/重启恢复状态在 UI 可见；Linux Docker gate 验证只读/读写挂载、非 root、所有权、网络、超时清理和 digest 一致性。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-LIVE-001"
+      ],
+      "dependencies": [
+        "REQ-REALAPI-001",
+        "REQ-HTTP-001",
+        "SEC-TOOLS-001",
+        "REQ-TURN-001",
+        "SEC-CHILD-001",
+        "SEC-OBS-001",
+        "REQ-UXOPS-001"
+      ],
+      "evidence_strategy": "hybrid",
+      "id": "OPS-LIVE-001",
+      "kind": "requirement",
+      "statement": "整改 P1-13、P2-02、P2-03、P2-04：实现受控 live suite、interface contract 迁移、当前文档与 producer 路径收口；旧 API/配置/文档入口不存在，所有瞬时数据只写 D 盘 .ai-dev-runtime，.ai-dev/history 仅保留证据。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "OPS-LIVE-001"
+      ],
+      "evidence_strategy": "hybrid",
+      "id": "AC-LIVE-001",
+      "kind": "acceptance",
+      "statement": "contract suites、数据迁移、旧入口不存在、残留字符串、Git/路径检查和 Linux 容器验证通过；最小 DeepSeek+本地 Langfuse+Child E2E 具备预算/脱敏摘要，文档以 Contract/Live/Unverified 区分证据等级。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-LOG-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "NFR-LOG-001",
+      "kind": "requirement",
+      "statement": "所有 8 个阶段复用现有结构化日志入口，关联 trace-id、turn-id、attempt-id、request-id 和 batch-id，记录开始、授权决定、重试、状态转换、取消、恢复、失败与结束；禁止记录 API Key、Authorization 和完整环境。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "NFR-LOG-001"
+      ],
+      "evidence_strategy": "automated",
+      "id": "AC-LOG-001",
+      "kind": "acceptance",
+      "statement": "每个新增状态机和外部边界都有结构化开始/结束/失败日志，关键 ID 可跨 Provider、tool、child、Mail、container 与 UI 追踪；脱敏测试证明凭据和完整环境不进入日志或 trace。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [
+        "AC-PAID-LIVE-001"
+      ],
+      "dependencies": [
+        "OPS-LIVE-001"
+      ],
+      "evidence_strategy": "manual-approved",
+      "id": "OPS-PAID-LIVE-001",
+      "kind": "requirement",
+      "statement": "Codex 只能实现、静态检查和验证不产生费用的 contract/local 测试，不得运行任何付费 DeepSeek 请求；真实付费 live 执行必须等待 ash 单独、明确、绑定 command-id 的未来授权。",
+      "status": "pending"
+    },
+    {
+      "acceptance": [],
+      "dependencies": [
+        "OPS-PAID-LIVE-001"
+      ],
+      "evidence_strategy": "manual-approved",
+      "id": "AC-PAID-LIVE-001",
+      "kind": "acceptance",
+      "statement": "在没有 ash 新授权时，流水线不登记或运行付费 command-id，所有报告将真实付费链标为 Unverified；非付费测试不得伪造 Live 通过。",
+      "status": "pending"
+    }
+  ],
+  "project": {
+    "boundaries": [
+      "范围固定为审计的 8 个阶段、8 个 P0、14 个 P1 和 4 个 P2；逐批通过门禁，不顺手扩展审计外能力。",
+      "保留通用 OpenAI-compatible Provider 层，但 provider、base URL、model 和认证必须显式配置；缺失、unknown、stub 或隐式 DeepSeek 回落全部 fail closed。",
+      "删除生产 Fake/Stub、容器 dry-run、静默 fallback、旧 API、旧 schema、旧配置、旧当前文档和双轨兼容代码；历史目录只保留审计证据。",
+      "禁用并删除半成品 DeepSeek strict 实现和配置；本轮只支持普通 function calling，未来 strict 必须作为新需求重新确认。",
+      "模型/工具业务循环不设置固定 max_rounds 或 max_tool_calls；允许有限 transport retry、wall-time、资源和真实无进展终止。",
+      "Langfuse 只允许显式 off 或 local_langfuse，不连接公共云 host、不静默降级为成功；生产观测失败写 D 盘 durable outbox 并报告 degraded。",
+      "新项目扫描由用户在 UI 明确触发，open 本身不自动扫描；扫描任务必须持久、可查询、可取消、可重试和可恢复。",
+      "Codex 不运行任何付费 DeepSeek 请求；付费 live 链路保持 Unverified，只有 ash 未来另行授权后才可执行。",
+      "所有新增或修改流程复用现有结构化日志入口，关联 trace-id、turn-id、attempt-id 和 request-id，记录开始、状态转换、重试、恢复、失败与结束且不记录凭据。",
+      "持久证据写 .ai-dev，瞬时运行数据只写 D 盘 .ai-dev-runtime；保留 ash 的既有工作树改动，不覆盖或清理无关文件。"
+    ],
+    "commands": [
+      ".\\.venv\\Scripts\\python.exe -m pytest backend\\tests\\agent\\providers backend\\tests\\agent\\container -q --basetemp .ai-dev-runtime\\pytest-real-api-b01",
+      ".\\.venv\\Scripts\\python.exe -m pytest backend\\tests\\agent\\providers backend\\tests\\features\\sessions -q --basetemp .ai-dev-runtime\\pytest-real-api-b02",
+      ".\\.venv\\Scripts\\python.exe -m pytest backend\\tests\\agent\\tools backend\\tests\\agent\\providers backend\\tests\\agent\\runtime -q --basetemp .ai-dev-runtime\\pytest-real-api-b03",
+      ".\\.venv\\Scripts\\python.exe -m pytest backend\\tests\\agent\\runtime backend\\tests\\features\\sessions -q --basetemp .ai-dev-runtime\\pytest-real-api-b04",
+      ".\\.venv\\Scripts\\python.exe -m pytest backend\\tests\\observability -q --basetemp .ai-dev-runtime\\pytest-real-api-b06",
+      "npm test -- --run",
+      "npm run build"
+    ],
+    "definition_of_done": [
+      "8 个批次全部具备真实 RED、最小 GREEN、定向回归、独立 Spec/Test Review、Quality Review、CI 审计和合同绑定证据。",
+      "生产调用图中不再存在 Fake/Stub/dry-run/silent fallback/旧 API/strict 半成品；缺少真实依赖时返回稳定 typed error。",
+      "异步 Turn、真实 Child、本地 Langfuse、用户触发扫描和 Linux 容器链具备幂等、取消、恢复、日志和持久状态证明。",
+      "当前代码、配置和文档只描述新契约；.ai-dev 可枚举、可 diff、无密钥且运行测试只改变 .ai-dev-runtime。",
+      "受控 live suite 已实现并具备预算/脱敏门禁；在 ash 未另行授权付费请求时，真实付费结果明确标记 Unverified。"
+    ],
+    "name": "Bridle 真实 API 就绪整改",
+    "purpose": "按 2026-07-20 真实 API 就绪审计完成全部 26 项整改，使 open→scan→chat→tool→child→result→local trace 主链在失败、取消、重启和恢复场景下都返回真实、持久、可解释的状态。"
+  },
+  "requirements_baseline_hash": "1b293bf47999a34a186cc2f054f4593579b8ff9d5efb7d5844646db7335cb148",
+  "schema_version": 1
+}

@@ -50,29 +50,17 @@ async def test_session_memory_checkpoint_restores_only_post_anchor_delta(
         db,
         session.id,
         current_message=retained,
+        bounded_messages=[old, retained],
     )
     checkpoint = await ProjectSessionService.get_memory_checkpoint(db, session.id)
     assert checkpoint is not None
     assert checkpoint.anchor_message_id == old.id
-    checkpoint_anchor = checkpoint.anchor_message_id
     checkpoint_summary = checkpoint.summary
 
     current = await _message(db, session.id, "user", "current-after-restart")
-    original_list_after = ProjectSessionService.list_messages_after
-    list_after_calls: list[tuple[str, str | None]] = []
-
-    async def tracked_list_after(db_arg, session_id: str, *, after_message_id: str | None):
-        list_after_calls.append((session_id, after_message_id))
-        return await original_list_after(
-            db_arg,
-            session_id,
-            after_message_id=after_message_id,
-        )
-
     async def forbidden_full_history(*_args, **_kwargs):
-        raise AssertionError("cold restore must not read the full message history")
+        raise AssertionError("cold restore must use the exact Turn boundary")
 
-    monkeypatch.setattr(ProjectSessionService, "list_messages_after", tracked_list_after)
     monkeypatch.setattr(ProjectSessionService, "list_messages", forbidden_full_history)
 
     restarted_manager = manager_type(
@@ -84,9 +72,9 @@ async def test_session_memory_checkpoint_restores_only_post_anchor_delta(
         db,
         session.id,
         current_message=current,
+        bounded_messages=[old, retained, current],
     )
 
-    assert list_after_calls == [(session.id, checkpoint_anchor)]
     assert sum(item.get("id") == current.id for item in restored) == 0
     assert all(item.get("id") != old.id for item in restored)
     assert optimizer_calls[-1] == (checkpoint_summary, [retained.content])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -16,6 +17,10 @@ from pathlib import Path
 LOGGER = logging.getLogger("bridle.isolated_docker")
 INNER_CANDIDATE_ROOT = "/bridle-candidate"
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_IMMUTABLE_IMAGE_REF = re.compile(
+    r"^(?:sha256:[0-9a-fA-F]{64}|\S+@sha256:[0-9a-fA-F]{64})$"
+)
+_FULL_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 
 
 class IsolatedDockerError(RuntimeError):
@@ -38,6 +43,24 @@ def _is_link_or_reparse(path: Path) -> bool:
 
 def _run(args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _required_image_ref(env_name: str) -> str:
+    reference = os.environ.get(env_name, "").strip()
+    if not reference:
+        LOGGER.error("isolated_docker_image_reference_missing env=%s", env_name)
+        raise IsolatedDockerError("isolated_docker_image_reference_missing", detail=env_name)
+    if not _IMMUTABLE_IMAGE_REF.fullmatch(reference):
+        LOGGER.error(
+            "isolated_docker_image_reference_not_immutable env=%s reference=%s",
+            env_name,
+            reference,
+        )
+        raise IsolatedDockerError(
+            "isolated_docker_image_reference_not_immutable",
+            detail=f"{env_name}:{reference}",
+        )
+    return reference
 
 
 def _candidate_bind_mounts(host_candidate: str) -> list[str]:
@@ -113,7 +136,8 @@ def start_isolated_daemon(
     *,
     run_id: str | None = None,
     candidate_host_root: Path | None = None,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str, str]:
+    dind_image = _required_image_ref("BRIDLE_DIND_IMAGE")
     owner = run_id or uuid.uuid4().hex[:12]
     network = f"bridle-net-{owner}"
     dind_name = f"bridle-dind-{owner}"
@@ -129,6 +153,8 @@ def start_isolated_daemon(
         [
             "docker",
             "run",
+            "--pull",
+            "never",
             "-d",
             "--name",
             dind_name,
@@ -138,7 +164,7 @@ def start_isolated_daemon(
             *volume_args,
             "-e",
             "DOCKER_TLS_CERTDIR=",
-            "docker:24-dind",
+            dind_image,
             "dockerd",
             "--storage-driver=vfs",
             "--host=unix:///var/run/docker.sock",
@@ -146,36 +172,76 @@ def start_isolated_daemon(
         ],
         timeout=120,
     )
-    if create_dind.returncode != 0:
-        _run(["docker", "network", "rm", network])
-        raise IsolatedDockerError("isolated_docker_dind_start_failed", detail=create_dind.stderr.strip())
-    ready = False
-    for _ in range(60):
-        probe = _run(["docker", "exec", dind_name, "docker", "info"], timeout=15)
-        if probe.returncode == 0:
-            ready = True
-            break
-        time.sleep(1.0)
-    if not ready:
-        stop_isolated_daemon(network=network, dind_name=dind_name)
-        raise IsolatedDockerError("isolated_docker_dind_not_ready", detail=dind_name)
-    if candidate_host_root is not None:
-        _ensure_candidate_mount_propagation(dind_name=dind_name)
-    worker_docker_host = f"tcp://{dind_name}:2375"
-    controller_docker_host = _resolve_dind_controller_endpoint(dind_name=dind_name, network=network)
-    dind_container_id = _resolve_container_id(dind_name)
-    if not dind_container_id:
-        stop_isolated_daemon(network=network, dind_name=dind_name)
-        raise IsolatedDockerError("isolated_docker_dind_id_unresolved", detail=dind_name)
-    LOGGER.info(
-        "isolated_docker_started network=%s dind=%s worker_host=%s controller_host=%s container_id=%s",
-        network,
-        dind_name,
-        worker_docker_host,
-        controller_docker_host,
-        dind_container_id,
+    dind_container_id = next(
+        (
+            line.strip()
+            for line in (create_dind.stdout or "").splitlines()
+            if _FULL_CONTAINER_ID.fullmatch(line.strip())
+        ),
+        None,
     )
-    return worker_docker_host, controller_docker_host, network, dind_name, dind_container_id
+    if create_dind.returncode != 0:
+        if dind_container_id is not None:
+            stop_isolated_daemon(
+                network=network,
+                dind_name=dind_name,
+                dind_container_id=dind_container_id,
+            )
+        else:
+            _run(["docker", "network", "rm", network])
+        raise IsolatedDockerError("isolated_docker_dind_start_failed", detail=create_dind.stderr.strip())
+    if not dind_container_id:
+        _run(["docker", "network", "rm", network])
+        raise IsolatedDockerError("isolated_docker_dind_id_unresolved", detail=dind_name)
+    try:
+        ready = False
+        for _ in range(60):
+            probe = _run(["docker", "exec", dind_container_id, "docker", "info"], timeout=15)
+            if probe.returncode == 0:
+                ready = True
+                break
+            time.sleep(1.0)
+        if not ready:
+            raise IsolatedDockerError("isolated_docker_dind_not_ready", detail=dind_name)
+
+        actual_container_id = _resolve_container_id(dind_name)
+        if actual_container_id is None:
+            raise IsolatedDockerError("isolated_docker_dind_id_unresolved", detail=dind_name)
+        if actual_container_id != dind_container_id:
+            raise IsolatedDockerError(
+                "isolated_docker_dind_identity_mismatch",
+                detail=f"expected={dind_container_id} actual={actual_container_id}",
+            )
+        if candidate_host_root is not None:
+            _ensure_candidate_mount_propagation(dind_name=dind_name)
+        worker_docker_host = f"tcp://{dind_name}:2375"
+        controller_docker_host = _resolve_dind_controller_endpoint(
+            dind_name=dind_name,
+            network=network,
+        )
+        LOGGER.info(
+            "isolated_docker_started network=%s dind=%s worker_host=%s controller_host=%s container_id=%s",
+            network,
+            dind_name,
+            worker_docker_host,
+            controller_docker_host,
+            dind_container_id,
+        )
+        return worker_docker_host, controller_docker_host, network, dind_name, dind_container_id
+    except Exception:
+        cleanup = stop_isolated_daemon(
+            network=network,
+            dind_name=dind_name,
+            dind_container_id=dind_container_id,
+        )
+        if not cleanup.ok:
+            LOGGER.error(
+                "isolated_docker_start_cleanup_incomplete dind=%s container_id=%s failures=%s",
+                dind_name,
+                dind_container_id,
+                cleanup.failures,
+            )
+        raise
 
 
 def _resolve_dind_controller_endpoint(*, dind_name: str, network: str) -> str:
@@ -222,34 +288,36 @@ def _resolve_dind_controller_endpoint(*, dind_name: str, network: str) -> str:
 def stop_isolated_daemon(*, network: str, dind_name: str, dind_container_id: str | None = None) -> DaemonCleanupResult:
     """Stop and remove the DinD container and its network, verifying identity before acting."""
     failures: list[str] = []
-    identity_verified = True
+    identity_verified = False
 
     actual_container_id = _resolve_container_id(dind_name)
-    if dind_container_id is not None:
-        if actual_container_id is None:
-            identity_verified = False
-            failures.append(f"dind_identity_missing name={dind_name} expected={dind_container_id}")
-        elif actual_container_id != dind_container_id:
-            identity_verified = False
-            failures.append(
-                f"dind_identity_mismatch name={dind_name} expected={dind_container_id} actual={actual_container_id}"
-            )
-            LOGGER.error(
-                "isolated_docker_identity_mismatch name=%s expected=%s actual=%s",
-                dind_name,
-                dind_container_id,
-                actual_container_id,
-            )
+    if dind_container_id is None or not _FULL_CONTAINER_ID.fullmatch(dind_container_id):
+        failures.append(f"dind_expected_identity_missing_or_invalid name={dind_name}")
+    elif actual_container_id is None:
+        failures.append(f"dind_identity_missing name={dind_name} expected={dind_container_id}")
+    elif actual_container_id != dind_container_id:
+        failures.append(
+            f"dind_identity_mismatch name={dind_name} expected={dind_container_id} actual={actual_container_id}"
+        )
+        LOGGER.error(
+            "isolated_docker_identity_mismatch name=%s expected=%s actual=%s",
+            dind_name,
+            dind_container_id,
+            actual_container_id,
+        )
+    else:
+        identity_verified = True
 
     stop_ok = True
     rm_ok = True
     if identity_verified:
-        stop = _run(["docker", "stop", "-t", "5", dind_name], timeout=30)
+        assert dind_container_id is not None
+        stop = _run(["docker", "stop", "-t", "5", dind_container_id], timeout=30)
         stop_ok = stop.returncode == 0
         if not stop_ok:
             failures.append(f"stop_failed detail={(stop.stderr or stop.stdout or '').strip()}")
             LOGGER.warning("isolated_docker_stop_failed name=%s detail=%s", dind_name, (stop.stderr or '').strip())
-        rm = _run(["docker", "rm", dind_name], timeout=30)
+        rm = _run(["docker", "rm", dind_container_id], timeout=30)
         rm_ok = rm.returncode == 0 or "No such container" in (rm.stderr or "")
         if not rm_ok:
             failures.append(f"rm_failed detail={(rm.stderr or rm.stdout or '').strip()}")
@@ -314,8 +382,8 @@ def _resolve_container_id(name: str) -> str | None:
         return None
     if not isinstance(payload, list) or not payload:
         return None
-    raw = (payload[0] or {}).get("Id") or ""
-    return str(raw).strip() or None
+    raw = str((payload[0] or {}).get("Id") or "").strip()
+    return raw if _FULL_CONTAINER_ID.fullmatch(raw) else None
 
 
 def _normalize_image_id(raw: str) -> str:
@@ -472,7 +540,7 @@ def verify_worker_docker_access(
         )
     if candidate_host_root is not None:
         probe_root = candidate_host_root / ".bridle-dind-bind-probe"
-        for subdir in ("project", "baseline", "mocks", "output", "diagnostics"):
+        for subdir in ("project", "baseline", "contracts", "output", "diagnostics"):
             (probe_root / subdir).mkdir(parents=True, exist_ok=True)
         (probe_root / "project" / "marker.txt").write_text("ok\n", encoding="utf-8")
         probe_base = f"{INNER_CANDIDATE_ROOT}/.bridle-dind-bind-probe"
@@ -488,6 +556,8 @@ def verify_worker_docker_access(
                     dind_name,
                     "docker",
                     "create",
+                    "--pull",
+                    "never",
                     "--network",
                     "none",
                     "--cap-drop",
@@ -504,7 +574,7 @@ def verify_worker_docker_access(
                     "--mount",
                     f"type=bind,src={probe_base}/baseline,dst=/workspace/baseline,readonly",
                     "--mount",
-                    f"type=bind,src={probe_base}/mocks,dst=/workspace/mocks,readonly",
+                    f"type=bind,src={probe_base}/contracts,dst=/workspace/contracts,readonly",
                     "--mount",
                     f"type=bind,src={probe_base}/output,dst=/workspace/output",
                     "--mount",
@@ -532,6 +602,8 @@ def verify_worker_docker_access(
                     dind_name,
                     "docker",
                     "create",
+                    "--pull",
+                    "never",
                     "--network",
                     "none",
                     "--mount",
@@ -556,6 +628,8 @@ def verify_worker_docker_access(
     worker_probe_args = [
         "docker",
         "run",
+        "--pull",
+        "never",
         "--rm",
         "--name",
         worker_probe_name,

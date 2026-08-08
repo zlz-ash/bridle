@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from bridle.config import WorkspaceConfig, get_config, set_workspace
+from bridle.config import WorkspaceConfig
 
 
 class TestWorkspacePathDerivation:
@@ -53,21 +53,29 @@ class TestWorkspaceRequired:
         with pytest.raises(ValueError, match="does not exist"):
             WorkspaceConfig("/nonexistent/path/that/does/not/exist")
 
-    def test_get_config_without_set_raises(self) -> None:
-        import bridle.config as cfg_mod
+    def test_configuration_has_no_process_global_api(self) -> None:
+        import bridle.config as config_module
 
-        old = cfg_mod._global_config
-        cfg_mod._global_config = None
-        try:
-            with pytest.raises(RuntimeError, match="Workspace not configured"):
-                get_config()
-        finally:
-            cfg_mod._global_config = old
+        forbidden_names = (
+            "_global_config",
+            "set_workspace",
+            "get_config",
+        )
 
-    def test_set_workspace_creates_singleton(self, test_workspace) -> None:
-        set_workspace(test_workspace)
-        cfg = get_config()
-        assert cfg.workspace == test_workspace.resolve()
+        assert all(not hasattr(config_module, name) for name in forbidden_names)
+
+    def test_explicit_instances_are_independent(self, tmp_path) -> None:
+        first_workspace = tmp_path / "first"
+        second_workspace = tmp_path / "second"
+        first_workspace.mkdir()
+        second_workspace.mkdir()
+
+        first = WorkspaceConfig(first_workspace)
+        second = WorkspaceConfig(second_workspace)
+
+        assert first.workspace == first_workspace.resolve()
+        assert second.workspace == second_workspace.resolve()
+        assert first.workspace != second.workspace
 
 
 class TestPathSafety:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from bridle.agent.container.candidate_path_guard import CandidatePathError, safe_rmtree
+from bridle.agent.container.image_identity import require_immutable_image_reference
 from bridle.agent.container.json_strict import JsonIntError, require_json_int
 from bridle.agent.container.runner import ContainerMount
 
@@ -21,16 +22,16 @@ logger = logging.getLogger("bridle")
 
 _ACTIVE_DIR = "_active"
 _LEASE_FILE = ".lease.json"
-_SLOT_SUBDIRS = ("project", "baseline", "mocks", "output", "diagnostics")
+_SLOT_SUBDIRS = ("project", "baseline", "contracts", "output", "diagnostics")
 _COLLECT_SUBDIRS = ("output", "diagnostics", "project")
 _CONTAINER_TARGETS = {
     "project": "/workspace/project",
     "output": "/workspace/output",
     "diagnostics": "/workspace/diagnostics",
     "baseline": "/workspace/baseline",
-    "mocks": "/workspace/mocks",
+    "contracts": "/workspace/contracts",
 }
-_READONLY_MOUNTS = frozenset({"baseline", "mocks"})
+_READONLY_MOUNTS = frozenset({"baseline", "contracts"})
 _RW_MOUNT_ROOTS = frozenset({"project", "output", "diagnostics"})
 _RW_MOUNT_BASELINE_FILE = ".rw_mount_baseline.json"
 _RW_MOUNT_BASELINE_TMP_SUFFIX = ".tmp"
@@ -60,7 +61,7 @@ class ActiveSlotLayout:
     slot_root: Path
     project: Path
     baseline: Path
-    mocks: Path
+    contracts: Path
     output: Path
     diagnostics: Path
 
@@ -81,7 +82,7 @@ def slot_layout(slot_root: Path) -> ActiveSlotLayout:
         slot_root=slot_root,
         project=slot_root / "project",
         baseline=slot_root / "baseline",
-        mocks=slot_root / "mocks",
+        contracts=slot_root / "contracts",
         output=slot_root / "output",
         diagnostics=slot_root / "diagnostics",
     )
@@ -747,8 +748,6 @@ _AGENT_CONTAINER_GID = 1000
 def _should_align_mount_uids_via_docker() -> bool:
     if os.environ.get("BRIDLE_RUN_DOCKER_TESTS") != "1":
         return False
-    if os.environ.get("BRIDLE_CONTAINER_DRY_RUN") == "1":
-        return False
     if os.environ.get("DOCKER_HOST", "").strip():
         return True
     return shutil.which("docker") is not None
@@ -759,40 +758,103 @@ def _docker_chown_rw_mount_roots(
     *,
     uid: int,
     gid: int,
+    rollback_owner: tuple[int, int] | None = None,
 ) -> None:
     if not _should_align_mount_uids_via_docker():
         return
     docker_exe = shutil.which("docker") or "docker"
     image = (
-        os.environ.get("BRIDLE_WORKER_IMAGE", "").strip()
+        os.environ.get("BRIDLE_WORKER_IMAGE_DIGEST", "").strip()
+        or os.environ.get("BRIDLE_AGENT_IMAGE_DIGEST", "").strip()
         or os.environ.get("BRIDLE_AGENT_IMAGE", "").strip()
-        or "alpine:3.20"
     )
-    for name in _RW_MOUNT_ROOTS:
-        root = getattr(layout, name)
-        if not root.is_dir():
-            continue
+    try:
+        image = require_immutable_image_reference(image)
+    except ValueError as exc:
+        logger.info(
+            "active_slot_uid_align_image_rejected",
+            extra={
+                "action": "active_slot_uid_align_image_rejected",
+                "status": "failed",
+                "error_code": "active_slot_uid_align_image_not_immutable",
+                "detail": {"image": image},
+            },
+        )
+        raise CandidatePathError(
+            "active_slot_uid_align_image_not_immutable",
+            detail=image or "missing pinned worker/agent image reference",
+        ) from exc
+    def _chown(root: Path, *, target_uid: int, target_gid: int) -> tuple[bool, str]:
         cmd = [
             docker_exe,
             "run",
+            "--pull",
+            "never",
             "--rm",
             "--user",
-            "0",
+            "0:0",
             "-v",
             f"{root.resolve()}:/mnt:rw",
             image,
             "chown",
             "-R",
-            f"{uid}:{gid}",
+            f"{target_uid}:{target_gid}",
             "/mnt",
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "chown failed").strip()
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"{type(exc).__name__}:{exc}"
+        detail = (result.stderr or result.stdout or "chown failed").strip()
+        return result.returncode == 0, detail
+
+    changed_roots: list[tuple[str, Path]] = []
+    for name in _RW_MOUNT_ROOTS:
+        root = getattr(layout, name)
+        if not root.is_dir():
+            continue
+        succeeded, detail = _chown(root, target_uid=uid, target_gid=gid)
+        if not succeeded:
+            rollback: list[dict[str, Any]] = []
+            if rollback_owner is not None:
+                rollback_uid, rollback_gid = rollback_owner
+                for _, changed_root in reversed(changed_roots):
+                    restored, rollback_detail = _chown(
+                        changed_root,
+                        target_uid=rollback_uid,
+                        target_gid=rollback_gid,
+                    )
+                    rollback_entry: dict[str, Any] = {
+                        "root": str(changed_root.resolve()),
+                        "status": "succeeded" if restored else "failed",
+                        "uid": rollback_uid,
+                        "gid": rollback_gid,
+                    }
+                    if not restored:
+                        rollback_entry["error"] = rollback_detail
+                    rollback.append(rollback_entry)
+            failure_detail = {
+                "failed_root": name,
+                "root": str(root.resolve()),
+                "target_uid": uid,
+                "target_gid": gid,
+                "error": detail,
+                "rollback": rollback,
+            }
+            logger.info(
+                "active_slot_uid_align_failed",
+                extra={
+                    "action": "active_slot_uid_align_failed",
+                    "status": "failed",
+                    "error_code": "active_slot_uid_align_failed",
+                    "detail": failure_detail,
+                },
+            )
             raise CandidatePathError(
                 "active_slot_uid_align_failed",
-                detail=f"{name}:{root}:{detail}",
+                detail=json.dumps(failure_detail, sort_keys=True),
             )
+        changed_roots.append((name, root))
 
 
 def restore_rw_mount_roots_for_host_worker(layout: ActiveSlotLayout) -> None:
@@ -807,7 +869,14 @@ def align_rw_mount_roots_for_agent_uid(
     uid: int = _AGENT_CONTAINER_UID,
     gid: int = _AGENT_CONTAINER_GID,
 ) -> None:
-    _docker_chown_rw_mount_roots(layout, uid=uid, gid=gid)
+    host_uid = os.getuid() if hasattr(os, "getuid") else _AGENT_CONTAINER_UID
+    host_gid = os.getgid() if hasattr(os, "getgid") else _AGENT_CONTAINER_GID
+    _docker_chown_rw_mount_roots(
+        layout,
+        uid=uid,
+        gid=gid,
+        rollback_owner=(host_uid, host_gid),
+    )
 
 
 def prepare_active_slot(

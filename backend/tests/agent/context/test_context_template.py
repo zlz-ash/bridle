@@ -8,11 +8,12 @@ import pytest
 from bridle.agent.context.template import ContextTemplateBuilder
 from bridle.agent.context.types import ContextPayload
 from bridle.agent.runtime.schemas import AgentContext
-from bridle.agent.tools.registry import AgentToolRegistry
+from bridle.agent.tools.catalog import BASE_TOOL_NAMES, TOOL_DEFINITIONS
 
 
 def _minimal_ctx(**overrides) -> AgentContext:
     base = {
+        "role": "executing",
         "instruction": "Implement feature X",
         "node": {"id": "n1", "title": "Node 1", "goal": "Do X"},
         "allowed_files": ["src/a.py"],
@@ -83,35 +84,12 @@ class TestContextTemplateBuilder:
         payload = json.loads(messages[1]["content"])
         assert payload["short_term_memory"] == []
 
-    def test_tool_context_default_not_empty(self) -> None:
+    def test_tool_context_default_empty_without_authorized_registry_snapshot(self) -> None:
         ctx = _minimal_ctx()
         builder = ContextTemplateBuilder(ctx)
         messages = builder.build_messages()
         payload = json.loads(messages[1]["content"])
-        assert len(payload["tool_context"]) == 3
-
-    def test_tool_context_default_has_minimal_descriptors(self) -> None:
-        ctx = _minimal_ctx()
-        builder = ContextTemplateBuilder(ctx)
-        payload = builder.build_payload()
-        assert [d["name"] for d in payload.tool_context] == [
-            "run_command",
-            "report_blocked",
-            "web_search",
-        ]
-
-    def test_tool_context_default_each_descriptor_has_required_fields(self) -> None:
-        ctx = _minimal_ctx()
-        builder = ContextTemplateBuilder(ctx)
-        payload = builder.build_payload()
-        for d in payload.tool_context:
-            assert "name" in d
-            assert "purpose" in d
-            assert "when_to_use" in d
-            assert "input_summary" in d
-            assert "output_summary" in d
-            assert "constraints" in d
-            assert "reserved" in d
+        assert payload["tool_context"] == []
 
     def test_tool_context_explicit_override_replaces_default(self) -> None:
         ctx = _minimal_ctx()
@@ -172,7 +150,7 @@ class TestContextTemplateBuilder:
         content = messages[0]["content"]
         assert "summary" in content
         assert "tests_to_run" in content
-        assert "file_patches" not in content
+        assert "file_patches" in content
 
 
 class TestContextTemplateBuilderWithMemory:
@@ -274,7 +252,7 @@ class TestContextTemplateBuilderLogEvents:
 
         caplog.set_level(logging.INFO, logger="bridle")
         ctx = _minimal_ctx()
-        descriptors = AgentToolRegistry.tool_descriptors()
+        descriptors = [definition.descriptor for definition in TOOL_DEFINITIONS[:2]]
         tool_dicts = [d.model_dump() for d in descriptors]
         builder = ContextTemplateBuilder(ctx, tool_context=tool_dicts, run_id="r1", node_id="n1")
         builder.build_messages()
@@ -284,7 +262,7 @@ class TestContextTemplateBuilderLogEvents:
         ]
         assert len(events) == 1
         detail = getattr(events[0], "detail", {})
-        assert detail.get("tool_count") == 3
+        assert detail.get("tool_count") == len(tool_dicts)
         assert "stdout" not in json.dumps(detail)
         assert "stderr" not in json.dumps(detail)
 
@@ -312,12 +290,8 @@ class TestContextTemplateBuilderLogEvents:
 
 
 class TestToolContextDisclosure:
-    def test_default_tool_context_has_three_entries(self) -> None:
-        descriptors = AgentToolRegistry.tool_descriptors()
-        assert len(descriptors) == 3
-
-    def test_each_descriptor_has_standard_fields(self) -> None:
-        descriptors = AgentToolRegistry.tool_descriptors()
+    def test_each_catalog_descriptor_has_standard_fields(self) -> None:
+        descriptors = [definition.descriptor for definition in TOOL_DEFINITIONS]
         for d in descriptors:
             assert d.name
             assert d.purpose
@@ -326,24 +300,11 @@ class TestToolContextDisclosure:
             assert d.output_summary
             assert d.constraints
 
-    def test_reserved_tool_not_in_deepseek_schema(self) -> None:
-        from bridle.agent.tools.deepseek_schema import V1_TOOL_NAMES
+    def test_base_tool_names_are_the_catalog_prefix(self) -> None:
+        assert tuple(definition.name for definition in TOOL_DEFINITIONS[:2]) == BASE_TOOL_NAMES
 
-        descriptors = AgentToolRegistry.tool_descriptors()
-        reserved = [d for d in descriptors if d.reserved]
-        deepseek_names = set(V1_TOOL_NAMES)
-        for r in reserved:
-            assert r.name not in deepseek_names
-
-    def test_non_reserved_tools_match_deepseek_schema(self) -> None:
-        from bridle.agent.tools.deepseek_schema import V1_TOOL_NAMES
-
-        descriptors = AgentToolRegistry.tool_descriptors()
-        non_reserved = {d.name for d in descriptors if not d.reserved}
-        assert non_reserved == set(V1_TOOL_NAMES)
-
-    def test_tool_context_does_not_leak_raw_results(self) -> None:
-        descriptors = AgentToolRegistry.tool_descriptors()
+    def test_catalog_descriptors_do_not_leak_raw_results(self) -> None:
+        descriptors = [definition.descriptor for definition in TOOL_DEFINITIONS]
         for d in descriptors:
             dumped = d.model_dump()
             assert "stdout" not in dumped
@@ -353,17 +314,16 @@ class TestToolContextDisclosure:
 
     def test_builder_with_tool_context_from_registry(self) -> None:
         ctx = _minimal_ctx()
-        descriptors = AgentToolRegistry.tool_descriptors()
+        descriptors = [definition.descriptor for definition in TOOL_DEFINITIONS[:2]]
         tool_dicts = [d.model_dump() for d in descriptors]
         builder = ContextTemplateBuilder(ctx, tool_context=tool_dicts)
         messages = builder.build_messages()
         payload = json.loads(messages[1]["content"])
-        assert len(payload["tool_context"]) == 3
+        assert len(payload["tool_context"]) == 2
         assert payload["tool_context"][0]["name"] == "run_command"
 
     def test_tool_context_is_minimal(self) -> None:
-        descriptors = AgentToolRegistry.tool_descriptors()
-        assert len(descriptors) == 3
+        assert BASE_TOOL_NAMES == ("run_command", "report_blocked")
 
     def test_system_message_contains_circuit_breaker_guidance(self) -> None:
         ctx = _minimal_ctx()

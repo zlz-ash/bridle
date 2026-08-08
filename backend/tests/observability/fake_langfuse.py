@@ -1,86 +1,118 @@
-"""Shared fakes for Langfuse v4 adapter tests."""
+"""Public Langfuse SDK v4 API fake used by observability tests."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 
-@dataclass
-class FakeObservation:
-    """Minimal v4 observation stub with explicit parent chaining."""
+def _event_value(event: Any, name: str) -> Any:
+    if isinstance(event, dict):
+        return event.get(name)
+    return getattr(event, name, None)
 
-    client: FakeLangfuse
-    name: str
-    as_type: str
-    metadata: dict[str, Any]
-    trace_id: str
-    parent: FakeObservation | None = None
-    id: str = field(default="")
-    update_calls: list[dict[str, Any]] = field(default_factory=list)
-    end_calls: list[dict[str, Any]] = field(default_factory=list)
-    event_calls: list[dict[str, Any]] = field(default_factory=list)
+
+def _body_value(body: Any, name: str) -> Any:
+    if isinstance(body, dict):
+        return body.get(name)
+    return getattr(body, name, None)
+
+
+class FakeIngestionApi:
+    def __init__(self, owner: FakeLangfuse) -> None:
+        self.owner = owner
+
+    def batch(self, *, batch: Iterable[Any], **_kwargs: Any) -> SimpleNamespace:
+        self.owner.batch_calls += 1
+        events = list(batch)
+        self.owner.batch_event_ids.append([str(_event_value(event, "id")) for event in events])
+        if self.owner.fail_batch:
+            raise RuntimeError("fake ingestion unavailable")
+        for event in events:
+            event_id = str(_event_value(event, "id"))
+            self.owner.remote_events.setdefault(event_id, event)
+        return SimpleNamespace(successes=[], errors=[])
+
+
+class FakeHealthApi:
+    def __init__(self, owner: FakeLangfuse) -> None:
+        self.owner = owner
+
+    def health(self, **_kwargs: Any) -> SimpleNamespace:
+        self.owner.health_calls += 1
+        if self.owner.fail_health:
+            raise RuntimeError("fake health unavailable")
+        return SimpleNamespace(status="OK", version="3-test")
+
+
+class FakeTraceApi:
+    def __init__(self, owner: FakeLangfuse) -> None:
+        self.owner = owner
+
+    def get(self, trace_id: str, **_kwargs: Any) -> SimpleNamespace:
+        self.owner.trace_get_calls.append(trace_id)
+        if self.owner.fail_query:
+            raise RuntimeError("fake trace query unavailable")
+        trace_events = [
+            event
+            for event in self.owner.remote_events.values()
+            if _body_value(_event_value(event, "body"), "id") == trace_id
+        ]
+        if not trace_events:
+            raise RuntimeError("trace not found")
+        return SimpleNamespace(id=trace_id)
+
+
+class FakeObservationsApi:
+    def __init__(self, owner: FakeLangfuse) -> None:
+        self.owner = owner
+
+    def get_many(self, *, trace_id: str, **_kwargs: Any) -> SimpleNamespace:
+        self.owner.observation_get_calls.append(trace_id)
+        if self.owner.fail_query:
+            raise RuntimeError("fake observation query unavailable")
+        by_body_id: dict[str, Any] = {}
+        for event in self.owner.remote_events.values():
+            body = _event_value(event, "body")
+            if str(_body_value(body, "trace_id") or "") != trace_id:
+                continue
+            body_id = str(_body_value(body, "id") or "")
+            if body_id:
+                by_body_id[body_id] = event
+        data: list[SimpleNamespace] = []
+        for body_id, event in by_body_id.items():
+            body = _event_value(event, "body")
+            parent_id = _body_value(body, "parent_observation_id")
+            if self.owner.corrupt_parent and parent_id is not None:
+                parent_id = "wrong-parent"
+            data.append(
+                SimpleNamespace(
+                    id=body_id,
+                    trace_id=trace_id,
+                    parent_observation_id=parent_id,
+                )
+            )
+        return SimpleNamespace(data=data, meta=SimpleNamespace(cursor=None))
+
+
+@dataclass
+class FakeApi:
+    owner: FakeLangfuse
+    ingestion: FakeIngestionApi = field(init=False)
+    health: FakeHealthApi = field(init=False)
+    trace: FakeTraceApi = field(init=False)
+    observations: FakeObservationsApi = field(init=False)
 
     def __post_init__(self) -> None:
-        if not self.id:
-            self.id = f"obs-{self.client.next_id()}"
-
-    def start_observation(
-        self,
-        *,
-        name: str,
-        as_type: str = "span",
-        input: Any | None = None,
-        output: Any | None = None,
-        metadata: dict[str, Any] | None = None,
-        model: str | None = None,
-        **kwargs: Any,
-    ) -> FakeObservation:
-        child = FakeObservation(
-            client=self.client,
-            name=name,
-            as_type=as_type,
-            metadata=dict(metadata or {}),
-            trace_id=self.trace_id,
-            parent=self,
-        )
-        self.client.child_starts.append(
-            {
-                "parent_id": self.id,
-                "child_id": child.id,
-                "as_type": as_type,
-                "name": name,
-                "metadata": dict(metadata or {}),
-                "model": model,
-                "input": input,
-                "output": output,
-                **kwargs,
-            }
-        )
-        self.client.observations.append(child)
-        return child
-
-    def update(self, **kwargs: Any) -> FakeObservation:
-        self.update_calls.append(dict(kwargs))
-        return self
-
-    def end(self, **kwargs: Any) -> FakeObservation:
-        self.end_calls.append(dict(kwargs))
-        return self
-
-    def create_event(self, **kwargs: Any) -> FakeObservation:
-        self.event_calls.append(dict(kwargs))
-        return FakeObservation(
-            client=self.client,
-            name=str(kwargs.get("name", "event")),
-            as_type="event",
-            metadata=dict(kwargs.get("metadata") or {}),
-            trace_id=self.trace_id,
-            parent=self,
-        )
+        self.ingestion = FakeIngestionApi(self.owner)
+        self.health = FakeHealthApi(self.owner)
+        self.trace = FakeTraceApi(self.owner)
+        self.observations = FakeObservationsApi(self.owner)
 
 
 class FakeLangfuse:
-    """Records root `start_observation` calls and supports static SDK probe."""
+    """Records only public API traffic and deduplicates ingestion event IDs."""
 
     __version__ = "4.7.1-test"
 
@@ -90,71 +122,36 @@ class FakeLangfuse:
         public_key: str = "",
         secret_key: str = "",
         host: str = "",
-        omit_methods: frozenset[str] | None = None,
-        omit_observation_methods: frozenset[str] | None = None,
+        fail_batch: bool = False,
+        fail_flush: bool = False,
+        fail_health: bool = False,
+        fail_query: bool = False,
+        corrupt_parent: bool = False,
+        omit_api: frozenset[str] | None = None,
         **_ignored: object,
     ) -> None:
         self.public_key = public_key
         self.secret_key = secret_key
         self.host = host
-        self.omit_methods = omit_methods or frozenset()
-        self.omit_observation_methods = omit_observation_methods or frozenset()
-        self.root_starts: list[dict[str, Any]] = []
-        self.child_starts: list[dict[str, Any]] = []
-        self.observations: list[FakeObservation] = []
+        self.fail_batch = fail_batch
+        self.fail_flush = fail_flush
+        self.fail_health = fail_health
+        self.fail_query = fail_query
+        self.corrupt_parent = corrupt_parent
+        self.batch_calls = 0
         self.flush_calls = 0
-        self._seq = 0
-        if "start_observation" in self.omit_methods:
-            object.__setattr__(self, "start_observation", None)
-        if "flush" in self.omit_methods:
-            object.__setattr__(self, "flush", None)
-
-    def next_id(self) -> int:
-        self._seq += 1
-        return self._seq
-
-    def start_observation(
-        self,
-        *,
-        as_type: str = "span",
-        name: str,
-        input: Any | None = None,
-        output: Any | None = None,
-        metadata: dict[str, Any] | None = None,
-        model: str | None = None,
-        **kwargs: Any,
-    ) -> FakeObservation:
-        if getattr(self, "start_observation", None) is None:
-            raise RuntimeError("start_observation unavailable on fake client")
-        trace_id = f"trace-{name}-{self.next_id()}"
-        obs = FakeObservation(
-            client=self,
-            name=name,
-            as_type=as_type,
-            metadata=dict(metadata or {}),
-            trace_id=trace_id,
-        )
-        if "update" in self.omit_observation_methods:
-            del obs.update  # type: ignore[attr-defined]
-        if "end" in self.omit_observation_methods:
-            del obs.end  # type: ignore[attr-defined]
-        if "start_observation" in self.omit_observation_methods:
-            del obs.start_observation  # type: ignore[attr-defined]
-        if "create_event" in self.omit_observation_methods:
-            del obs.create_event  # type: ignore[attr-defined]
-        self.root_starts.append(
-            {
-                "as_type": as_type,
-                "name": name,
-                "metadata": dict(metadata or {}),
-                "model": model,
-                "input": input,
-                "output": output,
-                **kwargs,
-            }
-        )
-        self.observations.append(obs)
-        return obs
+        self.health_calls = 0
+        self.trace_get_calls: list[str] = []
+        self.observation_get_calls: list[str] = []
+        self.batch_event_ids: list[list[str]] = []
+        self.remote_events: dict[str, Any] = {}
+        self.api = FakeApi(self)
+        for name in omit_api or frozenset():
+            target_name, method_name = name.split(".", 1)
+            target = getattr(self.api, target_name)
+            setattr(target, method_name, None)
 
     def flush(self) -> None:
         self.flush_calls += 1
+        if self.fail_flush:
+            raise RuntimeError("fake flush unavailable")

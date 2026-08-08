@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
-import { Badge } from '../ds';
+import { Badge, Button } from '../ds';
 import type { BadgeTone } from '../ds';
 import { Folder } from '../ds/Icons';
-import type { NodeRead, NodeStatus, NodeTestDetail, BlindSpot } from '../../api/types';
+import type {
+  BlindSpot,
+  ModuleCandidate,
+  ModuleInterfaceCandidate,
+  NodeRead,
+  NodeStatus,
+  NodeTestDetail,
+} from '../../api/types';
 
 export type InspectorTab = 'Node Info' | 'Files' | 'Issues';
 
@@ -19,6 +26,12 @@ export interface RightInspectorProps {
   sessionId?: string | null;
   blindSpots?: BlindSpot[];
   pendingArbitrationCount?: number;
+  moduleCandidates?: ModuleCandidate[];
+  moduleInterfaceCandidates?: ModuleInterfaceCandidate[];
+  candidateDecisionKey?: string | null;
+  candidateDecisionError?: string | null;
+  onModuleCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
+  onInterfaceCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
 }
 
 const MIN_W = 280;
@@ -291,10 +304,32 @@ function TabButton({
 function IssuesTab({
   blindSpots,
   pendingArbitrationCount,
+  moduleCandidates,
+  moduleInterfaceCandidates,
+  candidateDecisionKey,
+  candidateDecisionError,
+  onModuleCandidateDecision,
+  onInterfaceCandidateDecision,
 }: {
   blindSpots: BlindSpot[];
   pendingArbitrationCount: number;
+  moduleCandidates: ModuleCandidate[];
+  moduleInterfaceCandidates: ModuleInterfaceCandidate[];
+  candidateDecisionKey: string | null;
+  candidateDecisionError: string | null;
+  onModuleCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
+  onInterfaceCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
 }) {
+  const pendingModules = moduleCandidates.filter((candidate) => candidate.status === 'candidate');
+  const pendingInterfaces = moduleInterfaceCandidates.filter((candidate) => candidate.status === 'candidate');
+  const pendingCandidateCount = pendingModules.length + pendingInterfaces.length;
+  const candidateCard: CSSProperties = {
+    border: '1px solid var(--hairline)',
+    borderRadius: 8,
+    padding: '10px 12px',
+    fontSize: 12,
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {pendingArbitrationCount > 0 ? (
@@ -302,6 +337,90 @@ function IssuesTab({
           {pendingArbitrationCount} semantic annotation(s) awaiting arbitration
         </div>
       ) : null}
+      <div style={eyebrow('')}>AI candidates</div>
+      {candidateDecisionError ? (
+        <div style={{ color: 'var(--accent-copper)', fontSize: 12 }}>{candidateDecisionError}</div>
+      ) : null}
+      {pendingCandidateCount === 0 ? (
+        <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>No AI candidates awaiting a decision.</div>
+      ) : (
+        <>
+          {pendingModules.map((candidate) => {
+            const decisionKey = `module:${candidate.id}`;
+            const deciding = candidateDecisionKey === decisionKey;
+            return (
+              <div key={decisionKey} style={candidateCard}>
+                <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>{candidate.name}</div>
+                <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>
+                  Module · {Math.round(candidate.confidence * 100)}% confidence
+                </div>
+                {candidate.files?.length ? (
+                  <div style={{ color: 'var(--text-cream-2)', marginTop: 4 }}>
+                    {candidate.files.map((file) => file.file_path).join(', ')}
+                  </div>
+                ) : null}
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    aria-label="Confirm module candidate"
+                    disabled={candidateDecisionKey !== null}
+                    onClick={() => onModuleCandidateDecision?.(candidate.id, 'confirmed')}
+                  >
+                    {deciding ? 'Saving…' : 'Confirm'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Reject module candidate"
+                    disabled={candidateDecisionKey !== null}
+                    onClick={() => onModuleCandidateDecision?.(candidate.id, 'rejected')}
+                  >
+                    Reject
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+          {pendingInterfaces.map((candidate) => {
+            const decisionKey = `interface:${candidate.id}`;
+            const deciding = candidateDecisionKey === decisionKey;
+            return (
+              <div key={decisionKey} style={candidateCard}>
+                <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>{candidate.symbol}</div>
+                <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>
+                  Interface · {candidate.from_module} → {candidate.to_module} · {Math.round(candidate.confidence * 100)}% confidence
+                </div>
+                {Object.keys(candidate.signature).length > 0 ? (
+                  <div style={{ color: 'var(--text-cream-2)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
+                    {JSON.stringify(candidate.signature)}
+                  </div>
+                ) : null}
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    aria-label="Confirm interface candidate"
+                    disabled={candidateDecisionKey !== null}
+                    onClick={() => onInterfaceCandidateDecision?.(candidate.id, 'confirmed')}
+                  >
+                    {deciding ? 'Saving…' : 'Confirm'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Reject interface candidate"
+                    disabled={candidateDecisionKey !== null}
+                    onClick={() => onInterfaceCandidateDecision?.(candidate.id, 'rejected')}
+                  >
+                    Reject
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </>
+      )}
       <div style={eyebrow('')}>Open blind spots</div>
       {blindSpots.length === 0 ? (
         <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>No open blind spots.</div>
@@ -339,11 +458,29 @@ export function RightInspector({
   sessionId,
   blindSpots = [],
   pendingArbitrationCount = 0,
+  moduleCandidates = [],
+  moduleInterfaceCandidates = [],
+  candidateDecisionKey = null,
+  candidateDecisionError = null,
+  onModuleCandidateDecision,
+  onInterfaceCandidateDecision,
 }: RightInspectorProps) {
   const draggingRef = useRef(false);
   const [hoverHandle, setHoverHandle] = useState(false);
   const tone: BadgeTone = node ? STATUS_TONE[node.status] : 'idle';
   const label = node ? STATUS_LABEL[node.status] : '';
+  const issuesContent = (
+    <IssuesTab
+      blindSpots={blindSpots}
+      pendingArbitrationCount={pendingArbitrationCount}
+      moduleCandidates={moduleCandidates}
+      moduleInterfaceCandidates={moduleInterfaceCandidates}
+      candidateDecisionKey={candidateDecisionKey}
+      candidateDecisionError={candidateDecisionError}
+      onModuleCandidateDecision={onModuleCandidateDecision}
+      onInterfaceCandidateDecision={onInterfaceCandidateDecision}
+    />
+  );
 
   const handleDown = (e: ReactPointerEvent) => {
     e.preventDefault();
@@ -427,7 +564,7 @@ export function RightInspector({
         >
           {!node ? (
             tab === 'Issues' ? (
-              <IssuesTab blindSpots={blindSpots} pendingArbitrationCount={pendingArbitrationCount} />
+              issuesContent
             ) : tab === 'Node Info' ? (
               <div
                 style={{
@@ -526,7 +663,7 @@ export function RightInspector({
           ) : tab === 'Files' ? (
             <FilesTab node={node} />
           ) : (
-            <IssuesTab blindSpots={blindSpots} pendingArbitrationCount={pendingArbitrationCount} />
+            issuesContent
           )}
         </div>
       </div>

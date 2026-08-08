@@ -1,0 +1,32 @@
+{
+  "authorization_hash": "b6bf59f38849d0af02d7b58eeecd6075ac6019136dd4a460361d4c0a4ff38ac9",
+  "batch_id": "BATCH-REAL-API-FAIL-CLOSED-V1",
+  "catalog_hash": "4f0166f13c82bd8da5cab923ca6df8707e6e48d00893423fe89a757b46b8c86c",
+  "checkpoint": "7cf8133935829c3e12ef39ac8ff6bb7bf029b1a508e03de7f531cb7373ab77ee",
+  "command_bindings": {
+    "b01-app-isolation-tests": "df52f0dc47637fbf8c0e9f7da2fb73598361f682111e1475d640f7c6f804ef75",
+    "b01-container-tests": "d20469cf97d51175c860d407ab9e0516e572af1e3ebcb7e12537d8f7f6bf3352",
+    "b01-lint": "601021d9526732bb9d86359e92316d1ebed86eeacfb740490cecde1b94b26901",
+    "b01-package-tests": "4540079767897b582da36d076ab0a7ed5fe4649b29f5faf54ff664c53d6ae0e0",
+    "b01-provider-tests": "aeab5e0ec7dfd2c845ca788f0b96a1b1f0c78c35058701278bd042a61783f700",
+    "b01-wheel-boundary": "d602143598cf908895f4737a777daa7533e9d18e55906bf6c60d3c505e4eb05d"
+  },
+  "command_ids": [
+    "b01-app-isolation-tests",
+    "b01-container-tests",
+    "b01-lint",
+    "b01-package-tests",
+    "b01-provider-tests",
+    "b01-wheel-boundary"
+  ],
+  "confirmation_ref": "user-2026-07-23-start-all-complete-no-more-questions",
+  "created_at": "2026-07-30T00:00:46.398221+00:00",
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "4858774575d2503d3134bbd5a88dd3ebe9eca3d28095f0c0c4a7e6e622867862",
+  "kind": "full-scope-authorization",
+  "policy_hash": "c0b327e8db35ddc99eced158915227f21bb7e292286bfbbd9e2d53258926477b",
+  "receipt_path": ".ai-dev/approvals/full-scope/BATCH-REAL-API-FAIL-CLOSED-V1/b6bf59f38849d0af02d7b58eeecd6075ac6019136dd4a460361d4c0a4ff38ac9.json",
+  "schema_version": 1,
+  "status": "authorized",
+  "strict_incremental": true
+}

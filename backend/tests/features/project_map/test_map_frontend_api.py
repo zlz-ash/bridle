@@ -1,6 +1,7 @@
 """HTTP contracts for semantic map layers exposed to the frontend."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -20,9 +21,16 @@ async def test_code_entities_blind_spots_and_boundaries_endpoints(client, test_w
     (root / "pkg" / "tests" / "test_a.py").write_text("def test_a():\n    assert True\n", encoding="utf-8")
 
     project = (await client.post("/api/v1/projects/open", json={"path": str(root)})).json()
-    rescan = await client.post(f"/api/v1/projects/{project['id']}/rescan")
-    assert rescan.status_code == 200
-    assert rescan.json()["scan_status"] in {"ready", "needs_arbitration"}
+    started = await client.post(f"/api/v1/projects/{project['id']}/scan-jobs")
+    assert started.status_code == 202
+    job_id = started.json()["job_id"]
+    for _ in range(300):
+        scan = await client.get(f"/api/v1/projects/{project['id']}/scan-jobs/{job_id}")
+        if scan.json()["status"] in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.01)
+    assert scan.json()["status"] == "completed"
+    assert scan.json()["scan_status"] in {"ready", "needs_arbitration"}
 
     entities = await client.get(f"/api/v1/projects/{project['id']}/map/code-entities", params={"limit": 200})
     assert entities.status_code == 200
@@ -70,6 +78,6 @@ async def test_code_entities_blind_spots_and_boundaries_endpoints(client, test_w
     assert interfaces.status_code == 200
     assert "items" in interfaces.json()
 
-    mocks = await client.get(f"/api/v1/projects/{project['id']}/map/interface-mocks")
-    assert mocks.status_code == 200
-    assert "items" in mocks.json()
+    contracts = await client.get(f"/api/v1/projects/{project['id']}/map/interface-contracts")
+    assert contracts.status_code == 200
+    assert "items" in contracts.json()

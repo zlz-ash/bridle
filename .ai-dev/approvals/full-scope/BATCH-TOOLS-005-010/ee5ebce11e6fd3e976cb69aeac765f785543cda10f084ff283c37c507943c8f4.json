@@ -1,0 +1,22 @@
+{
+  "authorization_hash": "ee5ebce11e6fd3e976cb69aeac765f785543cda10f084ff283c37c507943c8f4",
+  "batch_id": "BATCH-TOOLS-005-010",
+  "catalog_hash": "f0a9efd6a834bdd28d82d7c37c8d7d2af9f9d0958b5a0019810300ab2f457cd1",
+  "checkpoint": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "command_bindings": {
+    "TOOLS005010-REGRESSION": "bbe57c107860e3bb2e741ac412451b0ff2ec30d8f8e6200c224410b9bc91b2cc"
+  },
+  "command_ids": [
+    "TOOLS005010-REGRESSION"
+  ],
+  "confirmation_ref": "ash-authorize-full-scope-20260717-tools-005-010",
+  "created_at": "2026-07-17T14:49:03.672632+00:00",
+  "head_sha": "19361014f695e7aa1e0ecbab38b20c4457ae53e9",
+  "impact_fingerprint": "af3d7eca0db2552985ed6ff4a566073a0b509086ed52fab4a55292a2c083eeff",
+  "kind": "full-scope-authorization",
+  "policy_hash": "8ff00000e0b66fa6d294ca45d35d99ae3aeae71a1eced08291070b210f7fc511",
+  "receipt_path": ".ai-dev/approvals/full-scope/BATCH-TOOLS-005-010/ee5ebce11e6fd3e976cb69aeac765f785543cda10f084ff283c37c507943c8f4.json",
+  "schema_version": 1,
+  "status": "authorized",
+  "strict_incremental": true
+}

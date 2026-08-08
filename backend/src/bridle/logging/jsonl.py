@@ -21,6 +21,7 @@ class JSONLFormatter(logging.Formatter):
         }
 
         for field in (
+            "app_instance_id",
             "task_id",
             "node_id",
             "plan_node_id",

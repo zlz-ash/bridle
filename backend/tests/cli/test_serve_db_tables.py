@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import warnings
-from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,7 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from bridle.cli import _run_asyncio_blocking, app
+from bridle.cli import _ensure_database_tables, _run_asyncio_blocking, app
+from bridle.config import WorkspaceConfig
 
 
 @pytest.fixture
@@ -28,27 +27,22 @@ def runner() -> CliRunner:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_serve_side_effects() -> Iterator[None]:
-    import bridle.config as cfg
-
-    os.environ.pop("BRIDLE_WORKSPACE", None)
-    cfg._global_config = None
-    yield
-    os.environ.pop("BRIDLE_WORKSPACE", None)
-    cfg._global_config = None
+def _isolate_workspace_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BRIDLE_WORKSPACE", raising=False)
 
 
 @contextmanager
 def _serve_context(*, create_all: MagicMock | None = None):
     create_all_mock = create_all if create_all is not None else MagicMock()
+    resources = MagicMock()
+    resources.engine = MagicMock()
+    resources.engine.dispose = AsyncMock()
     with (
         patch("bridle.features.workspace.git_initializer.GitWorkspaceInitializer", return_value=MagicMock()),
         patch("uvicorn.run"),
         patch("bridle.cli._load_env_files", return_value=[]),
-        patch("bridle.config.set_workspace"),
         patch("bridle.models", create=True),
-        patch("bridle.database._ensure_engine"),
-        patch("bridle.database._engine") as eng_patch,
+        patch("bridle.cli.create_database_resources", return_value=resources),
         patch("bridle.models.base.Base.metadata.create_all", create_all_mock),
     ):
         conn = MagicMock()
@@ -57,16 +51,22 @@ def _serve_context(*, create_all: MagicMock | None = None):
             if callable(fn):
                 fn(*args, **kwargs)
 
+        conn.exec_driver_sql = AsyncMock()
         conn.run_sync = AsyncMock(side_effect=_run_sync)
-        eng_patch.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
-        eng_patch.begin.return_value.__aexit__ = AsyncMock(return_value=False)
-        try:
-            yield create_all_mock
-        finally:
-            os.environ.pop("BRIDLE_WORKSPACE", None)
+        resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+        resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+        yield create_all_mock, resources
 
 
 class TestServeDbTables:
+    def test_cli_and_test_app_share_application_schema_entrypoint(self) -> None:
+        from bridle.cli import ensure_application_schema as cli_schema
+        from bridle.models.schema import ensure_application_schema
+        from tests.helpers.app_factory import ensure_application_schema as test_schema
+
+        assert cli_schema is ensure_application_schema
+        assert test_schema is ensure_application_schema
+
     def test_no_unawaited_coroutine_when_asyncio_run_is_noop(
         self,
         runner: CliRunner,
@@ -121,17 +121,15 @@ class TestServeDbTables:
         assert uvicorn_run.call_args.kwargs["reload"] is False
 
     @pytest.mark.asyncio
-    async def test_run_asyncio_blocking_with_running_event_loop(self) -> None:
-        import bridle.database as db_mod
-        from bridle.database import _ensure_engine
-        from bridle.models.base import Base
-
+    async def test_run_asyncio_blocking_with_running_event_loop(
+        self,
+        workspace: Path,
+    ) -> None:
         create_all = MagicMock()
-
-        async def _create_tables() -> None:
-            _ensure_engine()
-            async with db_mod._engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
+        resources = MagicMock()
+        resources.engine = MagicMock()
+        resources.engine.dispose = AsyncMock()
+        facade = MagicMock()
 
         conn = MagicMock()
 
@@ -139,20 +137,101 @@ class TestServeDbTables:
             if callable(fn):
                 fn(*args, **kwargs)
 
+        conn.exec_driver_sql = AsyncMock()
         conn.run_sync = AsyncMock(side_effect=_run_sync)
 
         with (
-            patch("bridle.database._ensure_engine"),
-            patch("bridle.database._engine") as eng_patch,
+            patch("bridle.cli.create_database_resources", return_value=resources),
+            patch("bridle.logging.facade.get_logging_facade", return_value=facade),
             patch("bridle.models.base.Base.metadata.create_all", create_all),
             warnings.catch_warnings(record=True) as caught,
         ):
             warnings.simplefilter("always", RuntimeWarning)
-            eng_patch.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
-            eng_patch.begin.return_value.__aexit__ = AsyncMock(return_value=False)
-            _run_asyncio_blocking(_create_tables)
+            resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+            resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+            config = WorkspaceConfig(workspace)
+            _run_asyncio_blocking(lambda: _ensure_database_tables(config))
 
         unawaited = [w for w in caught if "never awaited" in str(w.message)]
         assert unawaited == []
         create_all.assert_called_once()
+        resources.engine.dispose.assert_awaited_once()
+        assert [
+            call.args[:2]
+            for call in facade.info_event.call_args_list
+        ] == [
+            ("cli.database_bootstrap", "started"),
+            ("cli.database_bootstrap", "completed"),
+            ("cli.database_resources", "disposed"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_database_bootstrap_failure_is_logged_and_disposed(
+        self,
+        workspace: Path,
+    ) -> None:
+        resources = MagicMock()
+        resources.engine = MagicMock()
+        resources.engine.dispose = AsyncMock()
+        conn = MagicMock()
+        conn.exec_driver_sql = AsyncMock()
+        conn.run_sync = AsyncMock(side_effect=RuntimeError("create tables failed"))
+        resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+        resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+        facade = MagicMock()
+
+        with (
+            patch("bridle.cli.create_database_resources", return_value=resources),
+            patch("bridle.logging.facade.get_logging_facade", return_value=facade),
+            pytest.raises(RuntimeError, match="create tables failed"),
+        ):
+            await _ensure_database_tables(WorkspaceConfig(workspace))
+
+        facade.error_event.assert_called_once()
+        assert facade.error_event.call_args.args == (
+            "cli.database_bootstrap",
+            "failed",
+        )
+        assert (
+            facade.error_event.call_args.kwargs["error_code"]
+            == "database_bootstrap_failed"
+        )
+        resources.engine.dispose.assert_awaited_once()
+        assert facade.info_event.call_args.args == (
+            "cli.database_resources",
+            "disposed",
+        )
+
+    @pytest.mark.asyncio
+    async def test_database_dispose_failure_is_logged(
+        self,
+        workspace: Path,
+    ) -> None:
+        resources = MagicMock()
+        resources.engine = MagicMock()
+        resources.engine.dispose = AsyncMock(
+            side_effect=RuntimeError("dispose failed")
+        )
+        conn = MagicMock()
+        conn.exec_driver_sql = AsyncMock()
+        conn.run_sync = AsyncMock()
+        resources.engine.begin.return_value.__aenter__ = AsyncMock(return_value=conn)
+        resources.engine.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+        facade = MagicMock()
+
+        with (
+            patch("bridle.cli.create_database_resources", return_value=resources),
+            patch("bridle.logging.facade.get_logging_facade", return_value=facade),
+            pytest.raises(RuntimeError, match="dispose failed"),
+        ):
+            await _ensure_database_tables(WorkspaceConfig(workspace))
+
+        assert facade.error_event.call_args.args == (
+            "cli.database_resources",
+            "dispose_failed",
+        )
+        assert (
+            facade.error_event.call_args.kwargs["error_code"]
+            == "database_dispose_failed"
+        )
 

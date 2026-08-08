@@ -1,0 +1,27 @@
+{
+  "batch_id": "BATCH-REAL-API-FAIL-CLOSED-V1",
+  "blockers": [
+    {
+      "action": "request explicit authorization for exact full commands",
+      "category": "full-scope-authorization",
+      "code": "CROSS_DOMAIN_RISK",
+      "fixable": false,
+      "reasons": [
+        "high-risk-change:security",
+        "high-risk-change:test-collection",
+        "high-risk-change:workflow",
+        "workflow-or-test-rules-changed"
+      ]
+    }
+  ],
+  "checkpoint": "7cf8133935829c3e12ef39ac8ff6bb7bf029b1a508e03de7f531cb7373ab77ee",
+  "gate_hash": "e8b7cbd9951efa7f3989ac01ebb472b1b20bef2c783d0efc7079422c16985a19",
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "a4a8a6d8224a653853b4b914f03df81098dbe0fb15ec13e074a7046f90a30221",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "b2d5786cc647e65dde33f4953372a9218c66fe594a8677f4dddd6cb1ddab5717",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-REAL-API-FAIL-CLOSED-V1/e8b7cbd9951efa7f3989ac01ebb472b1b20bef2c783d0efc7079422c16985a19.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

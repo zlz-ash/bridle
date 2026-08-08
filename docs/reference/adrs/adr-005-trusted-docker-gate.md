@@ -1,70 +1,45 @@
-<!-- SCOPE: 使用受信任控制面验证不受信候选容器链与真实 Linux/Docker evidence 的决策记录。 -->
-<!-- DOC_KIND: record -->
+# ADR-005：受信 Docker 证据门禁
+
+<!-- DOC_KIND: decision -->
 <!-- DOC_ROLE: canonical -->
-<!-- READ_WHEN: 修改容器边界、CI harness、镜像摘要、隔离测试或 evidence 校验前阅读。 -->
-<!-- SKIP_WHEN: 只需要普通后端/前端测试命令时跳过。 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json -->
+<!-- PRIMARY_SOURCES: .github/workflows/container-docker-linux.yml, .github/workflows/container-contract.yml, scripts/ci, backend/src/bridle/agent/container, .ai-dev/ci/contracts/map-container-test-contract.json -->
 
-# ADR-005: 受信任 Docker 安全门禁
-
-## Quick Navigation
-
-| Field | Value |
-|---|---|
-| Status | Accepted |
-| Date | 2026-07-11 |
-| Decision | 使用受信任 base/default harness、候选 staging、镜像摘要、隔离 Docker 测试与 evidence 校验。 |
-| Current Workflow | [`.github/workflows/container-docker-linux.yml`](../../../.github/workflows/container-docker-linux.yml) |
-| Related | [Reference Hub](../README.md)、[基础设施](../../project/infrastructure.md)、[运行手册](../../project/runbook.md)、[测试指南](../guides/testing-strategy.md) |
-
-## Agent Entry
-
-| Signal | Guidance |
-|---|---|
-| Read When | 候选代码、trusted harness、Docker image、隔离或 evidence 契约变化。 |
-| Preserve | trusted controller 与 untrusted candidate 的边界，以及真实 Linux/Docker 证据链。 |
-| Current CI Fact | 当前仅登记容器 Linux workflow；地图 CI 尚未存在。 |
+**状态：** Accepted
+**最后更新：** 2026-08-04
 
 ## Context
 
-Bridle 能执行代理容器，而候选代码不能被允许定义、替换或伪造自己的安全判定。普通单元测试也不能证明真实 Docker daemon、镜像、容器隔离和 evidence 链按预期工作。
+候选代码是不受信输入，不能控制受信测试、Dockerfile、镜像身份、daemon 身份或最终 evidence 判定。平台无关单元测试能快速检查合同，但不能证明真实 Linux/Docker 隔离。
 
 ## Decision
 
-容器门禁由受信任控制面持有 base/default harness，将候选代码单独 staging，并绑定镜像摘要、隔离 Docker 测试与 evidence 校验。当前实现入口是 Linux GitHub Actions workflow `.github/workflows/container-docker-linux.yml`。
+- `container-contract.yml` 先执行受评审的平台无关容器合同用例。
+- `container-docker-linux.yml` 在 Linux runner 和真实 Docker daemon 上执行 trusted/candidate 分离、受保护 overlay、镜像 digest、sentinel/observer 与 evidence 验证。
+- 受信输入位于 `scripts/ci/protected` 和受控测试/验证代码；候选源码不能修改或替换它们。
+- 任一 identity、digest、required test、evidence link、清理结果缺失/重复/不匹配时 fail-closed。
+- 证据只保存稳定身份、哈希、状态、退出码、耗时和有界脱敏诊断，不保存密钥或完整对话。
 
-## Rationale
+## 与其他 workflow 的关系
 
-| Reason | Project fit |
-|---|---|
-| 信任边界明确 | 候选代码不能控制最终安全判定。 |
-| 真实运行证据 | Linux runner 与 Docker daemon 提供普通 mock 无法替代的隔离证据。 |
-| 可关联性 | 镜像摘要、候选 staging 与 evidence 可绑定同一次门禁运行。 |
-
-## Alternatives
-
-| Alternative | Trade-off |
-|---|---|
-| 只运行平台无关单元测试 | 反馈快，但不能证明真实 Docker 隔离与 evidence。 |
-| 允许候选代码携带门禁测试 | 灵活，但候选可以弱化、跳过或替换安全断言。 |
-| 仅人工检查 Docker 行为 | 能发现部分问题，但缺少确定性、重复性与不可变证据。 |
+仓库当前共有四条 workflow：Runtime 授权、Map 模块、容器合同和 Linux/Docker trusted gate。`project-map.yml` 与本 ADR 并列存在，使用同一个版本化 CI 契约验证器，但不属于 Docker 信任判定。workflow 文件存在只表示已配置，实际 GitHub/Docker 通过状态必须由对应运行记录证明。
 
 ## Consequences
 
-| Positive | Cost / obligation |
-|---|---|
-| 容器安全结论来自受信任 harness。 | 真实 Linux/Docker 门禁比普通测试更慢、环境要求更高。 |
-| evidence 与镜像/候选来源可关联。 | 摘要、staging 与证据缺失必须 fail closed。 |
-| 快速合同测试与真实门禁职责分离。 | 不能用普通测试通过替代 Docker 门禁通过。 |
+### Positive
 
-## Scope Boundary
+- 候选代码不能把自报结果冒充受信证据。
+- 快速合同测试与真实 Docker 安全测试分层，失败阶段清晰。
+- evidence 与具体 contract/candidate/image/daemon/test observation 绑定。
 
-容器门禁是当前已存在的 CI 能力。地图门禁的目标范围虽已确认为后端 project-map 与前端地图同步测试，但 workflow 尚未存在，不属于本 ADR 的当前实现事实。
+### Negative
 
-## Maintenance
+- trusted gate 需要 Linux 与 Docker，执行时间和维护成本高于普通 pytest。
+- 本地 Windows 通过不能替代真实 Docker 结论。
+- Docker/runner 升级可能使旧证据失效，需要重新验证。
 
-**Last Updated:** 2026-07-11
+## Verification
 
-**Update Triggers:** trusted harness、候选 staging、镜像摘要、Docker 隔离、evidence schema 或当前 workflow 变化。
-
-**Verification：** 对照 Context Store 的 `CI_CD_PIPELINE` 与容器测试描述；aggregate summary 明确本轮文档生成未运行产品测试或 CI。
+- 平台无关合同：运行 `.ai-dev` 契约的 `container-contract` gate。
+- 真实隔离：只接受 `container-docker-linux.yml` 的实际 Linux/Docker 运行结果。
+- 审查 workflow、protected assets、candidate staging 和 evidence validator 的路径边界。
+- `.ai-dev-runtime/ci/runs` 中的日志与运行产物必须保持有界并完成敏感信息脱敏。

@@ -13,12 +13,15 @@ import type {
   SemanticAnnotationPage,
   BlindSpotPage,
   BoundaryOverview,
-  InterfaceMockArtifactPage,
+  InterfaceContractArtifactPage,
+  MapScanJob,
   MapArbitrationPage,
   ModuleCandidate,
   ModuleCandidatePage,
   ModuleInterfaceCandidate,
   ModuleInterfaceCandidatePage,
+  Turn,
+  TurnSubmit,
 } from './types';
 
 export type HealthResponse = {
@@ -28,20 +31,42 @@ export type HealthResponse = {
   db: string;
   uptime_seconds: number;
   events_subscribers: number;
+  observability: {
+    mode: 'off' | 'local_langfuse';
+    status: 'off' | 'ready' | 'degraded';
+    pending_count: number;
+    last_error_code: string | null;
+  };
 };
 
 export const healthApi = {
   get: () => apiClient.get<HealthResponse>('/health').then((r) => r.data),
 };
 
+export type ProjectDirectoryPick =
+  | {
+      status: 'picked';
+      name: string;
+      path: string;
+    }
+  | {
+      status: 'cancelled';
+      name: null;
+      path: null;
+    };
+
 /** Project endpoints; path input exits as a persisted project record. */
 export const projectsApi = {
   list: () => apiClient.get<{ projects: ProjectRead[] }>('/projects').then((response) => response.data),
+  pickDirectory: () =>
+    apiClient
+      .post<ProjectDirectoryPick>('/projects/pick-directory', {}, { timeout: 0 })
+      .then((response) => response.data),
   open: (path: string) =>
     apiClient.post<ProjectRead>('/projects/open', { path }).then((response) => response.data),
 };
 
-/** Session endpoints; session/message inputs exit as persisted conversation state. */
+/** Session endpoints; writes accept a turn and all reads return persisted facts. */
 export const projectSessionsApi = {
   list: (projectId: string) =>
     apiClient.get<ProjectSession[]>('/sessions', { params: { project_id: projectId } })
@@ -57,8 +82,33 @@ export const projectSessionsApi = {
     }).then((response) => response.data),
   messages: (sessionId: string) =>
     apiClient.get<ChatMessage[]>(`/sessions/${sessionId}/messages`).then((response) => response.data),
-  sendMessage: (sessionId: string, content: string, nodeId?: string) =>
-    apiClient.post<ChatMessage>(`/sessions/${sessionId}/converse`, { content, node_id: nodeId })
+  submitTurn: (sessionId: string, input: TurnSubmit, signal?: AbortSignal) =>
+    apiClient.post<Turn>(`/sessions/${sessionId}/turns`, input, { signal })
+      .then((response) => response.data),
+  getTurn: (turnId: string, signal?: AbortSignal) =>
+    apiClient.get<Turn>(`/turns/${turnId}`, { signal }).then((response) => response.data),
+  listTurns: (sessionId: string, signal?: AbortSignal) =>
+    apiClient.get<Turn[]>(`/sessions/${sessionId}/turns`, { signal }).then((response) => response.data),
+  cancelTurn: (turnId: string, signal?: AbortSignal) =>
+    apiClient.post<Turn>(`/turns/${turnId}/cancel`, undefined, { signal })
+      .then((response) => response.data),
+};
+
+/** Persistent map-scan jobs; only explicit start/retry calls create work. */
+export const projectScanJobsApi = {
+  start: (projectId: string) =>
+    apiClient.post<MapScanJob>(`/projects/${projectId}/scan-jobs`).then((response) => response.data),
+  latest: (projectId: string, signal?: AbortSignal) =>
+    apiClient.get<MapScanJob | null>(`/projects/${projectId}/scan-jobs/latest`, { signal })
+      .then((response) => response.data),
+  get: (projectId: string, jobId: string, signal?: AbortSignal) =>
+    apiClient.get<MapScanJob>(`/projects/${projectId}/scan-jobs/${jobId}`, { signal })
+      .then((response) => response.data),
+  cancel: (projectId: string, jobId: string) =>
+    apiClient.post<MapScanJob>(`/projects/${projectId}/scan-jobs/${jobId}/cancel`)
+      .then((response) => response.data),
+  retry: (projectId: string, jobId: string) =>
+    apiClient.post<MapScanJob>(`/projects/${projectId}/scan-jobs/${jobId}/retry`)
       .then((response) => response.data),
 };
 
@@ -104,14 +154,6 @@ export const projectMapApi = {
     apiClient.get<BoundaryOverview>(`/projects/${projectId}/map/boundaries`, {
       params: { limit },
     }).then((response) => response.data),
-  refreshSemanticMap: (projectId: string) =>
-    apiClient.post<{
-      run_id: string;
-      status: string;
-      module_candidates: number;
-      module_interface_candidates: number;
-    }>(`/projects/${projectId}/map/semantic-map/refresh`)
-      .then((response) => response.data),
   moduleCandidates: (projectId: string, status?: ModuleCandidate['status'], includeFiles = true) =>
     apiClient.get<ModuleCandidatePage>(`/projects/${projectId}/map/module-candidates`, {
       params: { status, include_files: includeFiles },
@@ -134,8 +176,8 @@ export const projectMapApi = {
       `/projects/${projectId}/map/module-interface-candidates/${candidateId}/status`,
       { status, actor: 'human' },
     ).then((response) => response.data),
-  interfaceMocks: (projectId: string, status?: InterfaceMockArtifactPage['items'][number]['status']) =>
-    apiClient.get<InterfaceMockArtifactPage>(`/projects/${projectId}/map/interface-mocks`, {
+  interfaceContracts: (projectId: string, status?: InterfaceContractArtifactPage['items'][number]['status']) =>
+    apiClient.get<InterfaceContractArtifactPage>(`/projects/${projectId}/map/interface-contracts`, {
       params: { status },
     }).then((response) => response.data),
   arbitration: (projectId: string) =>

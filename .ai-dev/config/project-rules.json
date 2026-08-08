@@ -1,0 +1,36 @@
+{
+  "rules": [
+    {
+      "id": "tool-system-modification-workflow",
+      "paths": [
+        "backend/src/bridle/agent/container/**",
+        "backend/src/bridle/agent/runtime/**",
+        "backend/src/bridle/agent/tools/**",
+        "backend/src/bridle/features/project_map/**",
+        "backend/tests/agent/container/**",
+        "backend/tests/agent/runtime/**",
+        "backend/tests/agent/tools/**",
+        "backend/tests/features/project_map/**",
+        "backend/tests/helpers/**",
+        "backend/tests/unit/agent/**",
+        "plan.md"
+      ],
+      "required_tests": [
+        "backend/tests/agent/container/test_candidate_contract.py",
+        "backend/tests/agent/container/test_entrypoint.py",
+        "backend/tests/agent/container/test_test_backend.py",
+        "backend/tests/agent/runtime/test_runtime_e2e.py",
+        "backend/tests/agent/tools/test_access_request_flow.py",
+        "backend/tests/agent/tools/test_agent_tool_registry.py",
+        "backend/tests/agent/tools/test_executor.py",
+        "backend/tests/agent/tools/test_sandboxed_tool_executor.py",
+        "backend/tests/features/project_map/test_modify_loop.py",
+        "backend/tests/unit/agent/container/test_red_classification.py",
+        "backend/tests/unit/agent/container/test_test_contract.py",
+        "backend/tests/unit/agent/runtime/test_verification_orchestrator.py",
+        "backend/tests/unit/agent/test_modification_workflow.py"
+      ]
+    }
+  ],
+  "schema_version": 2
+}

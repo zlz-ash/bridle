@@ -5,108 +5,150 @@ import asyncio
 import copy
 import hashlib
 import json
-import os
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
+
+from pydantic import TypeAdapter, ValidationError
+from pydantic_core import to_jsonable_python
 
 from bridle.agent.context.template import ContextTemplateBuilder
 from bridle.agent.memory.short_term_memory import ToolResultReceiptBuilder
-from bridle.agent.providers.deepseek_client import DeepSeekHttpError
-from bridle.agent.runtime.schemas import AgentContext, AgentProposalSchema
+from bridle.agent.providers.errors import UpstreamProviderError
+from bridle.agent.runtime.schemas import (
+    AgentContext,
+    AgentProposalSchema,
+    ExecutingProposalSchema,
+    MappingProposalSchema,
+    PlanningProposalSchema,
+    RuntimeRoleLiteral,
+    SidecarProposalSchema,
+)
 from bridle.agent.tools.budget import ToolBudgetLimits, ToolBudgetTracker, summarize_tool_args
-from bridle.agent.tools.deepseek_schema import build_deepseek_tools
+from bridle.agent.tools.catalog import ToolDefinition, build_openai_function_tools
 from bridle.agent.tools.proposal_path_validator import ProposalPathValidator
-from bridle.agent.tools.proposal_test_validator import validate_proposal_tests_to_run
+from bridle.agent.tools.proposal_test_validator import (
+    ProviderToolReceipt,
+    normalize_tool_command,
+    validate_execution_evidence,
+    validate_proposal_tests_to_run,
+)
 from bridle.agent.tools.registry import AgentToolRegistry
 from bridle.logging.jsonl import log_event
 from bridle.observability import get_observability
 from bridle.observability.schema import PromptLineage
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_PROPOSAL_ADAPTER = TypeAdapter(AgentProposalSchema)
+
+_REPEATED_TOOL_RESULT_LIMIT = 3
+_VOLATILE_TOOL_RESULT_FIELDS = frozenset({
+    "duration",
+    "duration_ms",
+    "elapsed_ms",
+    "latency_ms",
+    "timestamp",
+    "created_at",
+    "updated_at",
+    "started_at",
+    "finished_at",
+    "attempt",
+    "attempts",
+    "attempt_id",
+    "request_id",
+    "trace_id",
+    "span_id",
+    "tool_call_id",
+    "container_id",
+    "nonce",
+    "consecutive_failures",
+    "last_error_code",
+    "last_retryable",
+})
 
 
-class ToolCallTracker:
+def _normalize_semantic_result(
+    value: Any,
+    *,
+    volatile_fields: frozenset[str],
+) -> Any:
+    if isinstance(value, dict):
+        return {
+            str(key): _normalize_semantic_result(item, volatile_fields=volatile_fields)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+            if str(key).casefold() not in volatile_fields
+        }
+    if isinstance(value, list):
+        return [
+            _normalize_semantic_result(item, volatile_fields=volatile_fields)
+            for item in value
+        ]
+    if isinstance(value, str):
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+    return value
+
+
+def _semantic_result_digest(
+    tool_name: str,
+    result: Any,
+    *,
+    extra_volatile_fields: tuple[str, ...] = (),
+) -> str:
+    json_value = to_jsonable_python(result)
+    volatile_fields = _VOLATILE_TOOL_RESULT_FIELDS.union(
+        field.casefold() for field in extra_volatile_fields
+    )
+    semantic_result = _normalize_semantic_result(
+        json_value,
+        volatile_fields=volatile_fields,
+    )
+    canonical_result = json.dumps(
+        semantic_result,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    digest_input = tool_name.encode("utf-8") + b"\0" + canonical_result
+    return hashlib.sha256(digest_input).hexdigest()
+
+
+@dataclass(frozen=True)
+class SemanticToolResultObservation:
+    digest: str
+    streak: int
+    repeated: bool
+
+
+class SemanticToolResultTracker:
     def __init__(self) -> None:
-        self._states: dict[str, dict[str, Any]] = {}
-        self._non_retryable_max = int(os.environ.get("BRIDLE_CIRCUIT_NON_RETRYABLE_MAX", "1"))
-        self._retryable_max = int(os.environ.get("BRIDLE_CIRCUIT_RETRYABLE_MAX", "2"))
-        self._timeout_max = int(os.environ.get("BRIDLE_CIRCUIT_TIMEOUT_MAX", "2"))
-        self._test_command_max = int(os.environ.get("BRIDLE_CIRCUIT_TEST_COMMAND_MAX", "5"))
+        self._last_digest: str | None = None
+        self._streak = 0
 
-    def _key(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        args_json = json.dumps(arguments, sort_keys=True, default=str)
-        args_hash = hashlib.sha256(args_json.encode()).hexdigest()[:8]
-        return f"{tool_name}:{args_hash}"
-
-    def record_result(self, tool_name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
-        k = self._key(tool_name, arguments)
-        if k not in self._states:
-            self._states[k] = {
-                "attempts": 0,
-                "consecutive_failures": 0,
-                "last_error_code": None,
-                "last_retryable": None,
-            }
-        state = self._states[k]
-        state["attempts"] += 1
-        if result.get("status") == "failed":
-            state["consecutive_failures"] += 1
-            state["last_error_code"] = result.get("error_code")
-            state["last_retryable"] = result.get("retryable", False)
+    def record_result(
+        self,
+        tool_name: str,
+        result: Any,
+        *,
+        extra_volatile_fields: tuple[str, ...] = (),
+    ) -> SemanticToolResultObservation:
+        digest = _semantic_result_digest(
+            tool_name,
+            result,
+            extra_volatile_fields=extra_volatile_fields,
+        )
+        if digest == self._last_digest:
+            self._streak += 1
         else:
-            state["consecutive_failures"] = 0
-            state["last_error_code"] = None
-            state["last_retryable"] = None
-
-    def should_circuit_open(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
-        k = self._key(tool_name, arguments)
-        state = self._states.get(k)
-        if state is None:
-            return None
-        if state["consecutive_failures"] == 0:
-            return None
-        last_retryable = state.get("last_retryable", False)
-        last_error_code = state.get("last_error_code", "")
-        timeout_errors = {"TestCommandTimeout", "WebSearchTimeout"}
-        if tool_name == "run_command" and last_retryable:
-            max_failures = self._test_command_max
-        elif last_error_code in timeout_errors:
-            max_failures = self._timeout_max
-        elif last_retryable:
-            max_failures = self._retryable_max
-        else:
-            max_failures = self._non_retryable_max
-        if state["consecutive_failures"] >= max_failures:
-            return {
-                "status": "failed",
-                "error_code": "tool_circuit_open",
-                "message": (
-                    f"Tool '{tool_name}' circuit breaker opened after "
-                    f"{state['consecutive_failures']} consecutive failures. "
-                    f"Change arguments, try a different tool, or report_blocked."
-                ),
-                "category": "circuit_breaker",
-                "retryable": False,
-                "attempts": state["attempts"],
-                "consecutive_failures": state["consecutive_failures"],
-                "next_action": "change_arguments_or_report_blocked",
-            }
-        return None
-
-    def get_state(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
-        k = self._key(tool_name, arguments)
-        return self._states.get(k)
-
-    def enrich_result(self, tool_name: str, arguments: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-        state = self.get_state(tool_name, arguments)
-        if state is None:
-            return result
-        result["attempts"] = state["attempts"]
-        result["consecutive_failures"] = state["consecutive_failures"]
-        result["last_error_code"] = state["last_error_code"]
-        result["last_retryable"] = state["last_retryable"]
-        return result
+            self._last_digest = digest
+            self._streak = 1
+        return SemanticToolResultObservation(
+            digest=digest,
+            streak=self._streak,
+            repeated=self._streak >= _REPEATED_TOOL_RESULT_LIMIT,
+        )
 
 
 class DeepSeekProviderError(Exception):
@@ -314,13 +356,14 @@ class DeepSeekAgentProvider:
         run_id: str | None = None,
         node_id: str | None = None,
     ) -> None:
+        if strict_tools:
+            raise DeepSeekProviderError("deepseek_strict_tools_disabled")
         self._client = client
         self._model = model
         self._budget_limits = ToolBudgetLimits(
             max_wall_seconds=max(1.0, float(max_wall_seconds)),
         )
         self._registry = registry
-        self._strict_tools = strict_tools
         self._timeout_seconds = timeout_seconds
         self._run_id = run_id
         self._node_id = node_id
@@ -404,25 +447,14 @@ class DeepSeekAgentProvider:
         if registry is None:
             raise DeepSeekProviderError("tool_registry_required")
         policy = registry._policy  # noqa: SLF001 -worker-built registry shares policy
-        tool_descriptors = registry.available_tool_descriptors()
-        tool_context = [d.model_dump() for d in tool_descriptors]
         child_agent_results = (
             context.tool_capabilities.get("child_agent_results", [])
             if context.tool_capabilities
             else []
         )
-        builder = ContextTemplateBuilder(
-            context,
-            tool_context=tool_context,
-            child_agent_results=child_agent_results,
-            run_id=self._run_id,
-            node_id=self._node_id,
-        )
-        messages = builder.build_messages()
-        tools = build_deepseek_tools(
-            strict=self._strict_tools,
-            enabled_names={descriptor.name for descriptor in tool_descriptors},
-        )
+        messages: list[dict[str, Any]] = []
+        invocation_id, provider_generation = _provider_invocation_identity(context)
+        tool_receipts: list[ProviderToolReceipt] = []
 
         log_event(
             "deepseek_request_started",
@@ -435,9 +467,11 @@ class DeepSeekAgentProvider:
         wall_deadline = (
             asyncio.get_running_loop().time() + self._budget_limits.max_wall_seconds
         )
-        tracker = ToolCallTracker()
+        tracker = SemanticToolResultTracker()
         budget_tracker = ToolBudgetTracker(self._budget_limits, start_time=start)
         consumed_tool_message_ids: set[int] = set()
+        resource_attempts = 0
+        resource_request_id = uuid4().hex
 
         async def await_with_wall_deadline(awaitable: Any) -> Any:
             wall_timeout = asyncio.timeout_at(wall_deadline)
@@ -466,13 +500,36 @@ class DeepSeekAgentProvider:
                     )
                 budget_tracker.begin_round()
 
-                request_messages = copy.deepcopy(messages)
+                definitions: tuple[ToolDefinition, ...] = tuple(
+                    registry.available_tool_definitions()
+                )
+                tool_context = [
+                    definition.descriptor.model_dump()
+                    for definition in definitions
+                ]
+                builder = ContextTemplateBuilder(
+                    context,
+                    tool_context=tool_context,
+                    child_agent_results=child_agent_results,
+                    run_id=self._run_id,
+                    node_id=self._node_id,
+                )
+                tools = build_openai_function_tools(definitions)
+                request_messages = copy.deepcopy([
+                    *builder.build_messages(),
+                    *messages,
+                ])
                 response = await await_with_wall_deadline(
                     self._client.chat_completion(
                         messages=request_messages,
                         model=self._model,
                         tools=tools,
                         timeout_seconds=self._timeout_seconds,
+                        response_format=(
+                            {"type": "json_object"}
+                            if context.role == "mapping"
+                            else None
+                        ),
                     )
                 )
                 duration_ms = int((time.monotonic() - start) * 1000)
@@ -484,6 +541,36 @@ class DeepSeekAgentProvider:
                     run_id=policy.run_id,
                     node_id=policy.node_id,
                 )
+                choice = (response.get("choices") or [{}])[0]
+                finish_reason = choice.get("finish_reason")
+                if finish_reason == "insufficient_system_resource":
+                    resource_attempts += 1
+                    log_event(
+                        "deepseek_resource_retry",
+                        "failed",
+                        run_id=policy.run_id,
+                        node_id=policy.node_id,
+                        detail={
+                            "provider": self.name,
+                            "error_code": "insufficient_system_resource",
+                            "attempt": resource_attempts,
+                            "retryable": True,
+                            "request_id": resource_request_id,
+                        },
+                    )
+                    if resource_attempts >= 3:
+                        raise UpstreamProviderError(
+                            provider=self.name,
+                            code="insufficient_system_resource",
+                            upstream_status=200,
+                            upstream_code="insufficient_system_resource",
+                            retryable=True,
+                            attempts=resource_attempts,
+                            request_id=resource_request_id,
+                            interruption_state="response_received",
+                        )
+                    await asyncio.sleep(0.25 * (2 ** (resource_attempts - 1)))
+                    continue
                 for prior in messages:
                     if prior.get("role") != "tool":
                         continue
@@ -510,9 +597,7 @@ class DeepSeekAgentProvider:
                         node_id=policy.node_id,
                         detail={"tool_call_id": call_id, "tool_name": prior.get("name")},
                     )
-                choice = (response.get("choices") or [{}])[0]
                 message = choice.get("message") or {}
-                finish_reason = choice.get("finish_reason")
                 tool_calls = message.get("tool_calls") or []
 
                 if tool_calls:
@@ -536,35 +621,83 @@ class DeepSeekAgentProvider:
                                 "invalid_tool_arguments",
                                 f"Cannot parse tool arguments: {exc}",
                             ) from exc
-                        circuit_result = tracker.should_circuit_open(tool_name, args)
-                        if circuit_result is not None:
-                            result = circuit_result
-                            log_event(
-                                "deepseek_tool_circuit_open",
-                                "failed",
-                                run_id=policy.run_id,
-                                node_id=policy.node_id,
-                                detail={
-                                    "tool_name": tool_name,
-                                    "attempts": circuit_result.get("attempts"),
-                                    "consecutive_failures": circuit_result.get("consecutive_failures"),
-                                },
+                        result = await await_with_wall_deadline(
+                            registry.execute(
+                                tool_name,
+                                args,
+                                tool_call_id=str(tc.get("id", "")),
                             )
-                        else:
-                            result = await await_with_wall_deadline(
-                                registry.execute(
-                                    tool_name,
-                                    args,
-                                    tool_call_id=str(tc.get("id", "")),
-                                )
+                        )
+                        tool_receipts.append(
+                            _build_tool_receipt(
+                                invocation_id=invocation_id,
+                                generation=provider_generation,
+                                tool_call_id=str(tc.get("id", "")),
+                                tool_name=str(tool_name),
+                                arguments=args,
+                                result=result,
                             )
-                            tracker.record_result(tool_name, args, result)
-                            result = tracker.enrich_result(tool_name, args, result)
-                            budget_tracker.note_tool_result(tool_name, result)
+                        )
+                        budget_tracker.note_tool_result(tool_name, result)
                         budget_tracker.record_tool_call(
                             tool_name=tool_name,
                             args_summary=summarize_tool_args(args),
                         )
+                        definition = next(
+                            (
+                                item
+                                for item in definitions
+                                if item.name == tool_name
+                            ),
+                            None,
+                        )
+                        extra_volatile_fields = tuple(
+                            getattr(definition, "volatile_result_fields", ())
+                        )
+                        observation = tracker.record_result(
+                            tool_name,
+                            result,
+                            extra_volatile_fields=extra_volatile_fields,
+                        )
+                        if observation.repeated:
+                            duration_ms = int((time.monotonic() - start) * 1000)
+                            log_event(
+                                "deepseek_repeated_tool_result",
+                                "blocked",
+                                run_id=policy.run_id,
+                                node_id=policy.node_id,
+                                duration_ms=duration_ms,
+                                detail={
+                                    "provider": self.name,
+                                    "model": self._model,
+                                    "tool_name": tool_name,
+                                    "streak": observation.streak,
+                                    "reason": "repeated_tool_result",
+                                    "digest": observation.digest,
+                                },
+                            )
+                            proposal = _blocked_proposal_for_role(
+                                context.role,
+                                reason="repeated_tool_result",
+                                summary=(
+                                    "Tool execution stopped because the same semantic "
+                                    "result repeated three times."
+                                ),
+                            )
+                            log_event(
+                                "deepseek_request_completed",
+                                "blocked",
+                                run_id=policy.run_id,
+                                node_id=policy.node_id,
+                                duration_ms=duration_ms,
+                                detail={
+                                    "provider": self.name,
+                                    "model": self._model,
+                                    "terminal_status": "blocked",
+                                    "reason": "repeated_tool_result",
+                                },
+                            )
+                            return proposal
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.get("id"),
@@ -585,9 +718,10 @@ class DeepSeekAgentProvider:
                         messages.append({
                             "role": "user",
                             "content": (
-                                "Your terminal response is invalid. Return one JSON object with "
-                                "terminal_status set to completed or blocked, a reason string, "
-                                "a non-empty summary, file_patches, and tests_to_run. "
+                                f"Your terminal response is invalid for role {context.role}. "
+                                "Return one JSON object that exactly matches the role-specific "
+                                "schema in the system message, with terminal_status set to "
+                                "completed or blocked. "
                                 f"Validation error: {exc}"
                             ),
                         })
@@ -596,10 +730,21 @@ class DeepSeekAgentProvider:
                             "completed",
                             run_id=policy.run_id,
                             node_id=policy.node_id,
-                            detail={"error_code": exc.error_code},
+                            detail={
+                                "error_code": exc.error_code,
+                                "finish_reason": finish_reason,
+                                **exc.response_debug,
+                            },
                         )
                         continue
-                    _validate_proposal(proposal, context, model_content=content_str)
+                    _validate_proposal(
+                        proposal,
+                        context,
+                        tool_receipts=tool_receipts,
+                        invocation_id=invocation_id,
+                        generation=provider_generation,
+                        model_content=content_str,
+                    )
                     duration_ms = int((time.monotonic() - start) * 1000)
                     log_event(
                         "deepseek_final_proposal_parsed",
@@ -632,9 +777,9 @@ class DeepSeekAgentProvider:
                 messages.append({
                     "role": "user",
                     "content": (
-                        "Your terminal response is empty. Return one JSON object with "
-                        "terminal_status set to completed or blocked, a reason string, "
-                        "a non-empty summary, file_patches, and tests_to_run."
+                        f"Your terminal response is empty for role {context.role}. Return one "
+                        "JSON object that exactly matches the role-specific schema in the "
+                        "system message, with terminal_status set to completed or blocked."
                     ),
                 })
                 log_event(
@@ -676,9 +821,8 @@ class DeepSeekAgentProvider:
                 },
             )
             raise
-        except DeepSeekHttpError as exc:
+        except UpstreamProviderError as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
-            code = _map_http_error(exc.status_code)
             log_event(
                 "deepseek_request_failed",
                 "failed",
@@ -688,11 +832,14 @@ class DeepSeekAgentProvider:
                 detail={
                     "provider": self.name,
                     "model": self._model,
-                    "error_code": code,
-                    "http_status": exc.status_code,
+                    "error_code": exc.code,
+                    "http_status": exc.upstream_status,
+                    "attempts": exc.attempts,
+                    "request_id": exc.request_id,
+                    "retryable": exc.retryable,
                 },
             )
-            raise DeepSeekProviderError(code, exc.body[:500]) from exc
+            raise
         except TimeoutError as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
             log_event(
@@ -764,7 +911,25 @@ def parse_proposal_content(content: str) -> AgentProposalSchema:
             model_final_response_preview=preview_model_response(content),
         ) from exc
     try:
-        return AgentProposalSchema.model_validate(data)
+        return _PROPOSAL_ADAPTER.validate_python(data)
+    except ValidationError as exc:
+        validation_errors = [
+            {
+                "location": list(error.get("loc", ())),
+                "type": str(error.get("type", "validation_error")),
+            }
+            for error in exc.errors(
+                include_url=False,
+                include_context=False,
+                include_input=False,
+            )[:20]
+        ]
+        raise DeepSeekProviderError(
+            "invalid_agent_proposal",
+            str(exc),
+            model_final_response_preview=preview_model_response(content),
+            response_debug={"validation_errors": validation_errors},
+        ) from exc
     except Exception as exc:
         raise DeepSeekProviderError(
             "invalid_agent_proposal",
@@ -777,9 +942,34 @@ def _validate_proposal(
     proposal: AgentProposalSchema,
     context: AgentContext,
     *,
+    tool_receipts: list[ProviderToolReceipt],
+    invocation_id: str,
+    generation: int,
     model_content: str = "",
 ) -> None:
     preview = preview_model_response(model_content) if model_content else ""
+    snap = context.tool_capabilities.get("sandbox", {}) if context.tool_capabilities else {}
+    if proposal.role != context.role:
+        log_event(
+            "provider.role_output_rejected",
+            "failed",
+            run_id=str(snap.get("run_id")) if snap.get("run_id") is not None else None,
+            node_id=str(snap.get("node_id")) if snap.get("node_id") is not None else None,
+            detail={
+                "error_code": "invalid_agent_proposal",
+                "expected_role": context.role,
+                "actual_role": proposal.role,
+            },
+        )
+        raise DeepSeekProviderError(
+            "invalid_agent_proposal",
+            f"Proposal role {proposal.role!r} does not match context role {context.role!r}",
+            model_final_response_preview=preview,
+        )
+
+    if not isinstance(proposal, ExecutingProposalSchema):
+        return
+
     file_patches = [fp.model_dump() for fp in proposal.file_patches]
     path_errors = ProposalPathValidator.validate(file_patches, context.allowed_files)
     if path_errors:
@@ -789,7 +979,6 @@ def _validate_proposal(
             model_final_response_preview=preview,
         )
 
-    snap = context.tool_capabilities.get("sandbox", {}) if context.tool_capabilities else {}
     cmd_errors = validate_proposal_tests_to_run(proposal, snap, context.tests)
     if cmd_errors:
         raise DeepSeekProviderError(
@@ -798,15 +987,126 @@ def _validate_proposal(
             model_final_response_preview=preview,
         )
 
+    evidence_errors = validate_execution_evidence(
+        proposal,
+        tool_receipts,
+        invocation_id=invocation_id,
+        generation=generation,
+    )
+    if evidence_errors:
+        log_event(
+            "provider.execution_evidence_rejected",
+            "failed",
+            run_id=str(snap.get("run_id")) if snap.get("run_id") is not None else None,
+            node_id=str(snap.get("node_id")) if snap.get("node_id") is not None else None,
+            detail={
+                "error_code": "invalid_agent_proposal",
+                "error_count": len(evidence_errors),
+                "generation": generation,
+            },
+        )
+        raise DeepSeekProviderError(
+            "invalid_agent_proposal",
+            "; ".join(evidence_errors),
+            model_final_response_preview=preview,
+        )
 
-def _map_http_error(status_code: int) -> str:
-    if status_code in (401, 403):
-        return "deepseek_auth_error"
-    if status_code == 429:
-        return "deepseek_rate_limited"
-    if status_code >= 500:
-        return "deepseek_server_error"
-    if status_code == 408:
-        return "deepseek_timeout"
-    return "deepseek_request_error"
+
+def _provider_invocation_identity(context: AgentContext) -> tuple[str, int]:
+    sandbox = context.tool_capabilities.get("sandbox", {}) if context.tool_capabilities else {}
+    raw_identity = next(
+        (
+            sandbox.get(key)
+            for key in (
+                "provider_invocation_id",
+                "attempt_id",
+                "parent_turn_id",
+                "turn_id",
+                "run_id",
+            )
+            if sandbox.get(key) is not None
+        ),
+        "unknown",
+    )
+    raw_generation = sandbox.get(
+        "provider_generation",
+        sandbox.get("generation", 0),
+    )
+    try:
+        generation = int(raw_generation)
+    except (TypeError, ValueError):
+        generation = 0
+    return str(raw_identity), generation
+
+
+def _build_tool_receipt(
+    *,
+    invocation_id: str,
+    generation: int,
+    tool_call_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: dict[str, Any],
+) -> ProviderToolReceipt:
+    raw_exit_code = result.get("exit_code")
+    exit_code = (
+        int(raw_exit_code)
+        if isinstance(raw_exit_code, int) and not isinstance(raw_exit_code, bool)
+        else None
+    )
+    return ProviderToolReceipt(
+        invocation_id=invocation_id,
+        generation=generation,
+        tool_call_id=tool_call_id.strip(),
+        tool_name=tool_name,
+        normalized_arguments=copy.deepcopy(arguments),
+        normalized_command=(
+            normalize_tool_command(arguments.get("command"))
+            if tool_name == "run_command" and "command" in arguments
+            else None
+        ),
+        result_status=str(result.get("status", "")),
+        exit_code=exit_code,
+    )
+
+
+def _blocked_proposal_for_role(
+    role: RuntimeRoleLiteral,
+    *,
+    reason: str,
+    summary: str,
+) -> AgentProposalSchema:
+    common = {
+        "terminal_status": "blocked",
+        "reason": reason,
+        "summary": summary,
+    }
+    if role == "planning":
+        return PlanningProposalSchema(
+            role=role,
+            orchestration_summary=summary,
+            child_attempt_ids=[],
+            **common,
+        )
+    if role == "mapping":
+        return MappingProposalSchema(
+            role=role,
+            annotations=[],
+            evidence_refs=[],
+            **common,
+        )
+    if role == "executing":
+        return ExecutingProposalSchema(
+            role=role,
+            file_patches=[],
+            tests_to_run=[],
+            evidence_refs=[],
+            **common,
+        )
+    return SidecarProposalSchema(
+        role=role,
+        findings=[],
+        evidence_refs=[],
+        **common,
+    )
 

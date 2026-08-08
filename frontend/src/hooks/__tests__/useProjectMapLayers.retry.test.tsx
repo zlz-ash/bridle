@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProjectMapLayers } from '../useProjectMapLayers';
 import { projectMapApi } from '../../api/endpoints';
+import type { PlanMapOverview } from '../../api/types';
 import {
   clearMapSyncLogEvents,
   configureMapSyncLogSink,
@@ -26,7 +27,7 @@ vi.mock('../../api/endpoints', () => ({
   },
 }));
 
-const overviewPayload = (changeSeq: number, projectId = 'project-1') => ({
+const overviewPayload = (changeSeq: number, projectId = 'project-1'): PlanMapOverview => ({
   project_id: projectId,
   change_seq: changeSeq,
   scan_status: 'ready',

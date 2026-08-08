@@ -1,0 +1,14 @@
+{
+  "batch_id": "BATCH-REAL-API-FAIL-CLOSED-V1",
+  "blockers": [],
+  "checkpoint": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "gate_hash": "7b2f69715f2236092ffd5c581a5446a0454420768a3ee7550cd57cb6abece82c",
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "c1aaf9fe806b719243cd316b41f81837a02223b0694729fa11437609a305643a",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "f97e908c34f6714bc2f816b7cf1de69889eb17273c1acc56b470fe49dbc70f1a",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-REAL-API-FAIL-CLOSED-V1/7b2f69715f2236092ffd5c581a5446a0454420768a3ee7550cd57cb6abece82c.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "targeted"
+}

@@ -31,7 +31,7 @@ class ProjectMapService:
             )
         store = ProjectPlanStore(root, project_id=project.id)
         if not store.database_path.is_file():
-            store.initialize()
+            store.initialize(scan_if_created=False, resume_semantic=False)
         else:
             store.ensure_schema()
         return store

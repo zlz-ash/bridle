@@ -43,7 +43,7 @@ class ProjectService:
             record.last_opened_at = utc_now_naive()
 
         store = ProjectPlanStore(root, project_id=record.id)
-        initialized = store.initialize(scan_if_created=False)
+        initialized = store.initialize(scan_if_created=False, resume_semantic=False)
         ChangeOutbox(root, project_id=record.id)
         mailbox = PersistentMailbox(
             root / ".bridle" / "mail.db",
@@ -92,8 +92,8 @@ class ProjectService:
         ]
 
     @staticmethod
-    async def rescan_project(db: AsyncSession, project_id: str) -> dict:
-        """Rescan one registered project; DB/ID input exits as refreshed local code-map status."""
+    async def get_scan_target(db: AsyncSession, project_id: str) -> tuple[Path, str]:
+        """Resolve an available registered project for an explicit user scan request."""
         record = await ProjectService.get_record(db, project_id)
         root = Path(record.path)
         if not root.is_dir():
@@ -102,15 +102,7 @@ class ProjectService:
                 message="Project path is unavailable",
                 error_code="project_unavailable_read_only",
             )
-        store = ProjectPlanStore(root, project_id=record.id)
-        store.initialize()
-        result = store.rescan()
-        if result.get("scan_status") == "structure_ready":
-            readiness = store.run_semantic_scan()
-            result = {"project_id": record.id, **readiness, "entity_count": store._count("code_entities")}
-        else:
-            result = {"project_id": record.id, **result}
-        return result
+        return root.resolve(), record.id
 
     @staticmethod
     async def get_record(db: AsyncSession, project_id: str) -> ProjectRecord:

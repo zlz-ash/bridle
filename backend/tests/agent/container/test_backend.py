@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from bridle.agent.container import backend as backend_module
 from bridle.agent.container.active_slot import (
     active_slot_dir,
     prepare_active_slot,
@@ -41,12 +42,19 @@ from bridle.agent.container.container_control import (
 )
 from bridle.agent.container.runner import (
     ContainerResult,
-    FakeContainerRunner,
     LocalContainerRuntimeRunner,
 )
-from bridle.agent.container.test_backend import ModuleContainerTestBackend
+from bridle.agent.container.test_backend import ContainerProjectTestBackend
 from bridle.agent.container.test_command_compiler import TestCommandCompiler
 from bridle.agent.safety.sandbox_policy import SandboxPolicy
+from tests.helpers.container_runner import FakeContainerRunner
+
+IMAGE_ID = f"sha256:{'a' * 64}"
+
+
+@pytest.fixture(autouse=True)
+def _resolve_pinned_test_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backend_module, "resolve_image_identity", lambda _image: IMAGE_ID)
 
 
 class StructuredLockRunner(FakeContainerRunner):
@@ -67,7 +75,7 @@ class StructuredLockRunner(FakeContainerRunner):
     ) -> ContainerResult:
         env = environment or {}
         run_id = env.get("BRIDLE_RUN_ID", "run-unknown")
-        request, current = self._load(container_id)
+        request, current = self._load(container_id, operation="exec")
         candidate_rel = env.get("BRIDLE_CANDIDATE_REL", "")
         if not candidate_rel and request.module_mount_root:
             lease_path = Path(request.module_mount_root) / "diagnostics" / ".lease.json"
@@ -187,7 +195,7 @@ def _layout_module(test_workspace: Path, module_id: str = "iso-mod") -> Path:
 def _candidate(module_root: Path, candidate_id: str) -> tuple[str, Path]:
     rel = f"candidates/{candidate_id}"
     root = module_root / rel
-    for sub in ("project", "baseline", "output", "diagnostics", "mocks"):
+    for sub in ("project", "baseline", "output", "diagnostics", "contracts"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     return rel, root
 
@@ -210,6 +218,19 @@ def test_cannot_touch_sibling():
         assert not target.exists(), f"unexpected sibling visibility: {{target}}"
 '''
     (tests / "test_evil.py").write_text(script.strip() + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("owner_namespace", ["", " ", "\t"])
+def test_backend_rejects_blank_owner_namespace(
+    test_workspace: Path,
+    owner_namespace: str,
+) -> None:
+    with pytest.raises(ValueError, match="container_owner_namespace_required"):
+        AgentContainerBackend(
+            test_workspace,
+            owner_namespace=owner_namespace,
+            runner=FakeContainerRunner(workspace_root=test_workspace),
+        )
 
 
 class TestActiveSlotIsolation:
@@ -255,7 +276,11 @@ class TestActiveSlotIsolation:
         assert not any(slot.project.rglob("secret.txt"))
 
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         result = backend.run_tests_in_candidate(
             candidate_root=cand_a,
             module_root=module_root,
@@ -302,7 +327,11 @@ class TestActiveSlotIsolation:
             "def test_ok(): assert True\n", encoding="utf-8"
         )
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         backend.run_tests_in_candidate(
             candidate_root=cand,
             module_root=module_root,
@@ -321,7 +350,7 @@ class TestActiveSlotIsolation:
         by_target = {m.target: m for m in request.mounts}
         assert by_target["/workspace/project"].readonly is False
         assert by_target["/workspace/baseline"].readonly is True
-        assert by_target["/workspace/mocks"].readonly is True
+        assert by_target["/workspace/contracts"].readonly is True
         assert len(request.mounts) == 5
 
 
@@ -355,7 +384,7 @@ def _minimal_pytest_candidate(
                 "write_set": ["tests/test_ok.py", "marker.txt"],
                 "protected_hashes": {
                     "baseline": tree_hashes(cand / "baseline"),
-                    "mocks": tree_hashes(cand / "mocks"),
+                    "contracts": tree_hashes(cand / "contracts"),
                 },
             }
         ),
@@ -379,7 +408,11 @@ class TestModuleLockConcurrency:
         )
         pytest_cmd = "python -m pytest tests/test_ok.py -q"
         runner = BlockingStructuredLockRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         b_done = threading.Event()
         b_errors: list[Exception] = []
         a_errors: list[Exception] = []
@@ -461,8 +494,16 @@ class TestModuleLockConcurrency:
         pytest_cmd = "python -m pytest tests/test_ok.py -q"
         runner_a = StructuredLockRunner(workspace_root=test_workspace)
         runner_b = StructuredLockRunner(workspace_root=test_workspace)
-        backend_a = AgentContainerBackend(test_workspace, runner=runner_a)
-        backend_b = AgentContainerBackend(test_workspace, runner=runner_b)
+        backend_a = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="backend-tests",
+            runner=runner_a,
+        )
+        backend_b = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="backend-tests",
+            runner=runner_b,
+        )
         errors: list[Exception] = []
 
         def run_module(
@@ -540,7 +581,11 @@ class TestModuleLockConcurrency:
         )
         pytest_cmd = "python -m pytest tests/test_ok.py -q"
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
 
         backend.run_tests_in_candidate(
             candidate_root=cand_a,
@@ -623,7 +668,7 @@ async def test_module_test_backend_rejects_disallowed_command_before_runner() ->
         network_allowed=False,
         module_id="mod",
     )
-    backend = ModuleContainerTestBackend(
+    backend = ContainerProjectTestBackend(
         mock_backend,
         candidate_request=request,
         candidate_root="/tmp/c",
@@ -669,7 +714,7 @@ async def test_module_test_backend_rejects_unknown_pytest_path() -> None:
         network_allowed=False,
         module_id="mod",
     )
-    backend = ModuleContainerTestBackend(
+    backend = ContainerProjectTestBackend(
         mock_backend,
         candidate_request=request,
         candidate_root="/tmp/c",
@@ -852,7 +897,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-prepare", marker="prepare", test_workspace=test_workspace
         )
         runner = PhaseTrackingRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
 
         def _fail_prepare(*args, **kwargs) -> None:
             raise CandidatePathError("active_slot_prepare_failed", detail="prepare blocked for test")
@@ -893,7 +942,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-create", marker="create", test_workspace=test_workspace
         )
         runner = CreateFailRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -927,7 +980,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-start", marker="start", test_workspace=test_workspace
         )
         runner = StartAfterCreateFailRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -965,7 +1022,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-start-oserror", marker="start-oserror", test_workspace=test_workspace
         )
         runner = StartAfterCreateOSErrorRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1004,7 +1065,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-start-cleanup", marker="start-cleanup", test_workspace=test_workspace
         )
         runner = StartAfterCreateCleanupFailRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1057,7 +1122,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-matrix", marker="matrix", test_workspace=test_workspace
         )
         runner = runner_cls(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1089,7 +1158,9 @@ class TestExecutionPhaseEvidence:
         assert runner.exists(runner.last_created_id) is not expect_container_gone
 
     def test_docker_remove_nonzero_preserves_identity_and_cleanup_evidence(
-        self, test_workspace: Path
+        self,
+        test_workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import subprocess
 
@@ -1100,15 +1171,28 @@ class TestExecutionPhaseEvidence:
         rel, cand = _minimal_pytest_candidate(
             module_root, "cand-docker-rm", marker="docker-rm", test_workspace=test_workspace
         )
-        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, use_docker=True)
+        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace)
         container_id = "docker-cid-rm-fail"
 
-        def _fake_run(command: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        def _fake_run(command: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
             sub = command[1] if len(command) > 1 else ""
             if sub == "create":
                 return subprocess.CompletedProcess(command, 0, stdout=f"{container_id}\n", stderr="")
             if sub == "inspect":
-                return subprocess.CompletedProcess(command, 0, stdout=f"{container_id}\n", stderr="")
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "Id": container_id,
+                            "Name": "/bridle-test",
+                            "Config": {"Hostname": "bridle-test"},
+                            "HostConfig": {"NetworkMode": "none"},
+                            "State": {"Status": "created", "ExitCode": 0},
+                        }
+                    ),
+                    stderr="",
+                )
             if sub == "start":
                 return subprocess.CompletedProcess(command, 1, stdout="", stderr="simulated docker start failed")
             if sub == "rm":
@@ -1117,8 +1201,12 @@ class TestExecutionPhaseEvidence:
                 )
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-        runner._run_command = _fake_run  # type: ignore[method-assign]
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1133,7 +1221,7 @@ class TestExecutionPhaseEvidence:
                 test_entity_id="node-docker-rm",
                 map_seq=1,
             )
-        assert exc_info.value.error_code == "container_start_failed"
+        assert exc_info.value.error_code == "container_command_failed"
         assert exc_info.value.detail.get("secondary_cleanup_error")
         assert "secondary_collect_error" not in exc_info.value.detail
         att = _failed_host_attestation(cand)
@@ -1150,10 +1238,12 @@ class TestExecutionPhaseEvidence:
         assert diagnostics["remove_stdout"] == "rm stdout payload\n"
         assert diagnostics["remove_stderr"] == "permission denied"
         assert diagnostics["remove_timed_out"] is False
-        assert container_id in runner._containers
+        assert container_id in runner._requests
 
     def test_docker_remove_timeout_preserves_identity_and_structured_evidence(
-        self, test_workspace: Path
+        self,
+        test_workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import subprocess
 
@@ -1164,15 +1254,28 @@ class TestExecutionPhaseEvidence:
         rel, cand = _minimal_pytest_candidate(
             module_root, "cand-docker-rm-timeout", marker="docker-rm-timeout", test_workspace=test_workspace
         )
-        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace, use_docker=True)
+        runner = LocalContainerRuntimeRunner(workspace_root=test_workspace)
         container_id = "docker-cid-rm-timeout"
 
-        def _fake_run(command: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        def _fake_run(command: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
             sub = command[1] if len(command) > 1 else ""
             if sub == "create":
                 return subprocess.CompletedProcess(command, 0, stdout=f"{container_id}\n", stderr="")
             if sub == "inspect":
-                return subprocess.CompletedProcess(command, 0, stdout=f"{container_id}\n", stderr="")
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "Id": container_id,
+                            "Name": "/bridle-test",
+                            "Config": {"Hostname": "bridle-test"},
+                            "HostConfig": {"NetworkMode": "none"},
+                            "State": {"Status": "created", "ExitCode": 0},
+                        }
+                    ),
+                    stderr="",
+                )
             if sub == "start":
                 return subprocess.CompletedProcess(command, 1, stdout="", stderr="simulated docker start failed")
             if sub == "rm":
@@ -1184,8 +1287,12 @@ class TestExecutionPhaseEvidence:
                 )
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-        runner._run_command = _fake_run  # type: ignore[method-assign]
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1200,7 +1307,7 @@ class TestExecutionPhaseEvidence:
                 test_entity_id="node-docker-rm-timeout",
                 map_seq=1,
             )
-        assert exc_info.value.error_code == "container_start_failed"
+        assert exc_info.value.error_code == "container_command_failed"
         assert exc_info.value.detail.get("secondary_cleanup_error")
         assert "secondary_collect_error" not in exc_info.value.detail
         att = _failed_host_attestation(cand)
@@ -1215,7 +1322,7 @@ class TestExecutionPhaseEvidence:
         assert diagnostics["remove_stdout"] == "partial rm stdout"
         assert diagnostics["remove_stderr"] == "partial rm stderr"
         assert diagnostics["remove_timed_out"] is True
-        assert container_id in runner._containers
+        assert container_id in runner._requests
 
     def test_start_failure_without_remove_capability_reports_leak(
         self, test_workspace: Path
@@ -1228,7 +1335,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-start-no-remove", marker="start-no-remove", test_workspace=test_workspace
         )
         runner = StartAfterCreateRemoveCapabilityMissingRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1272,7 +1383,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-exec", marker="exec", test_workspace=test_workspace
         )
         runner = ExecFailRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1305,7 +1420,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-timeout", marker="timeout", test_workspace=test_workspace
         )
         runner = ExecTimeoutRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,
@@ -1340,7 +1459,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-collect", marker="collect", test_workspace=test_workspace
         )
         runner = PhaseTrackingRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
 
         real_collect = orchestrator_mod.collect_active_slot
 
@@ -1409,7 +1532,11 @@ class TestExecutionPhaseEvidence:
             module_root, "cand-combo", marker="combo", test_workspace=test_workspace
         )
         runner = runner_cls(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         _collect_failure_patch(monkeypatch)
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
@@ -1465,14 +1592,18 @@ class TestExecutionPhaseEvidence:
                     "write_set": ["tests/test_fail.py", "marker.txt"],
                     "protected_hashes": {
                         "baseline": tree_hashes(cand / "baseline"),
-                        "mocks": tree_hashes(cand / "mocks"),
+                        "contracts": tree_hashes(cand / "contracts"),
                     },
                 }
             ),
             encoding="utf-8",
         )
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         _collect_failure_patch(monkeypatch)
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
@@ -1547,14 +1678,18 @@ def test_write_run_marker():
                     "write_set": ["tests/test_marker.py", "marker.txt"],
                     "protected_hashes": {
                         "baseline": tree_hashes(cand / "baseline"),
-                        "mocks": tree_hashes(cand / "mocks"),
+                        "contracts": tree_hashes(cand / "contracts"),
                     },
                 }
             ),
             encoding="utf-8",
         )
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         _collect_failure_patch(monkeypatch)
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
@@ -1626,7 +1761,7 @@ def test_replacement_character():
             "write_set": ["tests/test_unicode.py", "marker.txt"],
             "protected_hashes": {
                 "baseline": tree_hashes(cand / "baseline"),
-                "mocks": tree_hashes(cand / "mocks"),
+                "contracts": tree_hashes(cand / "contracts"),
             },
         }
         (cand / "diagnostics" / "test-request.json").write_text(
@@ -1634,7 +1769,11 @@ def test_replacement_character():
             encoding="utf-8",
         )
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         result = backend.run_tests_in_candidate(
             candidate_root=cand,
             module_root=module_root,
@@ -1693,14 +1832,18 @@ def test_fail_with_stderr():
                     "write_set": ["tests/test_fail_stderr.py", "marker.txt"],
                     "protected_hashes": {
                         "baseline": tree_hashes(cand / "baseline"),
-                        "mocks": tree_hashes(cand / "mocks"),
+                        "contracts": tree_hashes(cand / "contracts"),
                     },
                 }
             ),
             encoding="utf-8",
         )
         runner = FakeContainerRunner(workspace_root=test_workspace)
-        backend = AgentContainerBackend(test_workspace, runner=runner)
+        backend = AgentContainerBackend(
+            test_workspace,
+            owner_namespace="test-app",
+            runner=runner,
+        )
         with pytest.raises(AgentContainerError) as exc_info:
             backend.run_tests_in_candidate(
                 candidate_root=cand,

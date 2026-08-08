@@ -17,7 +17,14 @@ class StdoutLogSink:
         payload = event.to_dict()
         runtime_fields = "".join(
             f"{key}={payload[key]} "
-            for key in ("trace_id", "message_id", "project_id", "agent_id", "generation")
+            for key in (
+                "app_instance_id",
+                "trace_id",
+                "message_id",
+                "project_id",
+                "agent_id",
+                "generation",
+            )
             if key in payload
         )
         self._stream.write(

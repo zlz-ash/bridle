@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: canonical -->
 <!-- READ_WHEN: 修改后端框架、ASGI server、CLI 入口或 API 运行边界前阅读。 -->
 <!-- SKIP_WHEN: 只需要当前 endpoint 表或启动命令时跳过。 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json -->
+<!-- PRIMARY_SOURCES: backend/pyproject.toml, backend/src/bridle/app.py, backend/src/bridle/features, backend/src/bridle/schemas/common.py -->
 
 # ADR-001: FastAPI 后端运行时
 
@@ -22,7 +22,7 @@
 |---|---|
 | Read When | 后端框架、请求契约、CLI 启动或 loopback 边界可能变化。 |
 | Preserve | `/api/v1` REST、SSE、workspace-first 本地运行和默认 loopback-only。 |
-| Do Not Infer | Context Store 未记录的控制器实现、状态码或响应 schema。 |
+| Do Not Infer | 当前控制器、Pydantic schema 或 OpenAPI 未声明的状态码与响应字段。 |
 
 ## Context
 
@@ -62,4 +62,4 @@ Bridle 是本地优先的项目地图工作区运行时，需要同时承载项�
 
 **Update Triggers:** FastAPI、Uvicorn、Pydantic、Typer、API 前缀、SSE 或网络边界变化。
 
-**Verification：** 对照 Context Store 的后端技术栈、API 类型与认证边界；本轮文档重写未执行产品测试或 CI。
+**Verification：** 对照 `backend/pyproject.toml`、`create_app()`、功能域控制器和 [API 契约](../../project/api_spec.md)；网络暴露仍以 CLI loopback 检查为准。

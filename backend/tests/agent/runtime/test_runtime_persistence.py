@@ -219,13 +219,14 @@ async def test_application_database_runtime_record_round_trips_across_reconnect(
 async def test_application_database_delivery_commits_and_rolls_back_atomically(
     tmp_path: Path,
 ) -> None:
-    from bridle.agent.runtime.persistence import add_runtime_input_delivery
+    from bridle.agent.runtime.mailbox import AgentAddress
     from bridle.models import (
         ProjectMessageRecord,
         ProjectRecord,
         ProjectSessionRecord,
         RuntimeInputDeliveryRecord,
     )
+    from tests.helpers.turns import add_queued_turn_records
 
     database_path = tmp_path / "delivery-transaction.db"
     engine, sessions = await _create_application_schema(database_path)
@@ -239,20 +240,27 @@ async def test_application_database_delivery_commits_and_rolls_back_atomically(
             role="planning",
             status="active",
         )
-        message = ProjectMessageRecord(session=project_session, role="user", content="hello")
-        session.add_all([project, project_session, message])
+        rollback_session = ProjectSessionRecord(
+            project=project,
+            project_path_snapshot=project.path,
+            title="rollback session",
+            role="planning",
+            status="active",
+        )
+        session.add_all([project, project_session, rollback_session])
         await session.flush()
-        await add_runtime_input_delivery(
+        target = AgentAddress(project.id, "agent-1", 1)
+        await add_queued_turn_records(
             session,
+            project_session.id,
+            content="hello",
             message_id="message-1",
-            session_message_id=message.id,
-            project_id=project.id,
-            session_id=project_session.id,
-            target_address="agent://project-1/agent-1/1",
-            target_agent_id="agent-1",
-            target_generation=1,
+            target=target,
         )
         await session.commit()
+        project_id = project.id
+        session_id = project_session.id
+        rollback_session_id = rollback_session.id
 
     async with sessions() as session:
         message_count = await session.scalar(select(func.count()).select_from(ProjectMessageRecord))
@@ -262,22 +270,12 @@ async def test_application_database_delivery_commits_and_rolls_back_atomically(
         assert message_count == 1
         assert delivery_count == 1
 
-        rolled_back_message = ProjectMessageRecord(
-            session_id=project_session.id,
-            role="user",
-            content="rollback",
-        )
-        session.add(rolled_back_message)
-        await session.flush()
-        await add_runtime_input_delivery(
+        await add_queued_turn_records(
             session,
+            rollback_session_id,
+            content="rollback",
             message_id="message-rollback",
-            session_message_id=rolled_back_message.id,
-            project_id=project.id,
-            session_id=project_session.id,
-            target_address="agent://project-1/agent-1/1",
-            target_agent_id="agent-1",
-            target_generation=1,
+            target=AgentAddress(project_id, "agent-1", 1),
         )
         await session.rollback()
 
@@ -285,15 +283,12 @@ async def test_application_database_delivery_commits_and_rolls_back_atomically(
         assert await session.scalar(select(func.count()).select_from(ProjectMessageRecord)) == 1
         assert await session.scalar(select(func.count()).select_from(RuntimeInputDeliveryRecord)) == 1
         with pytest.raises(IntegrityError):
-            await add_runtime_input_delivery(
+            await add_queued_turn_records(
                 session,
+                session_id,
+                content="duplicate",
                 message_id="message-1",
-                session_message_id=message.id,
-                project_id=project.id,
-                session_id=project_session.id,
-                target_address="agent://project-1/agent-2/1",
-                target_agent_id="agent-2",
-                target_generation=1,
+                target=AgentAddress(project_id, "agent-2", 1),
             )
         await session.rollback()
 
@@ -335,7 +330,6 @@ async def test_application_database_runtime_state_change_is_persistent_and_logge
                     agent_id="child-1",
                     generation=2,
                     status="READY",
-                    facade=facade,
                 )
                 await session.commit()
                 runtime_id = record.id
@@ -363,7 +357,7 @@ async def test_application_database_runtime_state_change_is_persistent_and_logge
     assert persisted.status == "FAILED"
     assert persisted.error_summary == "safe summary"
     actions = [event.action for event in captured.events]
-    assert actions == ["runtime_record.created", "runtime_record.state_changed"]
+    assert actions == ["runtime_record.state_changed"]
     for event in captured.events:
         payload = event.to_dict()
         assert payload["trace_id"] == "trace-runtime"
@@ -376,155 +370,16 @@ async def test_application_database_runtime_state_change_is_persistent_and_logge
     assert not hasattr(persistence, "recover_runtime_records")
 
 
-def test_project_storage_creates_isolated_store_schemas(test_workspace: Path) -> None:
-    from bridle.agent.runtime.project_storage import initialize_project_storage
-
-    project_root = (test_workspace / "project").resolve()
-    project_root.mkdir()
-    (project_root / "main.py").write_text("value = 1\n", encoding="utf-8")
-    captured = CapturingSink()
-    facade = LoggingFacade(sinks=[captured])
-    bind_log_context(trace_id="trace-storage")
-    try:
-        paths = initialize_project_storage(
-            project_root,
-            project_id="project-storage",
-            facade=facade,
-        )
-    finally:
-        reset_log_context()
-
-    assert project_root.drive.upper() == "D:"
-    databases = {paths.mail_db.resolve(), paths.change_outbox_db.resolve(), paths.plan_db.resolve()}
-    assert len(databases) == 3
-    assert all(path.drive.upper() == "D:" and path.is_relative_to(project_root) for path in databases)
-    assert "mail_messages" in _tables(paths.mail_db)
-    assert "change_outbox_entries" not in _tables(paths.mail_db)
-    assert "change_outbox_entries" in _tables(paths.change_outbox_db)
-    assert "mail_messages" not in _tables(paths.change_outbox_db)
-    assert "map_applied_messages" in _tables(paths.plan_db)
-    assert {"mail_messages", "change_outbox_entries"}.isdisjoint(_tables(paths.plan_db))
-    assert _metadata(paths.mail_db)["store_kind"] == "mail"
-    assert _metadata(paths.change_outbox_db)["store_kind"] == "change_outbox"
-    assert _metadata(paths.plan_db)["store_kind"] == "plan"
-
-    assert {
-        "message_id",
-        "source_address",
-        "target_address",
-        "message_type",
-        "payload_json",
-        "sequence_no",
-        "status",
-        "attempt",
-        "next_retry_at",
-        "lease_owner",
-        "lease_token",
-        "lease_expires_at",
-        "created_at",
-        "updated_at",
-    } <= _columns(paths.mail_db, "mail_messages")
-    assert frozenset({"message_id"}) in _unique_column_sets(paths.mail_db, "mail_messages")
-    assert {
-        "message_id",
-        "relative_path",
-        "before_sha256",
-        "after_sha256",
-        "staging_path",
-        "status",
-        "attempt",
-        "next_retry_at",
-        "created_at",
-        "updated_at",
-    } <= _columns(paths.change_outbox_db, "change_outbox_entries")
-    assert frozenset({"message_id"}) in _unique_column_sets(
-        paths.change_outbox_db, "change_outbox_entries"
-    )
-    assert {"message_id", "applied_at"} <= _columns(paths.plan_db, "map_applied_messages")
-    assert frozenset({"message_id"}) in _unique_column_sets(
-        paths.plan_db, "map_applied_messages"
-    )
-
-    initialization_events = [
-        event for event in captured.events if event.action == "project_db.initialized"
-    ]
-    assert {event.detail["store_kind"] for event in initialization_events} == {
-        "mail",
-        "change_outbox",
-        "plan",
-    }
-    for event in initialization_events:
-        payload = event.to_dict()
-        assert payload["project_id"] == "project-storage"
-        assert payload["trace_id"] == "trace-storage"
-        assert payload["duration_ms"] >= 0
-        serialized = json.dumps(payload, ensure_ascii=False)
-        assert str(project_root) not in serialized
-        assert "payload_json" not in serialized
-
-
-def test_project_storage_reinitialization_preserves_rows(test_workspace: Path) -> None:
-    from bridle.agent.runtime.project_storage import initialize_project_storage
-
-    project_root = test_workspace / "reinitialize"
-    project_root.mkdir()
-    paths = initialize_project_storage(project_root, project_id="project-reinitialize")
-    with closing(sqlite3.connect(paths.mail_db)) as connection:
-        connection.execute(
-            "INSERT INTO mail_messages(message_id, source_address, target_address, message_type, "
-            "payload_json, sequence_no, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                "mail-1",
-                "agent://project-reinitialize/source/1",
-                "agent://project-reinitialize/target/1",
-                "CodeChanged",
-                "{}",
-                1,
-                "2026-07-14T00:00:00.000000Z",
-                "2026-07-14T00:00:00.000000Z",
-            ),
-        )
-        connection.commit()
-    with closing(sqlite3.connect(paths.change_outbox_db)) as connection:
-        connection.execute(
-            "INSERT INTO change_outbox_entries(message_id, relative_path, before_sha256, "
-            "after_sha256, staging_path) VALUES (?, ?, ?, ?, ?)",
-            ("outbox-1", "main.py", "before", "after", ".bridle/staging/1"),
-        )
-        connection.commit()
-    with closing(sqlite3.connect(paths.plan_db)) as connection:
-        connection.execute(
-            "INSERT INTO map_applied_messages(message_id) VALUES (?)",
-            ("map-1",),
-        )
-        connection.commit()
-
-    initialize_project_storage(project_root, project_id="project-reinitialize")
-
-    with closing(sqlite3.connect(paths.mail_db)) as connection:
-        assert connection.execute("SELECT message_id FROM mail_messages").fetchall() == [("mail-1",)]
-    with closing(sqlite3.connect(paths.change_outbox_db)) as connection:
-        assert connection.execute("SELECT message_id FROM change_outbox_entries").fetchall() == [
-            ("outbox-1",)
-        ]
-    with closing(sqlite3.connect(paths.plan_db)) as connection:
-        assert connection.execute("SELECT message_id FROM map_applied_messages").fetchall() == [
-            ("map-1",)
-        ]
-    assert "change_outbox_entries" not in _tables(paths.mail_db)
-    assert "mail_messages" not in _tables(paths.change_outbox_db)
-
-
 def test_mail_store_schema_has_no_terminal_failure_or_ack_semantics(
     test_workspace: Path,
 ) -> None:
-    from bridle.agent.runtime.project_storage import initialize_project_storage
+    from bridle.agent.runtime.project_storage import initialize_project_store
 
     project_root = test_workspace / "mail-contract"
     project_root.mkdir()
-    paths = initialize_project_storage(project_root, project_id="project-mail-contract")
-    with closing(sqlite3.connect(paths.mail_db)) as connection:
+    mail_db = project_root / ".bridle" / "mail.db"
+    initialize_project_store(mail_db, store_kind="mail", project_id="project-mail-contract")
+    with closing(sqlite3.connect(mail_db)) as connection:
         schema = str(
             connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mail_messages'"
@@ -542,12 +397,11 @@ def test_mail_store_schema_has_no_terminal_failure_or_ack_semantics(
     assert row_count == 0
 
 
-def test_project_storage_rejects_store_kind_mismatch_and_logs_failure(
+def test_mail_store_rejects_project_mismatch_and_logs_failure(
     test_workspace: Path,
 ) -> None:
     from bridle.agent.runtime.project_storage import (
         ProjectStorageError,
-        initialize_project_storage,
         initialize_project_store,
     )
 
@@ -555,63 +409,23 @@ def test_project_storage_rejects_store_kind_mismatch_and_logs_failure(
     project_root.mkdir()
     captured = CapturingSink()
     facade = LoggingFacade(sinks=[captured])
-    paths = initialize_project_storage(
-        project_root,
+    mail_db = project_root / ".bridle" / "mail.db"
+    initialize_project_store(
+        mail_db,
+        store_kind="mail",
         project_id="project-storage-failure",
         facade=facade,
     )
 
     with pytest.raises(ProjectStorageError) as mismatch:
         initialize_project_store(
-            paths.mail_db,
-            store_kind="change_outbox",
-            project_id="project-storage-failure",
+            mail_db,
+            store_kind="mail",
+            project_id="different-project",
             facade=facade,
         )
-    assert mismatch.value.error_code == "store_kind_mismatch"
-    assert _metadata(paths.mail_db)["store_kind"] == "mail"
-    assert "change_outbox_entries" not in _tables(paths.mail_db)
-
-    wrong_plan_root = test_workspace / "wrong-plan-store"
-    wrong_plan_root.mkdir()
-    wrong_plan_path = wrong_plan_root / ".bridle" / "plan.db"
-    initialize_project_store(
-        wrong_plan_path,
-        store_kind="mail",
-        project_id="project-wrong-plan-store",
-        facade=facade,
-    )
-    with closing(sqlite3.connect(wrong_plan_path)) as connection:
-        connection.execute(
-            "INSERT INTO mail_messages("
-            "message_id, source_address, target_address, message_type, payload_json, sequence_no, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                "sentinel-message",
-                "agent://project-wrong-plan-store/agent-a/1",
-                "agent://project-wrong-plan-store/agent-b/1",
-                "map",
-                '{"sentinel":true}',
-                1,
-                "2026-07-14T00:00:00.000000Z",
-                "2026-07-14T00:00:00.000000Z",
-            ),
-        )
-        connection.commit()
-    before_wrong_plan = _sqlite_snapshot(wrong_plan_path, data_tables=("mail_messages",))
-    before_wrong_plan_bytes = wrong_plan_path.read_bytes()
-
-    with pytest.raises(ProjectStorageError) as plan_mismatch:
-        initialize_project_storage(
-            wrong_plan_root,
-            project_id="project-wrong-plan-store",
-            facade=facade,
-        )
-    assert plan_mismatch.value.error_code == "store_open_failed"
-    assert wrong_plan_path.read_bytes() == before_wrong_plan_bytes
-    assert _sqlite_snapshot(wrong_plan_path, data_tables=("mail_messages",)) == before_wrong_plan
-    assert "map_applied_messages" not in _tables(wrong_plan_path)
-    assert "plan_nodes" not in _tables(wrong_plan_path)
+    assert mismatch.value.error_code == "project_id_mismatch"
+    assert _metadata(mail_db)["store_kind"] == "mail"
 
     broken_path = project_root / ".bridle" / "broken.db"
     broken_path.mkdir()
@@ -625,22 +439,15 @@ def test_project_storage_rejects_store_kind_mismatch_and_logs_failure(
     assert open_failure.value.error_code == "store_open_failed"
 
     failure_events = [event for event in captured.events if event.action == "project_db.open_failed"]
-    assert {event.detail["store_kind"] for event in failure_events} == {
-        "change_outbox",
-        "mail",
-        "plan",
-    }
+    assert len(failure_events) == 2
+    assert {event.detail["store_kind"] for event in failure_events} == {"mail"}
     for event in failure_events:
         payload = event.to_dict()
-        assert payload["project_id"] in {
-            "project-storage-failure",
-            "project-wrong-plan-store",
-        }
+        assert payload["project_id"] in {"project-storage-failure", "different-project"}
         assert payload["duration_ms"] >= 0
-        assert payload["error_code"] in {"store_kind_mismatch", "store_open_failed"}
+        assert payload["error_code"] in {"project_id_mismatch", "store_open_failed"}
         serialized = json.dumps(payload, ensure_ascii=False)
         assert str(project_root) not in serialized
-        assert str(wrong_plan_root) not in serialized
         assert "payload" not in serialized
 
 

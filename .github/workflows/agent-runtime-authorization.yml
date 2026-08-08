@@ -50,10 +50,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .ai-dev/ci/runs/agent-runtime-authorization
+          mkdir -p .ai-dev-runtime/ci/runs/agent-runtime-authorization
           python -m pytest backend/tests/agent/runtime -q -ra \
-            --junitxml=.ai-dev/ci/runs/agent-runtime-authorization/junit.xml \
-            2>&1 | tee .ai-dev/ci/runs/agent-runtime-authorization/pytest.log
+            --junitxml=.ai-dev-runtime/ci/runs/agent-runtime-authorization/junit.xml \
+            2>&1 | tee .ai-dev-runtime/ci/runs/agent-runtime-authorization/pytest.log
 
       - name: Run reviewed project mapper registry gate
         shell: bash
@@ -64,13 +64,13 @@ jobs:
             backend/tests/features/project_map/test_map_watcher.py \
             backend/tests/features/projects/test_project_service.py \
             -q -ra \
-            --junitxml=.ai-dev/ci/runs/agent-runtime-authorization/project-mapper-junit.xml \
-            2>&1 | tee .ai-dev/ci/runs/agent-runtime-authorization/project-mapper-pytest.log
+            --junitxml=.ai-dev-runtime/ci/runs/agent-runtime-authorization/project-mapper-junit.xml \
+            2>&1 | tee .ai-dev-runtime/ci/runs/agent-runtime-authorization/project-mapper-pytest.log
 
       - name: Upload agent runtime authorization evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: agent-runtime-authorization-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .ai-dev/ci/runs/agent-runtime-authorization
+          path: .ai-dev-runtime/ci/runs/agent-runtime-authorization
           if-no-files-found: error

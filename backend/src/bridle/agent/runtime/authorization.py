@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import posixpath
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from threading import Condition, Event, RLock
+from types import MappingProxyType
 from typing import Any, Literal
 
 
@@ -45,6 +48,13 @@ class ResourceScope:
 class ToolGrant:
     tool_id: str
     actions: frozenset[str] = frozenset({"execute"})
+
+
+@dataclass(frozen=True)
+class AuthorizationRequest:
+    resource_type: str
+    action: str
+    attributes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -166,28 +176,81 @@ class ContinuationStartReservation:
 
     lineage: tuple[RevocationToken, ...]
     _state: Literal["pending", "entered", "cancelled"] = "pending"
+    _start_rejection_reason: Literal[
+        "grant_revoked",
+        "grant_expired",
+        "authorization_check_failed",
+    ] | None = None
 
-    def enter(self) -> None:
-        self._finish("entered")
+    @property
+    def start_rejection_reason(self) -> str | None:
+        return self._start_rejection_reason
+
+    def enter(
+        self,
+        *,
+        is_expired: Callable[[], bool] | None = None,
+    ) -> bool:
+        return self._finish("entered", is_expired=is_expired)
 
     def cancel(self) -> None:
         self._finish("cancelled")
 
-    def _finish(self, state: Literal["entered", "cancelled"]) -> None:
-        if self._state != "pending":
-            return
+    def _finish(
+        self,
+        state: Literal["entered", "cancelled"],
+        *,
+        is_expired: Callable[[], bool] | None = None,
+    ) -> bool:
+        release_pending = False
         for token in self.lineage:
             token._lock.acquire()
         try:
             if self._state != "pending":
-                return
-            self._state = state
-            for token in self.lineage:
-                token._pending_starts[0] -= 1
-                token._condition.notify_all()
+                return self._state == "entered"
+            try:
+                resolved_state = state
+                if state == "entered" and any(
+                    token._event.is_set() for token in self.lineage
+                ):
+                    resolved_state = "cancelled"
+                    self._start_rejection_reason = "grant_revoked"
+                elif state == "entered" and is_expired is not None and is_expired():
+                    resolved_state = "cancelled"
+                    self._start_rejection_reason = "grant_expired"
+            except BaseException:
+                resolved_state = "cancelled"
+                self._start_rejection_reason = "authorization_check_failed"
+                self._state = resolved_state
+                release_pending = True
+                raise
+            self._state = resolved_state
+            release_pending = True
+            return resolved_state == "entered"
         finally:
+            if release_pending:
+                for token in self.lineage:
+                    token._pending_starts[0] -= 1
+                    token._condition.notify_all()
             for token in reversed(self.lineage):
                 token._lock.release()
+
+
+class _RuntimeGenerationBinding:
+    """Bind one process-local grant to the first valid runtime generation."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._generation: int | None = None
+
+    def bind(self, generation: int) -> None:
+        with self._lock:
+            if self._generation is None:
+                self._generation = generation
+
+    def matches(self, generation: int) -> bool:
+        with self._lock:
+            return self._generation == generation
 
 
 @dataclass(frozen=True)
@@ -198,10 +261,71 @@ class AgentGrant:
     tool_grants: tuple[ToolGrant, ...] = ()
     skill_grants: tuple[SkillGrant, ...] = ()
     budget_grant: BudgetGrant = BudgetGrant()
+    expires_at: datetime | None = None
     grant_id: str = ""
     grant_hash: str = ""
     parent_grant_hash: str | None = None
     revocation: RevocationToken = field(default_factory=RevocationToken, compare=False)
+    _runtime_generation_binding: _RuntimeGenerationBinding = field(
+        default_factory=_RuntimeGenerationBinding,
+        init=False,
+        compare=False,
+        repr=False,
+    )
+
+
+@dataclass(frozen=True)
+class RuntimeAuthorizationContext:
+    """Process-local authorization context that must never enter model data."""
+
+    authorization_service: AgentAuthorizationService
+    grant: AgentGrant
+    project_id: str
+    session_id: str | None
+    agent_id: str
+    generation: int
+    candidate_tool_ids: frozenset[str]
+    trace_id: str | None = None
+    turn_id: str | None = None
+    node_id: str | None = None
+
+    def __post_init__(self) -> None:
+        normalized = frozenset(
+            tool_id.strip()
+            for tool_id in self.candidate_tool_ids
+            if isinstance(tool_id, str) and tool_id.strip()
+        )
+        if len(normalized) != len(self.candidate_tool_ids):
+            raise ValueError(
+                "invalid_runtime_authorization_context: "
+                "candidate_tool_ids must be non-empty strings"
+            )
+        if not isinstance(self.project_id, str) or not self.project_id.strip():
+            raise ValueError(
+                "invalid_runtime_authorization_context: project_id must be non-empty"
+            )
+        if not isinstance(self.agent_id, str) or not self.agent_id.strip():
+            raise ValueError(
+                "invalid_runtime_authorization_context: agent_id must be non-empty"
+            )
+        if type(self.generation) is not int or self.generation < 0:
+            raise ValueError(
+                "invalid_runtime_authorization_context: generation must be non-negative"
+            )
+        identity = self.grant.identity
+        if (
+            identity.project_id == self.project_id
+            and identity.session_id == self.session_id
+            and identity.agent_id == self.agent_id
+        ):
+            self.grant._runtime_generation_binding.bind(self.generation)
+        object.__setattr__(self, "candidate_tool_ids", normalized)
+
+    def __reduce__(self) -> object:
+        raise TypeError("runtime_authorization_context_not_serializable")
+
+    def __reduce_ex__(self, _protocol: int) -> object:
+        raise TypeError("runtime_authorization_context_not_serializable")
 
 
 class AgentAuthorizationService:
@@ -225,6 +349,15 @@ class AgentAuthorizationService:
         }
     )
 
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        decision_logger: Callable[[Mapping[str, object]], None] | None = None,
+    ) -> None:
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._decision_logger = decision_logger
+
     def resolve(
         self,
         *,
@@ -234,6 +367,7 @@ class AgentAuthorizationService:
         tool_grants: tuple[ToolGrant, ...] = (),
         skill_grants: tuple[SkillGrant, ...] = (),
         budget_grant: BudgetGrant | None = None,
+        expires_at: datetime | None = None,
     ) -> AgentGrant:
         resolved_budget = budget_grant or BudgetGrant()
         return self._build_grant(
@@ -243,6 +377,7 @@ class AgentAuthorizationService:
             tool_grants=tool_grants,
             skill_grants=skill_grants,
             budget_grant=resolved_budget,
+            expires_at=expires_at,
             parent_grant_hash=None,
             revocation=RevocationToken(),
         )
@@ -257,7 +392,7 @@ class AgentAuthorizationService:
     ) -> AuthorizationDecision:
         with grant.revocation.active_guard() as active:
             if not active:
-                return self._decision(
+                decision = self._decision(
                     grant,
                     allowed=False,
                     reason="grant_revoked",
@@ -265,12 +400,62 @@ class AgentAuthorizationService:
                     resource_type=resource_type,
                     attributes=attributes,
                 )
+            elif self._is_expired(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="grant_expired",
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
+            elif not self._grant_hash_is_valid(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="invalid_grant_hash",
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
+            else:
+                decision = self._authorize_active(
+                    grant,
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
+        self._emit_decision(
+            grant,
+            decision,
+            tool_id=None,
+            resource_type=resource_type,
+            context=None,
+        )
+        return decision
+
+    def allows_resource_without_recording(
+        self,
+        grant: AgentGrant,
+        *,
+        action: str,
+        resource_type: str,
+        attributes: Mapping[str, str] | None = None,
+    ) -> bool:
+        """Check manifest visibility without emitting an execution decision."""
+        with grant.revocation.active_guard() as active:
+            if (
+                not active
+                or self._is_expired(grant)
+                or not self._grant_hash_is_valid(grant)
+            ):
+                return False
             return self._authorize_active(
                 grant,
                 action=action,
                 resource_type=resource_type,
                 attributes=attributes,
-            )
+            ).allowed
 
     def _authorize_active(
         self,
@@ -337,9 +522,14 @@ class AgentAuthorizationService:
         tool_grants: tuple[ToolGrant, ...],
         skill_grants: tuple[SkillGrant, ...],
         budget_grant: BudgetGrant,
+        expires_at: datetime | None = None,
     ) -> AgentGrant:
         if parent.revocation.revoked:
             raise ValueError("grant_revoked: cannot derive from a revoked grant")
+        if self._is_expired(parent):
+            raise ValueError("grant_expired: cannot derive from an expired grant")
+        if not self._grant_hash_is_valid(parent):
+            raise ValueError("invalid_grant_hash: cannot derive from a modified grant")
         self._validate_identity(identity)
         if identity.project_id != parent.identity.project_id:
             raise ValueError("scope_escalation: child project_id differs from parent")
@@ -350,6 +540,15 @@ class AgentAuthorizationService:
         normalized_tools = self._normalize_tool_grants(tool_grants)
         normalized_skills = self._normalize_skill_grants(skill_grants)
         normalized_budget = self._normalize_budget(budget_grant)
+        normalized_expiration = (
+            parent.expires_at
+            if expires_at is None
+            else self._normalize_expires_at(expires_at)
+        )
+        if parent.expires_at is not None and (
+            normalized_expiration is None or normalized_expiration > parent.expires_at
+        ):
+            raise ValueError("scope_escalation: child expires_at exceeds parent")
 
         parent_allows = tuple(
             scope for scope in parent.resource_scopes if scope.effect == "allow"
@@ -393,8 +592,213 @@ class AgentAuthorizationService:
             tool_grants=normalized_tools,
             skill_grants=normalized_skills,
             budget_grant=normalized_budget,
+            expires_at=normalized_expiration,
             parent_grant_hash=parent.grant_hash,
             revocation=parent.revocation.child(),
+        )
+
+    def is_valid(self, grant: AgentGrant) -> bool:
+        """Return whether a grant is intact, unexpired, and not revoked."""
+        return self.grant_status(grant) == "allowed"
+
+    def grant_status(self, grant: AgentGrant) -> str:
+        """Return a stable, non-sensitive reason for current grant validity."""
+        with grant.revocation.active_guard() as active:
+            if not active:
+                return "grant_revoked"
+            if self._is_expired(grant):
+                return "grant_expired"
+            if not self._grant_hash_is_valid(grant):
+                return "invalid_grant_hash"
+            return "allowed"
+
+    def record_tool_denial(
+        self,
+        grant: AgentGrant,
+        *,
+        tool_id: str,
+        reason: str,
+        context: RuntimeAuthorizationContext | None = None,
+    ) -> AuthorizationDecision:
+        """Record one fail-closed tool decision without exposing its arguments."""
+        decision = self._decision(
+            grant,
+            allowed=False,
+            reason=reason,
+            action="execute",
+            resource_type="tool",
+            attributes={"tool_id": tool_id},
+        )
+        self._emit_decision(
+            grant,
+            decision,
+            tool_id=tool_id,
+            resource_type="tool",
+            context=context,
+        )
+        return decision
+
+    async def execute_tool_authorized[T](
+        self,
+        context: RuntimeAuthorizationContext,
+        *,
+        tool_id: str,
+        resource_requests: tuple[AuthorizationRequest, ...],
+        continuation: Callable[[], Awaitable[T] | T],
+    ) -> AuthorizedContinuationResult[T]:
+        """Atomically authorize one tool and all resources before its first await."""
+        grant = context.grant
+        reservation: ContinuationStartReservation | None = None
+        decision_resource_type = "tool"
+        with grant.revocation.active_guard() as active:
+            if not active:
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="grant_revoked",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+            elif self._is_expired(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="grant_expired",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+            elif not self._grant_hash_is_valid(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="invalid_grant_hash",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+            elif not self._context_matches_grant(context):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="runtime_authorization_context_mismatch",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+            elif not self._tool_is_granted(context, tool_id):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="tool_not_granted",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+            else:
+                decision = self._decision(
+                    grant,
+                    allowed=True,
+                    reason="allowed",
+                    action="execute",
+                    resource_type="tool",
+                    attributes={"tool_id": tool_id},
+                )
+                for request in resource_requests:
+                    decision_resource_type = request.resource_type
+                    decision = self._authorize_active(
+                        grant,
+                        action=request.action,
+                        resource_type=request.resource_type,
+                        attributes=request.attributes,
+                    )
+                    if not decision.allowed:
+                        break
+                if decision.allowed:
+                    reservation = grant.revocation._reserve_start_locked()
+                    if reservation is None:
+                        decision = self._decision(
+                            grant,
+                            allowed=False,
+                            reason="grant_revoked",
+                            action="execute",
+                            resource_type="tool",
+                            attributes={"tool_id": tool_id},
+                        )
+                        decision_resource_type = "tool"
+
+        if reservation is None:
+            self._emit_decision(
+                grant,
+                decision,
+                tool_id=tool_id,
+                resource_type=decision_resource_type,
+                context=context,
+            )
+            return AuthorizedContinuationResult(decision=decision, executed=False)
+
+        try:
+            entered = reservation.enter(
+                is_expired=lambda: self._is_expired(grant),
+            )
+        except BaseException:
+            reservation.cancel()
+            decision = self._decision(
+                grant,
+                allowed=False,
+                reason="authorization_check_failed",
+                action="execute",
+                resource_type="tool",
+                attributes={"tool_id": tool_id},
+            )
+            self._emit_decision(
+                grant,
+                decision,
+                tool_id=tool_id,
+                resource_type="tool",
+                context=context,
+            )
+            raise
+        if not entered:
+            rejection_reason = (
+                reservation.start_rejection_reason or "grant_revoked"
+            )
+            decision = self._decision(
+                grant,
+                allowed=False,
+                reason=rejection_reason,
+                action="execute",
+                resource_type="tool",
+                attributes={"tool_id": tool_id},
+            )
+            self._emit_decision(
+                grant,
+                decision,
+                tool_id=tool_id,
+                resource_type="tool",
+                context=context,
+            )
+            return AuthorizedContinuationResult(decision=decision, executed=False)
+
+        self._emit_decision(
+            grant,
+            decision,
+            tool_id=tool_id,
+            resource_type=decision_resource_type,
+            context=context,
+        )
+        try:
+            result = continuation()
+            if inspect.isawaitable(result):
+                result = await result
+        except BaseException:
+            reservation.cancel()
+            raise
+        return AuthorizedContinuationResult(
+            decision=decision,
+            executed=True,
+            result=result,
         )
 
     def execute_authorized[T](
@@ -418,15 +822,48 @@ class AgentAuthorizationService:
                     resource_type=resource_type,
                     attributes=attributes,
                 )
+                self._emit_decision(
+                    grant,
+                    decision,
+                    tool_id=None,
+                    resource_type=resource_type,
+                    context=None,
+                )
                 return AuthorizedContinuationResult(decision=decision, executed=False)
 
-            decision = self._authorize_active(
-                grant,
-                action=action,
-                resource_type=resource_type,
-                attributes=attributes,
-            )
+            if self._is_expired(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="grant_expired",
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
+            elif not self._grant_hash_is_valid(grant):
+                decision = self._decision(
+                    grant,
+                    allowed=False,
+                    reason="invalid_grant_hash",
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
+            else:
+                decision = self._authorize_active(
+                    grant,
+                    action=action,
+                    resource_type=resource_type,
+                    attributes=attributes,
+                )
             if not decision.allowed:
+                self._emit_decision(
+                    grant,
+                    decision,
+                    tool_id=None,
+                    resource_type=resource_type,
+                    context=None,
+                )
                 return AuthorizedContinuationResult(decision=decision, executed=False)
             reservation = grant.revocation._reserve_start_locked()
             if reservation is None:
@@ -438,8 +875,22 @@ class AgentAuthorizationService:
                     resource_type=resource_type,
                     attributes=attributes,
                 )
+                self._emit_decision(
+                    grant,
+                    revoked,
+                    tool_id=None,
+                    resource_type=resource_type,
+                    context=None,
+                )
                 return AuthorizedContinuationResult(decision=revoked, executed=False)
 
+        self._emit_decision(
+            grant,
+            decision,
+            tool_id=None,
+            resource_type=resource_type,
+            context=None,
+        )
         try:
             reservation.enter()
             result = continuation()
@@ -461,6 +912,7 @@ class AgentAuthorizationService:
         tool_grants: tuple[ToolGrant, ...],
         skill_grants: tuple[SkillGrant, ...],
         budget_grant: BudgetGrant,
+        expires_at: datetime | None,
         parent_grant_hash: str | None,
         revocation: RevocationToken,
     ) -> AgentGrant:
@@ -471,7 +923,46 @@ class AgentAuthorizationService:
         normalized_tools = self._normalize_tool_grants(tool_grants)
         normalized_skills = self._normalize_skill_grants(skill_grants)
         normalized_budget = self._normalize_budget(budget_grant)
-        payload = {
+        normalized_expiration = self._normalize_expires_at(expires_at)
+        payload = self._grant_payload(
+            policy_version=policy_version,
+            identity=identity,
+            resource_scopes=normalized_scopes,
+            tool_grants=normalized_tools,
+            skill_grants=normalized_skills,
+            budget_grant=normalized_budget,
+            expires_at=normalized_expiration,
+            parent_grant_hash=parent_grant_hash,
+        )
+        grant_hash = self._stable_hash(payload)
+        return AgentGrant(
+            policy_version=policy_version,
+            identity=identity,
+            resource_scopes=normalized_scopes,
+            tool_grants=normalized_tools,
+            skill_grants=normalized_skills,
+            budget_grant=normalized_budget,
+            expires_at=normalized_expiration,
+            grant_id=f"grant-{grant_hash[:20]}",
+            grant_hash=grant_hash,
+            parent_grant_hash=parent_grant_hash,
+            revocation=revocation,
+        )
+
+    @classmethod
+    def _grant_payload(
+        cls,
+        *,
+        policy_version: str,
+        identity: AgentIdentity,
+        resource_scopes: tuple[ResourceScope, ...],
+        tool_grants: tuple[ToolGrant, ...],
+        skill_grants: tuple[SkillGrant, ...],
+        budget_grant: BudgetGrant,
+        expires_at: datetime | None,
+        parent_grant_hash: str | None,
+    ) -> dict[str, object]:
+        return {
             "policy_version": policy_version,
             "identity": {
                 "principal_id": identity.principal_id,
@@ -482,35 +973,128 @@ class AgentAuthorizationService:
                 "owner_id": identity.owner_id,
                 "agent_id": identity.agent_id,
             },
-            "resource_scopes": [self._scope_payload(scope) for scope in normalized_scopes],
+            "resource_scopes": [cls._scope_payload(scope) for scope in resource_scopes],
             "tool_grants": [
                 {"tool_id": grant.tool_id, "actions": sorted(grant.actions)}
-                for grant in normalized_tools
+                for grant in tool_grants
             ],
             "skill_grants": [
                 {"skill_id": grant.skill_id, "submodules": sorted(grant.submodules)}
-                for grant in normalized_skills
+                for grant in skill_grants
             ],
             "budget_grant": {
-                "max_provider_calls": normalized_budget.max_provider_calls,
-                "max_tool_calls": normalized_budget.max_tool_calls,
-                "max_wall_seconds": normalized_budget.max_wall_seconds,
+                "max_provider_calls": budget_grant.max_provider_calls,
+                "max_tool_calls": budget_grant.max_tool_calls,
+                "max_wall_seconds": budget_grant.max_wall_seconds,
             },
+            "expires_at": cls._format_expires_at(expires_at),
             "parent_grant_hash": parent_grant_hash,
         }
-        grant_hash = self._stable_hash(payload)
-        return AgentGrant(
-            policy_version=policy_version,
-            identity=identity,
-            resource_scopes=normalized_scopes,
-            tool_grants=normalized_tools,
-            skill_grants=normalized_skills,
-            budget_grant=normalized_budget,
-            grant_id=f"grant-{grant_hash[:20]}",
-            grant_hash=grant_hash,
-            parent_grant_hash=parent_grant_hash,
-            revocation=revocation,
+
+    def _grant_hash_is_valid(self, grant: AgentGrant) -> bool:
+        payload = self._grant_payload(
+            policy_version=grant.policy_version,
+            identity=grant.identity,
+            resource_scopes=grant.resource_scopes,
+            tool_grants=grant.tool_grants,
+            skill_grants=grant.skill_grants,
+            budget_grant=grant.budget_grant,
+            expires_at=grant.expires_at,
+            parent_grant_hash=grant.parent_grant_hash,
         )
+        expected = self._stable_hash(payload)
+        return (
+            grant.grant_hash == expected
+            and grant.grant_id == f"grant-{expected[:20]}"
+        )
+
+    def _context_matches_grant(self, context: RuntimeAuthorizationContext) -> bool:
+        identity = context.grant.identity
+        return (
+            context.authorization_service is self
+            and identity.project_id == context.project_id
+            and identity.session_id == context.session_id
+            and identity.agent_id == context.agent_id
+            and context.grant._runtime_generation_binding.matches(
+                context.generation
+            )
+        )
+
+    @staticmethod
+    def _tool_is_granted(
+        context: RuntimeAuthorizationContext,
+        tool_id: str,
+    ) -> bool:
+        return tool_id in context.candidate_tool_ids and any(
+            grant.tool_id == tool_id and "execute" in grant.actions
+            for grant in context.grant.tool_grants
+        )
+
+    def _is_expired(self, grant: AgentGrant) -> bool:
+        return grant.expires_at is not None and self._utc_now() >= grant.expires_at
+
+    def _utc_now(self) -> datetime:
+        return self._normalize_expires_at(self._clock(), field_name="clock")  # type: ignore[return-value]
+
+    @staticmethod
+    def _normalize_expires_at(
+        value: datetime | None,
+        *,
+        field_name: str = "expires_at",
+    ) -> datetime | None:
+        if value is None:
+            return None
+        if (
+            not isinstance(value, datetime)
+            or value.tzinfo is None
+            or value.utcoffset() != timedelta(0)
+        ):
+            raise ValueError(
+                f"invalid_{field_name}: {field_name} must be timezone-aware UTC"
+            )
+        return value.astimezone(UTC)
+
+    @staticmethod
+    def _format_expires_at(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        return value.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+    def _emit_decision(
+        self,
+        grant: AgentGrant,
+        decision: AuthorizationDecision,
+        *,
+        tool_id: str | None,
+        resource_type: str,
+        context: RuntimeAuthorizationContext | None,
+    ) -> None:
+        if self._decision_logger is None:
+            return
+        payload = MappingProxyType(
+            {
+                "event": "runtime.authorization_decision",
+                "decision_id": decision.decision_id,
+                "grant_id": grant.grant_id,
+                "grant_hash": grant.grant_hash,
+                "tool": tool_id,
+                "resource_type": resource_type,
+                "allowed": decision.allowed,
+                "reason": decision.reason,
+                "trace_id": context.trace_id if context is not None else None,
+                "turn_id": context.turn_id if context is not None else None,
+                "run_id": grant.identity.run_id,
+                "node_id": context.node_id if context is not None else None,
+                "project_id": grant.identity.project_id,
+                "session_id": grant.identity.session_id,
+                "agent_id": grant.identity.agent_id,
+                "generation": context.generation if context is not None else None,
+            }
+        )
+        try:
+            self._decision_logger(payload)
+        except Exception:
+            return
 
     def _decision(
         self,

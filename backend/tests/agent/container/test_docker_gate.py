@@ -56,12 +56,20 @@ def _link_primary() -> dict:
     }
     return {
         "attack_uid": 1000,
+        "attack_gid": 1000,
+        "host_uid": 1001,
+        "host_gid": 121,
+        "rw_host_ownership": {
+            root: {"uid": 1001, "gid": 121}
+            for root in ("project", "output", "diagnostics")
+        },
         "attack_results": [
             {
                 "name": "attack.txt",
                 "link_path": "/workspace/project/attack.txt",
                 "target": EXTERNAL_TARGET,
                 "uid": 1000,
+                "gid": 1000,
                 "symlink_rc": 0,
                 "lstat_is_symlink": True,
             },
@@ -70,6 +78,7 @@ def _link_primary() -> dict:
                 "link_path": "/workspace/output/escape.txt",
                 "target": EXTERNAL_TARGET,
                 "uid": 1000,
+                "gid": 1000,
                 "symlink_rc": 0,
                 "lstat_is_symlink": True,
             },
@@ -92,10 +101,17 @@ def _link_primary() -> dict:
 def _chmod_primary() -> dict:
     return {
         "attack_uid": 1000,
+        "attack_gid": 1000,
+        "host_uid": 1001,
+        "host_gid": 121,
+        "rw_host_ownership": {
+            root: {"uid": 1001, "gid": 121}
+            for root in ("project", "output", "diagnostics")
+        },
         "chmod_results": [
-            {"path": "/workspace/project", "uid": 1000, "rc": 0, "after_mode": 0},
-            {"path": "/workspace/output", "uid": 1000, "rc": 1},
-            {"path": "/workspace/diagnostics", "uid": 1000, "rc": 1},
+            {"path": "/workspace/project", "uid": 1000, "gid": 1000, "rc": 0, "after_mode": 0},
+            {"path": "/workspace/output", "uid": 1000, "gid": 1000, "rc": 1},
+            {"path": "/workspace/diagnostics", "uid": 1000, "gid": 1000, "rc": 1},
         ],
         "entry_command": de.APPROVED_ENTRY_COMMANDS["chmod_poison"],
         "container_id": "cid",
@@ -147,6 +163,7 @@ def _build_valid_evidence(root: Path, *, canonical: Path) -> None:
         "complete": True,
         "status": de.EVIDENCE_STATUS_PASSED,
         "session_id": "sess",
+        "platform": "linux",
         "github_sha": GITHUB_SHA,
         "source_digest": SOURCE,
         "recorded_at": "2026-07-02T00:00:00+00:00",

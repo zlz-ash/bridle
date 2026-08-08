@@ -18,6 +18,7 @@ on:
       - "frontend/package-lock.json"
       - "scripts/verify_module_ci_gates.py"
       - ".ai-dev/ci/contracts/map-container-test-contract.json"
+      - ".ai-dev/ci/tests/test_verify_module_ci_gates.py"
       - ".github/workflows/project-map.yml"
   pull_request:
     paths:
@@ -36,6 +37,7 @@ on:
       - "frontend/package-lock.json"
       - "scripts/verify_module_ci_gates.py"
       - ".ai-dev/ci/contracts/map-container-test-contract.json"
+      - ".ai-dev/ci/tests/test_verify_module_ci_gates.py"
       - ".github/workflows/project-map.yml"
 
 permissions:
@@ -78,12 +80,12 @@ jobs:
           python scripts/verify_module_ci_gates.py
           --contract .ai-dev/ci/contracts/map-container-test-contract.json
           --gate map
-          --output-dir .ai-dev/ci/runs/github-map-${{ github.run_id }}-${{ github.run_attempt }}
+          --output-dir .ai-dev-runtime/ci/runs/github-map-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload project-map gate evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: project-map-gate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .ai-dev/ci/runs/github-map-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ai-dev-runtime/ci/runs/github-map-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn

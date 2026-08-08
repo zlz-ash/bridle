@@ -1,6 +1,7 @@
 """API contracts for project selection and unified persisted sessions."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,35 @@ async def test_executing_requires_explicit_confirmation(client, test_workspace: 
 
 
 @pytest.mark.asyncio
+async def test_user_can_select_sidecar_and_read_it_back(
+    client,
+    test_workspace: Path,
+) -> None:
+    """Select mapping then sidecar; user role input exits as the persisted session role."""
+    project_root = test_workspace / "sidecar-project"
+    project_root.mkdir()
+    project = (await client.post("/api/v1/projects/open", json={"path": str(project_root)})).json()
+    session = (await client.post("/api/v1/sessions", json={"project_id": project["id"]})).json()
+
+    mapping = await client.post(
+        f"/api/v1/sessions/{session['id']}/role",
+        json={"role": "mapping", "actor": "user", "confirmed": False},
+    )
+    sidecar = await client.post(
+        f"/api/v1/sessions/{session['id']}/role",
+        json={"role": "sidecar", "actor": "user", "confirmed": False},
+    )
+    sessions = await client.get("/api/v1/sessions", params={"project_id": project["id"]})
+
+    assert mapping.status_code == 200
+    assert mapping.json()["role"] == "mapping"
+    assert sidecar.status_code == 200
+    assert sidecar.json()["role"] == "sidecar"
+    assert sessions.status_code == 200
+    assert sessions.json()[0]["role"] == "sidecar"
+
+
+@pytest.mark.asyncio
 async def test_missing_project_history_is_read_only(client, test_workspace: Path) -> None:
     """Lose a project's path after session creation; history remains readable while new writes fail."""
     project_root = test_workspace / "movable-project"
@@ -116,20 +146,27 @@ async def test_session_requires_existing_project(client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_explicit_project_rescan_refreshes_the_existing_code_map(
+async def test_explicit_project_scan_job_refreshes_the_existing_code_map(
     client,
     test_workspace: Path,
 ) -> None:
-    """Rescan an open project; project ID input exits with refreshed SQLite code entities."""
+    """Start a scan job; project ID input exits with refreshed SQLite code entities."""
     root = test_workspace / "rescan-project"
     root.mkdir()
     project = (await client.post("/api/v1/projects/open", json={"path": str(root)})).json()
     (root / "late.py").write_text("VALUE = 1\n", encoding="utf-8")
 
-    response = await client.post(f"/api/v1/projects/{project['id']}/rescan")
+    response = await client.post(f"/api/v1/projects/{project['id']}/scan-jobs")
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    for _ in range(300):
+        status = await client.get(f"/api/v1/projects/{project['id']}/scan-jobs/{job_id}")
+        if status.json()["status"] in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.01)
     overview = await client.get(f"/api/v1/projects/{project['id']}/map/overview")
 
-    assert response.status_code == 200
-    assert response.json()["scan_status"] == "ready"
-    assert response.json()["entity_count"] >= 1
+    assert status.json()["status"] == "completed"
+    assert status.json()["scan_status"] == "ready"
+    assert status.json()["entity_count"] >= 1
     assert overview.json()["code_entity_count"] >= 1

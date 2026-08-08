@@ -1,0 +1,52 @@
+{
+  "batch_id": "BATCH-REAL-API-FAIL-CLOSED-V1",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:docs/agent测评综述.md"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "gate_hash": "fa0ab99b739621fddf0763ccb08924081901961f5289ea6bfa049a8237ae377b",
+  "head_sha": "35fc24d23482a9cf6de3662a9cfb01f7340d9009",
+  "impact_fingerprint": "76b9f779736ba6f7f2ce94f436d1042be9caeed3cc07fc9afff289b9a5d2dd94",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "f97e908c34f6714bc2f816b7cf1de69889eb17273c1acc56b470fe49dbc70f1a",
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-REAL-API-FAIL-CLOSED-V1/fa0ab99b739621fddf0763ccb08924081901961f5289ea6bfa049a8237ae377b.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:docs/agent测评综述.md"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

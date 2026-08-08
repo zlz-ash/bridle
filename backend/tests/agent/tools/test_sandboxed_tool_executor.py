@@ -12,6 +12,16 @@ class _ContainerBackend:
     def __init__(self) -> None:
         self.calls: list[tuple[str, SandboxPolicy]] = []
 
+    def authorization_boundary(self) -> dict:
+        return {
+            "candidate_id": "cand-1",
+            "module_id": "mod-a",
+            "write_set": [],
+            "readonly_files": [],
+            "network_allowed": False,
+            "boundary_fingerprint": "boundary-1",
+        }
+
     async def run_command(self, command: str, *, policy: SandboxPolicy) -> dict:
         self.calls.append((command, policy))
         return {
@@ -86,13 +96,32 @@ async def test_report_blocked_is_structured_and_non_mutating(test_workspace: Pat
     assert result["evidence"] == {"attempt": 2}
 
 
-@pytest.mark.asyncio
-async def test_web_search_respects_container_network_state(test_workspace: Path) -> None:
-    executor = SandboxedToolExecutor(_policy(test_workspace, network_allowed=False))
+def test_web_search_tool_is_not_available() -> None:
+    assert not hasattr(SandboxedToolExecutor, "web_search")
 
-    result = await executor.web_search("python asyncio")
 
-    assert result["status"] == "failed"
-    assert result["tool_name"] == "web_search"
-    assert result["error_code"] == "NetworkDisabled"
+def test_authorization_boundary_returns_backend_snapshot() -> None:
+    executor = SandboxedToolExecutor(
+        _policy(Path.cwd()),
+        test_backend=_ContainerBackend(),
+    )
+
+    first = executor.authorization_boundary()
+    assert first is not None
+    first["write_set"].append("outside.py")
+
+    assert executor.authorization_boundary() == {
+        "candidate_id": "cand-1",
+        "module_id": "mod-a",
+        "write_set": [],
+        "readonly_files": [],
+        "network_allowed": False,
+        "boundary_fingerprint": "boundary-1",
+    }
+
+
+def test_authorization_boundary_returns_none_without_backend_interface() -> None:
+    executor = SandboxedToolExecutor(_policy(Path.cwd()), test_backend=object())
+
+    assert executor.authorization_boundary() is None
 

@@ -3,7 +3,7 @@
 <!-- DOC_ROLE: working -->
 <!-- READ_WHEN: 重构、评审或新增模块前需要确认现有模式时 -->
 <!-- SKIP_WHEN: 只需要已经接受的架构决策时 -->
-<!-- PRIMARY_SOURCES: .ai-dev/docs/ln-110/context-store.json, backend/src/bridle, frontend/src, scripts/ci -->
+<!-- PRIMARY_SOURCES: backend/src/bridle, frontend/src, scripts/ci, .github/workflows -->
 
 # 模式目录
 
@@ -21,7 +21,7 @@
 
 ## Agent Entry
 
-本目录是自动发现后的工作记录，不是审计结论。所有模式状态均为 `Detected`，表示 Context Store 已记录对应源码结构；分数只表达文档化与决策成熟度，不等于测试已运行。模式升级为正式约束时必须建立或更新 ADR，并由独立审计复核。
+本目录是自动发现后的工作记录，不是审计结论。所有模式状态均为 `Detected`，表示当前源码或配置存在对应结构；分数只表达文档化与决策成熟度，不等于测试已运行。模式升级为正式约束时必须建立或更新 ADR，并由独立审计复核。
 
 ## Pattern Inventory
 
@@ -42,7 +42,7 @@
 
 | Score | 含义 | 需要的证据 |
 |---|---|---|
-| 1 | Detected | Context Store 或源码结构记录了重复模式。 |
+| 1 | Detected | 当前源码或配置记录了重复模式。 |
 | 2 | Documented | canonical/working 文档说明边界、用途和风险。 |
 | 3 | Decided | ADR 或等价决策记录接受该模式。 |
 | 4 | Enforced | 测试、类型、lint 或 CI 合同强制该模式，并有可复查运行证据。 |
@@ -64,13 +64,13 @@
 
 | 日期 | 基线 | 变化说明 | 证据状态 |
 |---|---|---|---|
-| 2026-07-11 | ln-112 rewrite | 从 Context Store 重建 8 个模式，统一为 Detected；分数按文档和 ADR 保守计算。 | 未运行测试，不能升级为 Enforced。 |
+| 2026-07-11 | ln-112 rewrite | 从当时的项目快照重建 8 个模式，统一为 Detected；分数按文档和 ADR 保守计算。 | 历史快照已缺失，不能据此升级为 Enforced。 |
 
 ## Maintenance
 
 **Update Triggers:**
 
-- Context Store 出现新的跨模块模式，或现有模式位置/责任发生变化。
+- 当前源码或配置出现新的跨模块模式，或现有模式位置/责任发生变化。
 - 模式被 ADR 接受、替代或废弃。
 - 测试、类型、lint 或 CI 开始强制某个模式，并产生可复查运行证据。
 

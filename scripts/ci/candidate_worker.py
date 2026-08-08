@@ -2,6 +2,7 @@
 """Isolated candidate pytest worker — returns untrusted observations only."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import logging
 import os
@@ -17,6 +18,7 @@ INJECTABLE_ENV = frozenset(
         "PYTHONPATH",
         "PYTHONSTARTUP",
         "PYTHONUSERBASE",
+        "BRIDLE_TEST_WORKSPACES_ROOT",
     }
 )
 
@@ -39,6 +41,34 @@ def sanitized_environment(source: dict[str, str]) -> dict[str, str]:
     return result
 
 
+def _candidate_test_runtime_root(*, candidate_root: Path, trusted_config: Path) -> Path:
+    repo_root = trusted_config.resolve().parent.parent
+    if os.name == "nt" and repo_root.drive.casefold() != "d:":
+        raise RuntimeError("candidate_worker_repo_root_must_be_on_d_drive")
+    trusted_base = (repo_root / ".ai-dev-runtime" / "pytest").resolve()
+    candidate_key = hashlib.sha256(
+        str(candidate_root.resolve()).encode("utf-8")
+    ).hexdigest()[:16]
+    runtime_root = (trusted_base / "candidate-worker" / candidate_key).resolve()
+    try:
+        runtime_root.relative_to(trusted_base)
+    except ValueError as exc:
+        raise RuntimeError("candidate_worker_runtime_root_outside_ai_dev_runtime") from exc
+    return runtime_root
+
+
+def configure_test_runtime_environment(
+    *, candidate_root: Path, trusted_config: Path
+) -> Path:
+    runtime_root = _candidate_test_runtime_root(
+        candidate_root=candidate_root,
+        trusted_config=trusted_config,
+    )
+    os.environ["BRIDLE_TEST_WORKSPACES_ROOT"] = str(runtime_root / "workspaces")
+    LOGGER.info("candidate_worker_test_runtime_configured runtime_root=%s", runtime_root)
+    return runtime_root
+
+
 def pytest_arguments(
     *,
     candidate_root: Path,
@@ -46,6 +76,16 @@ def pytest_arguments(
     extra_args: tuple[str, ...],
 ) -> list[str]:
     candidate = candidate_root.resolve()
+    if any(
+        arg == "--basetemp" or arg.startswith("--basetemp=")
+        for arg in extra_args
+    ):
+        raise RuntimeError("candidate_worker_basetemp_override_forbidden")
+    runtime_root = _candidate_test_runtime_root(
+        candidate_root=candidate,
+        trusted_config=trusted_config,
+    )
+    basetemp = f"--basetemp={runtime_root}"
     if os.environ.get("BRIDLE_ISOLATION_PROBE") == "1":
         probe_root = candidate / ".bridle-isolation-probe"
         return [
@@ -57,6 +97,7 @@ def pytest_arguments(
             str(probe_root),
             "--confcutdir",
             str(probe_root),
+            basetemp,
             str(probe_root),
             *extra_args,
         ]
@@ -98,6 +139,7 @@ def pytest_arguments(
         str(test_file.parent),
         *plugin_args,
         *capture_args,
+        basetemp,
         str(test_file),
         *extra_args,
     ]
@@ -136,6 +178,10 @@ def run_worker_request(request_raw: str) -> str:
     os.environ.update(clean_environment)
     os.environ.update(request.public_env)
     os.environ["BRIDLE_CANDIDATE_WORKER"] = "1"
+    configure_test_runtime_environment(
+        candidate_root=candidate_root,
+        trusted_config=trusted_config,
+    )
 
     candidate_source = candidate_root / "backend/src"
     _prepend_pythonpath(candidate_source)
@@ -143,10 +189,6 @@ def run_worker_request(request_raw: str) -> str:
         integration_test = trusted_config.parent / "tests/agent/container/test_docker_integration.py"
         if not integration_test.is_file():
             raise RuntimeError(f"candidate_worker_test_file_missing path={integration_test}")
-        os.environ.setdefault(
-            "BRIDLE_TEST_WORKSPACES_ROOT",
-            str(candidate_root / "backend/.test-workspaces"),
-        )
         if os.environ.get("DOCKER_HOST", "").strip():
             docker_probe = subprocess.run(
                 ["docker", "info"],

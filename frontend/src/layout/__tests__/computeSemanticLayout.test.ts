@@ -68,4 +68,84 @@ describe('computeSemanticLayout', () => {
     const layout = computeSemanticLayout(entities, [], relations, [], new Set(), 400);
     expect(layout.edges).toHaveLength(1);
   });
+
+  it('shows merged semantic modules by default and raw indexed facts only when expanded', () => {
+    const entities: CodeEntity[] = Array.from({ length: 244 }, (_, index) => ({
+      id: `e-${index}`,
+      path: `src/file_${index}.py::symbol_${index}`,
+      kind: 'function',
+      name: `symbol_${index}`,
+      parent_id: null,
+      payload: {},
+    }));
+    const moduleCandidates = [
+      {
+        id: 'static-src',
+        module_id: 'src',
+        name: 'Static src',
+        source: 'static',
+        status: 'candidate',
+        member_entity_ids: [],
+        confidence: 1,
+      },
+      {
+        id: 'ai-core',
+        module_id: 'core',
+        name: 'Core',
+        source: 'ai',
+        status: 'candidate',
+        member_entity_ids: entities.slice(0, 120).map((entity) => entity.id),
+        confidence: 0.94,
+      },
+      {
+        id: 'ai-api',
+        module_id: 'api',
+        name: 'API',
+        source: 'ai',
+        status: 'candidate',
+        member_entity_ids: entities.slice(120).map((entity) => entity.id),
+        confidence: 0.91,
+      },
+    ];
+    const moduleEdges = [
+      {
+        id: 'edge-core-api',
+        source_candidate_id: 'ai-core',
+        target_candidate_id: 'ai-api',
+        kind: 'calls',
+        weight: 3,
+      },
+    ];
+
+    const semantic = computeSemanticLayout(
+      entities,
+      [],
+      [],
+      [],
+      new Set(),
+      400,
+      { moduleCandidates, moduleEdges, showRawFacts: false },
+    );
+    expect(semantic.viewMode).toBe('modules');
+    expect(semantic.nodes.map((node) => node.id)).toEqual(['ai-core', 'ai-api']);
+    expect(semantic.nodes[0]?.title).toContain('120');
+    expect(semantic.edges).toEqual([
+      expect.objectContaining({ from: 'ai-core', to: 'ai-api' }),
+    ]);
+    expect(semantic.totalEntityCount).toBe(244);
+    expect(semantic.renderTruncated).toBe(false);
+
+    const raw = computeSemanticLayout(
+      entities,
+      [],
+      [],
+      [],
+      new Set(),
+      400,
+      { moduleCandidates, moduleEdges, showRawFacts: true },
+    );
+    expect(raw.viewMode).toBe('facts');
+    expect(raw.nodes).toHaveLength(244);
+    expect(raw.nodes[0]?.id).toBe('e-0');
+  });
 });
