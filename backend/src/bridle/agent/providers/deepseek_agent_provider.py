@@ -15,7 +15,10 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 
 from bridle.agent.context.template import ContextTemplateBuilder
-from bridle.agent.memory.short_term_memory import ToolResultReceiptBuilder
+from bridle.agent.memory.deepseek_tokenizer import (
+    DeepSeekRequestTokenizer,
+    DeepSeekTokenizerError,
+)
 from bridle.agent.providers.errors import UpstreamProviderError
 from bridle.agent.runtime.schemas import (
     AgentContext,
@@ -355,6 +358,8 @@ class DeepSeekAgentProvider:
         timeout_seconds: float = 120,
         run_id: str | None = None,
         node_id: str | None = None,
+        request_tokenizer: Any | None = None,
+        max_context_tokens: int = 128_000,
     ) -> None:
         if strict_tools:
             raise DeepSeekProviderError("deepseek_strict_tools_disabled")
@@ -367,6 +372,17 @@ class DeepSeekAgentProvider:
         self._timeout_seconds = timeout_seconds
         self._run_id = run_id
         self._node_id = node_id
+        self._request_tokenizer = request_tokenizer or DeepSeekRequestTokenizer(
+            model=model
+        )
+        self._max_context_tokens = max(1, int(max_context_tokens))
+        self._conversation_events: list[dict[str, Any]] = []
+
+    def drain_conversation_events(self) -> list[dict[str, Any]]:
+        """Return and clear durable tool-call conversation events for this turn."""
+        events = copy.deepcopy(self._conversation_events)
+        self._conversation_events.clear()
+        return events
 
     async def optimize_memory(self, summary: str, evicted: list[dict[str, Any]]) -> str:
         """Optimize only the prior summary and newly evicted messages, with no tools."""
@@ -453,6 +469,7 @@ class DeepSeekAgentProvider:
             else []
         )
         messages: list[dict[str, Any]] = []
+        self._conversation_events.clear()
         invocation_id, provider_generation = _provider_invocation_identity(context)
         tool_receipts: list[ProviderToolReceipt] = []
 
@@ -469,7 +486,6 @@ class DeepSeekAgentProvider:
         )
         tracker = SemanticToolResultTracker()
         budget_tracker = ToolBudgetTracker(self._budget_limits, start_time=start)
-        consumed_tool_message_ids: set[int] = set()
         resource_attempts = 0
         resource_request_id = uuid4().hex
 
@@ -519,6 +535,51 @@ class DeepSeekAgentProvider:
                     *builder.build_messages(),
                     *messages,
                 ])
+                try:
+                    request_token_count = int(
+                        self._request_tokenizer.count_request(
+                            messages=request_messages,
+                            tools=tools,
+                        )
+                    )
+                except DeepSeekTokenizerError as exc:
+                    log_event(
+                        "deepseek_context_budget_checked",
+                        "failed",
+                        run_id=policy.run_id,
+                        node_id=policy.node_id,
+                        detail={
+                            "provider": self.name,
+                            "model": self._model,
+                            "error_code": str(exc).split(":", 1)[0],
+                        },
+                    )
+                    raise DeepSeekProviderError(
+                        "context_tokenizer_failed",
+                        "DeepSeek request tokenization failed",
+                    ) from exc
+                budget_status = (
+                    "completed"
+                    if request_token_count <= self._max_context_tokens
+                    else "blocked"
+                )
+                log_event(
+                    "deepseek_context_budget_checked",
+                    budget_status,
+                    run_id=policy.run_id,
+                    node_id=policy.node_id,
+                    detail={
+                        "provider": self.name,
+                        "model": self._model,
+                        "token_count": request_token_count,
+                        "max_context_tokens": self._max_context_tokens,
+                    },
+                )
+                if request_token_count > self._max_context_tokens:
+                    raise DeepSeekProviderError(
+                        "context_window_budget_exceeded",
+                        "DeepSeek request exceeds the protected context budget",
+                    )
                 response = await await_with_wall_deadline(
                     self._client.chat_completion(
                         messages=request_messages,
@@ -571,37 +632,19 @@ class DeepSeekAgentProvider:
                         )
                     await asyncio.sleep(0.25 * (2 ** (resource_attempts - 1)))
                     continue
-                for prior in messages:
-                    if prior.get("role") != "tool":
-                        continue
-                    message_identity = id(prior)
-                    if message_identity in consumed_tool_message_ids:
-                        continue
-                    call_id = str(prior.get("tool_call_id", ""))
-                    log_event(
-                        "deepseek_tool_result_consumed",
-                        "completed",
-                        run_id=policy.run_id,
-                        node_id=policy.node_id,
-                        detail={"tool_call_id": call_id, "tool_name": prior.get("name")},
-                    )
-                    prior["content"] = ToolResultReceiptBuilder.build(
-                        str(prior.get("name", "")),
-                        str(prior.get("content", "")),
-                    )
-                    consumed_tool_message_ids.add(message_identity)
-                    log_event(
-                        "deepseek_tool_result_replaced",
-                        "completed",
-                        run_id=policy.run_id,
-                        node_id=policy.node_id,
-                        detail={"tool_call_id": call_id, "tool_name": prior.get("name")},
-                    )
                 message = choice.get("message") or {}
                 tool_calls = message.get("tool_calls") or []
 
                 if tool_calls:
-                    messages.append(_assistant_tool_round_message(message))
+                    assistant_tool_message = _assistant_tool_round_message(message)
+                    messages.append(assistant_tool_message)
+                    self._conversation_events.append({
+                        "role": "assistant",
+                        "content": str(assistant_tool_message.get("content") or ""),
+                        "tool_calls": copy.deepcopy(
+                            assistant_tool_message.get("tool_calls") or []
+                        ),
+                    })
                     for tc in tool_calls:
                         exhausted = budget_tracker.check_before_tool_call()
                         if exhausted:
@@ -628,6 +671,23 @@ class DeepSeekAgentProvider:
                                 tool_call_id=str(tc.get("id", "")),
                             )
                         )
+                        tool_content = registry.tool_result_content(result)
+                        tool_message = {
+                            "role": "tool",
+                            "tool_call_id": tc.get("id"),
+                            "name": tool_name,
+                            "content": tool_content,
+                        }
+                        messages.append(tool_message)
+                        self._conversation_events.append({
+                            "role": "tool",
+                            "content": tool_content,
+                            "tool_result": {
+                                "tool_call_id": str(tc.get("id", "")),
+                                "tool_name": str(tool_name),
+                                "result": to_jsonable_python(result),
+                            },
+                        })
                         tool_receipts.append(
                             _build_tool_receipt(
                                 invocation_id=invocation_id,
@@ -698,12 +758,6 @@ class DeepSeekAgentProvider:
                                 },
                             )
                             return proposal
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc.get("id"),
-                            "name": tool_name,
-                            "content": registry.tool_result_content(result),
-                        })
                     continue
 
                 content = message.get("content")

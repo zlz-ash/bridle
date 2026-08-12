@@ -1,0 +1,24 @@
+{
+  "after_digest": "e4ef22db0ee1f3cb7fd798f7f8d1d8dfe51d5fa622b8a49369e3808a195c1ccb",
+  "before_digest": "8f80a26f8adf7a772aa57060573ce63d7df7e185ecceccd304c15670746e8a78",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [
+        "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-RUNTIME-AGENT-HISTORY-NODE-001",
+      "kind": "requirement",
+      "statement": "Agent 原始消息、工具调用与工具结果必须在项目数据库中按 session_id、agent_id、generation/attempt_id 和单调序号持久化，支持整会话和单 Agent 的有序重建；不得按每个 session 或 Agent 动态创建物理表。计划节点查询必须同时返回当前活跃或最近终态执行摘要，普通调用方不再为了查看节点状态单独查询 execution 模式；完整执行历史和 await 同步保持独立能力。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "692c201992ae75869c49d01ea032d3e327435c46bb8daf49ad4de6d7e6deff91",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-06-20260810b.json",
+  "run_id": "runtime-fix-doc-06-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

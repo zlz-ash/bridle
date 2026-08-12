@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
+from bridle.agent.context import template as context_template
 from bridle.agent.context.template import ContextTemplateBuilder
 from bridle.agent.context.types import ContextPayload
 from bridle.agent.runtime.schemas import AgentContext
@@ -53,6 +55,69 @@ class TestContextTemplateBuilder:
         assert "inspect returned evidence" in lowered
         assert "completion confirmation" in lowered
         assert "report_blocked" in lowered
+
+    def test_planning_system_message_describes_three_project_map_layers(self) -> None:
+        ctx = _minimal_ctx(role="planning")
+        system = ContextTemplateBuilder(ctx).build_messages()[0]["content"].lower()
+
+        assert "plan layer" in system
+        assert "semantic layer" in system
+        assert "code layer" in system
+        assert "concrete file, type, function, or variable" in system
+        assert "read_project_map" in system
+
+    def test_planning_system_message_defines_project_capability_nodes(self) -> None:
+        ctx = _minimal_ctx(role="planning")
+        system = ContextTemplateBuilder(ctx).build_messages()[0]["content"]
+        guidance = getattr(context_template, "_PLANNING_CAPABILITY_NODE_GUIDANCE", None)
+        expected = (
+            "Write plan nodes to translate the user's requested change into project capabilities "
+            "or features that the project is intended to provide, and persist them as confirmable, "
+            "acceptable, and traceable semantic anchors in the project map. A node title names the "
+            "intended capability; its goal explains why the capability is needed, its expected "
+            "behavior, affected scope, and observable completion result. Dependencies express only "
+            "genuine ordering or reliance between project capabilities. Determine node count and "
+            "granularity from the current project's needs. Organize the analysis, implementation, "
+            "tests, verification, and review needed to deliver a capability around that capability "
+            "instead of creating them as project feature nodes. "
+        )
+
+        assert guidance == expected
+        assert system.count(expected) == 1
+        assert "example" not in expected.lower()
+        assert re.search(r"\b(?:one|two|three|\d+)\s+(?:plan\s+)?nodes?\b", expected.lower()) is None
+
+    def test_planning_system_message_locks_terminal_protocol(self) -> None:
+        ctx = _minimal_ctx(role="planning")
+        system = ContextTemplateBuilder(ctx).build_messages()[0]["content"].lower()
+
+        for field in (
+            "role='planning'",
+            "terminal_status",
+            "reason",
+            "summary",
+            "orchestration_summary",
+            "child_attempt_ids",
+        ):
+            assert field in system
+        assert "use completed only when orchestration is genuinely complete" in system
+        assert "report_blocked" in system
+        assert "return blocked with a non-empty reason" in system
+
+    def test_planning_system_message_routes_children_by_final_deliverable(self) -> None:
+        ctx = _minimal_ctx(role="planning")
+        system = ContextTemplateBuilder(ctx).build_messages()[0]["content"].lower()
+
+        assert "final deliverable" in system
+        assert "semantic map" in system
+        assert "blind-spot evidence" in system
+        assert "use mapping" in system
+        assert "code diagnosis needed to implement a change" in system
+        assert "use executing" in system
+        assert "independent read-only review" in system
+        assert "use sidecar" in system
+        assert "vague verbs" in system
+        assert "generic research role or fallback" in system
 
     def test_user_payload_contains_context_layers(self) -> None:
         ctx = _minimal_ctx()

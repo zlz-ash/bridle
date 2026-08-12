@@ -275,7 +275,7 @@ async def test_missing_role_capability_rule_is_hidden_and_denied(
     assert registry.available_tool_definitions() == ()
     result = await registry.execute(
         "read_project_map",
-        {},
+        {"layer": "plan"},
         tool_call_id="tool-missing-role-rule",
     )
 
@@ -366,7 +366,7 @@ async def test_authorization_service_denial_is_not_logged_twice(
 
     result = await registry.execute(
         "read_project_map",
-        {},
+        {"layer": "plan"},
         tool_call_id="tool-resource-denied-once",
     )
 
@@ -376,6 +376,50 @@ async def test_authorization_service_denial_is_not_logged_twice(
     assert calls == []
     assert len(events) == 1
     assert events[0]["reason"] == "default_deny"
+
+
+@pytest.mark.asyncio
+async def test_read_project_map_audit_records_layer_and_mode(
+    test_workspace: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[dict[str, object]] = []
+
+    async def read_map(arguments: dict) -> dict:
+        return {"status": "completed", **arguments}
+
+    registry = _registry(
+        test_workspace,
+        tool_names={"read_project_map"},
+        runtime_handlers={"read_project_map": read_map},
+        decision_logger=lambda event: events.append(dict(event)),
+    )
+    caplog.set_level("INFO", logger="bridle")
+
+    result = await registry.execute(
+        "read_project_map",
+        {"layer": "semantic", "mode": "search", "query": "module"},
+        tool_call_id="tool-map-audit",
+    )
+
+    assert result["status"] == "completed"
+    context = registry._authorization_context
+    assert context is not None
+    request = registry._resource_requests(
+        "read_project_map",
+        {"layer": "semantic", "mode": "search"},
+        context,
+    )[0]
+    assert dict(request.attributes)["layer"] == "semantic"
+    assert dict(request.attributes)["mode"] == "search"
+    tool_logs = [
+        record
+        for record in caplog.records
+        if getattr(record, "action", "").startswith("deepseek_tool_call_")
+    ]
+    assert len(tool_logs) == 2
+    assert all(record.detail["layer"] == "semantic" for record in tool_logs)
+    assert all(record.detail["mode"] == "search" for record in tool_logs)
 
 
 @pytest.mark.asyncio
@@ -554,7 +598,7 @@ async def test_bound_registry_rejects_stale_turn_or_node_context_before_handler(
 
     result = await registry.execute(
         "read_project_map",
-        {},
+        {"layer": "plan"},
         tool_call_id="tool-stale-turn-or-node",
         authorization_context=explicit,
     )
@@ -595,6 +639,38 @@ async def test_pydantic_validation_precedes_runtime_handler(
         "execute_plan_node",
         {"node_id": "node-1", "unexpected": True},
         tool_call_id="tool-validation",
+    )
+
+    assert result["error_code"] == "invalid_tool_arguments"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"node_id": "node-1"},
+        {"node_id": "node-1", "target_role": "reviewing"},
+    ],
+)
+async def test_registry_rejects_invalid_dispatch_role_before_handler(
+    test_workspace: Path,
+    arguments: dict[str, str],
+) -> None:
+    calls: list[dict] = []
+
+    async def dispatch_child(dispatch_arguments: dict) -> dict:
+        calls.append(dispatch_arguments)
+        return {"status": "queued", "attempt_id": "attempt-1"}
+
+    registry = _registry(
+        test_workspace,
+        runtime_handlers={"dispatch_child_agent": dispatch_child},
+    )
+    result = await registry.execute(
+        "dispatch_child_agent",
+        arguments,
+        tool_call_id="tool-dispatch-validation",
     )
 
     assert result["error_code"] == "invalid_tool_arguments"
@@ -659,7 +735,7 @@ async def test_resource_denial_prevents_handler_start(
     )
     result = await registry.execute(
         "read_project_map",
-        {},
+        {"layer": "plan"},
         tool_call_id="tool-resource-denied",
     )
 

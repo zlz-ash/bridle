@@ -21,6 +21,15 @@ from bridle.models.project_session_memory import ProjectSessionMemoryRecord
 from bridle.utils.datetime_util import utc_now_naive
 
 
+class ProjectMessageHistoryReadSchema(ProjectMessageReadSchema):
+    """Expose durable runtime identity while preserving the existing message API."""
+
+    agent_id: str
+    agent_generation: int | None = None
+    attempt_id: str | None = None
+    sequence_no: int
+
+
 class ProjectSessionService:
     """Own shared planning/execution conversations; inputs persist role/messages and outputs are history."""
 
@@ -119,7 +128,11 @@ class ProjectSessionService:
         db: AsyncSession,
         session_id: str,
         message: ProjectMessageCreateSchema,
-    ) -> ProjectMessageReadSchema:
+        *,
+        agent_id: str = "main",
+        agent_generation: int | None = None,
+        attempt_id: str | None = None,
+    ) -> ProjectMessageHistoryReadSchema:
         """Persist one message; session/message input returns it or rejects unavailable project writes."""
         session = await ProjectSessionService._load(db, session_id)
         if not Path(session.project_path_snapshot).is_dir():
@@ -130,6 +143,9 @@ class ProjectSessionService:
             )
         record = ProjectMessageRecord(
             session_id=session.id,
+            agent_id=agent_id,
+            agent_generation=agent_generation,
+            attempt_id=attempt_id,
             role=message.role,
             content=message.content,
             tool_calls=message.tool_calls,
@@ -141,22 +157,43 @@ class ProjectSessionService:
         ProjectSessionService._log(
             "project_message_persist",
             session,
-            detail={"message_id": record.id, "role": record.role},
+            detail={
+                "message_id": record.id,
+                "role": record.role,
+                "agent_id": record.agent_id,
+                "agent_generation": record.agent_generation,
+                "attempt_id": record.attempt_id,
+                "sequence_no": record.sequence_no,
+            },
         )
-        return ProjectMessageReadSchema.model_validate(record)
+        return ProjectMessageHistoryReadSchema.model_validate(record)
 
     @staticmethod
-    async def list_messages(db: AsyncSession, session_id: str) -> list[ProjectMessageReadSchema]:
+    async def list_messages(
+        db: AsyncSession,
+        session_id: str,
+        *,
+        agent_id: str | None = None,
+        attempt_id: str | None = None,
+    ) -> list[ProjectMessageHistoryReadSchema]:
         """Read conversation history; session input returns messages even when the project is missing."""
         await ProjectSessionService._load(db, session_id)
+        statement = select(ProjectMessageRecord).where(
+            ProjectMessageRecord.session_id == session_id
+        )
+        if agent_id is not None:
+            statement = statement.where(ProjectMessageRecord.agent_id == agent_id)
+        if attempt_id is not None:
+            statement = statement.where(ProjectMessageRecord.attempt_id == attempt_id)
         records = (
             await db.execute(
-                select(ProjectMessageRecord)
-                .where(ProjectMessageRecord.session_id == session_id)
-                .order_by(ProjectMessageRecord.created_at, ProjectMessageRecord.id)
+                statement.order_by(ProjectMessageRecord.sequence_no)
             )
         ).scalars().all()
-        return [ProjectMessageReadSchema.model_validate(record) for record in records]
+        return [
+            ProjectMessageHistoryReadSchema.model_validate(record)
+            for record in records
+        ]
 
     @staticmethod
     async def ensure_memory_table(db: AsyncSession) -> None:

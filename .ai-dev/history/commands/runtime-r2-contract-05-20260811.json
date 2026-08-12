@@ -1,0 +1,40 @@
+{
+  "after_digest": "769638d6d6687b87d2024cacceef5e9f22e252e9d1e0a088fe252fba6d49a7fa",
+  "before_digest": "f0a02bbc0bd2d747ec8fb875636b756b7705c2a896e613db56e32975737b88d0",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-EXECUTION-SPEC-LOG-CONTRACT",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "AC-RUNTIME-EXECUTION-SNAPSHOT-001"
+      ],
+      "expected": "Materialize, load, main reuse, and child reuse paths emit node_id, candidate_id, boundary_fingerprint, image_digest, result, and duration_ms through a real LoggingFacade sink, without source bodies, candidate absolute paths, or project absolute paths.",
+      "input": "Run execution_spec materialization, manifest load, main dispatch reuse, and child dispatch reuse with secret-bearing source and absolute paths.",
+      "level": "integration",
+      "mocked_components": [
+        "Provider response only"
+      ],
+      "preconditions": [],
+      "purpose": "Prove execution boundary lifecycle logs are complete enough for audit and remain redacted.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "CandidateService",
+        "AgentGateway",
+        "LoggingFacade"
+      ],
+      "risk": "security",
+      "source_path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "test_symbol": "test_execution_spec_lifecycle_logs_are_complete_and_redacted"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "d59e89bfed0e13baf50b65a47b5a640c059110b52ddd4adc6a419dfdc3755b87",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-05-20260811.json",
+  "run_id": "runtime-r2-contract-05-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

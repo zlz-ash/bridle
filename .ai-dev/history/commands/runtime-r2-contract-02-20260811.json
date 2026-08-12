@@ -1,0 +1,37 @@
+{
+  "after_digest": "e3f7a146e83d83fbb481f9251f40dcd214e26a802e30d40baa82349df9e937bb",
+  "before_digest": "bdfcabf9dc131ad6601b5e310733b86d3150c46cf6871ff875e20194f3552bae",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CHILD-CONVERSATION-CONCURRENT-IDEMPOTENCY",
+      "ci_job": "b04-async-turn-tests",
+      "command": "b04-async-turn-tests",
+      "covers": [
+        "REQ-RUNTIME-AGENT-HISTORY-NODE-001",
+        "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ],
+      "expected": "Two independent AsyncSessions persisting the same attempt and transcript commit exactly one ordered event set; replay with the same fingerprint returns the existing receipt, while the same attempt with different content fails with agent_conversation_identity_conflict.",
+      "input": "Race two sessions on one attempt with identical events, then replay the attempt with a changed tool result.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove production child transcript persistence is exactly-once under concurrent delivery and detects identity conflicts.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectTurnService",
+        "project_messages",
+        "agent_conversation_receipts"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/features/sessions/test_turn_service.py",
+      "test_symbol": "test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "1ec57c40e7aec9a3ae86d807f559359e7556f874b76f082272de98266ff2881c",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-02-20260811.json",
+  "run_id": "runtime-r2-contract-02-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

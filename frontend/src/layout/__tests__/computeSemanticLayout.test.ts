@@ -115,6 +115,20 @@ describe('computeSemanticLayout', () => {
         kind: 'calls',
         weight: 3,
       },
+      {
+        id: 'edge-core-api-imports',
+        source_candidate_id: 'ai-core',
+        target_candidate_id: 'ai-api',
+        kind: 'imports',
+        weight: 2,
+      },
+      {
+        id: 'edge-api-core',
+        source_candidate_id: 'ai-api',
+        target_candidate_id: 'ai-core',
+        kind: 'depends_on',
+        weight: 1,
+      },
     ];
 
     const semantic = computeSemanticLayout(
@@ -130,7 +144,8 @@ describe('computeSemanticLayout', () => {
     expect(semantic.nodes.map((node) => node.id)).toEqual(['ai-core', 'ai-api']);
     expect(semantic.nodes[0]?.title).toContain('120');
     expect(semantic.edges).toEqual([
-      expect.objectContaining({ from: 'ai-core', to: 'ai-api' }),
+      expect.objectContaining({ from: 'ai-core', to: 'ai-api', count: 5, live: true }),
+      expect.objectContaining({ from: 'ai-api', to: 'ai-core', count: 1, live: false }),
     ]);
     expect(semantic.totalEntityCount).toBe(244);
     expect(semantic.renderTruncated).toBe(false);

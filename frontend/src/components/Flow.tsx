@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { DoorIcon, FitIcon, ZoomIn, ZoomOut } from './Icons';
-import type { Layout, LaidOutNode } from '../layout/computeLayout';
+import type { LaidOutEdge, Layout, LaidOutNode } from '../layout/computeLayout';
 
 interface Counts {
   total: number;
@@ -48,9 +48,12 @@ function anchors(n: { x: number; y: number; w: number; h: number }) {
 
 /** Build one dependency edge path; edge/map input exits as an SVG path or null when endpoints are hidden. */
 function edgePath(
-  e: { from: string; to: string; kind: 'flow' },
+  e: { from: string; to: string; kind: 'flow'; points?: Array<{ x: number; y: number }> },
   byId: Map<string, LaidOutNode>,
 ): string | null {
+  if (e.points && e.points.length >= 2) {
+    return e.points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
+  }
   const a = byId.get(e.from);
   const b = byId.get(e.to);
   if (!a || !b) return null;
@@ -66,6 +69,34 @@ function edgePath(
     return `M ${A.b.x} ${A.b.y} V ${midY} H ${B.t.x} V ${B.t.y}`;
   }
   return `M ${A.t.x} ${A.t.y} V ${midY} H ${B.b.x} V ${B.b.y}`;
+}
+
+/** Find the visual midpoint of an edge so aggregated relationship counts stay attached to their route. */
+function edgeMidpoint(e: LaidOutEdge, byId: Map<string, LaidOutNode>): { x: number; y: number } | null {
+  if (e.points && e.points.length >= 2) {
+    const segments = e.points.slice(1).map((point, index) => {
+      const start = e.points![index];
+      return { start, end: point, length: Math.hypot(point.x - start.x, point.y - start.y) };
+    });
+    const target = segments.reduce((sum, segment) => sum + segment.length, 0) / 2;
+    let walked = 0;
+    for (const segment of segments) {
+      if (walked + segment.length >= target) {
+        const ratio = segment.length === 0 ? 0 : (target - walked) / segment.length;
+        return {
+          x: segment.start.x + (segment.end.x - segment.start.x) * ratio,
+          y: segment.start.y + (segment.end.y - segment.start.y) * ratio,
+        };
+      }
+      walked += segment.length;
+    }
+  }
+  const from = byId.get(e.from);
+  const to = byId.get(e.to);
+  if (!from || !to) return null;
+  const A = anchors(from);
+  const B = anchors(to);
+  return { x: (A.cx + B.cx) / 2, y: (A.cy + B.cy) / 2 };
 }
 
 /** Render one map card; laid-out node input exits as a selectable and expandable node view. */
@@ -283,13 +314,21 @@ export function Flow(props: Props) {
               if (!d) return null;
               const blue = e.live;
               const cls = 'edge-line edge-flow' + (e.live ? ' live' : '');
+              const count = e.count ?? 1;
+              const labelPoint = count > 1 ? edgeMidpoint(e, byId) : null;
               return (
-                <path
-                  key={i}
-                  className={cls}
-                  d={d}
-                  markerEnd={blue ? 'url(#arrow-blue)' : 'url(#arrow)'}
-                />
+                <g key={`${e.from}:${e.to}:${i}`}>
+                  <path
+                    className={cls}
+                    d={d}
+                    markerEnd={blue ? 'url(#arrow-blue)' : 'url(#arrow)'}
+                  >
+                    <title>{count > 1 ? `${count} 条模块关系` : `${e.from} → ${e.to}`}</title>
+                  </path>
+                  {labelPoint ? (
+                    <text className="edge-count" x={labelPoint.x} y={labelPoint.y}>×{count}</text>
+                  ) : null}
+                </g>
               );
             })}
           </svg>

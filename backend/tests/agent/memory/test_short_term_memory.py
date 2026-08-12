@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 
 import pytest
 
@@ -230,3 +231,114 @@ class TestIncrementalConversationOptimizer:
             {"id": "m2", "role": "assistant", "content": "retained"},
             {"id": "m3", "role": "user", "content": "current"},
         ]
+
+
+@pytest.mark.asyncio
+async def test_token_budget_compacts_only_complete_old_turns() -> None:
+    optimized: list[list[dict]] = []
+    counted: list[list[dict]] = []
+
+    async def optimizer(_: str, evicted: list[dict]) -> str:
+        optimized.append(copy.deepcopy(evicted))
+        return "old turn summary"
+
+    def token_counter(messages: list[dict]) -> int:
+        counted.append(copy.deepcopy(messages))
+        return len(messages) * 10
+
+    memory = ShortTermMemory(
+        budget=45,
+        recent_window=1,
+        optimizer=optimizer,
+        token_counter=token_counter,
+    )
+    memory.restore(
+        summary="",
+        messages=[
+            {"id": "old-1-user", "role": "user", "content": "first"},
+            {"id": "old-1-assistant", "role": "assistant", "content": "reply"},
+            {"id": "old-2-user", "role": "user", "content": "second"},
+            {"id": "old-2-assistant", "role": "assistant", "content": "reply"},
+        ],
+        anchor_message_id=None,
+    )
+    current = {"id": "current-user", "role": "user", "content": "verbatim current"}
+
+    window = await memory.append([current])
+
+    assert optimized == [[
+        {"id": "old-1-user", "role": "user", "content": "first"},
+        {"id": "old-1-assistant", "role": "assistant", "content": "reply"},
+    ]]
+    assert [item.get("id") for item in window if item.get("id")] == [
+        "old-2-user", "old-2-assistant", "current-user",
+    ]
+    assert window[-1] == current
+    assert len(counted) >= 2
+
+
+def test_official_deepseek_tokenizer_counts_chat_template_offline() -> None:
+    from bridle.agent.memory.deepseek_tokenizer import (
+        TOKENIZER_CONFIG_SHA256,
+        TOKENIZER_JSON_SHA256,
+        DeepSeekRequestTokenizer,
+        DeepSeekTokenizerError,
+    )
+
+    assert TOKENIZER_JSON_SHA256 == (
+        "ecb6f9fc369894346f0511f4074ca75cee5cd5f3b06d02f1ba35fcd39f8e121d"
+    )
+    assert TOKENIZER_CONFIG_SHA256 == (
+        "144a6d92b6012baeb4f2ac41d48ed3458e758f977a0fb5caf75ff07698fc844c"
+    )
+    messages = [
+        {"role": "system", "content": "You are Bridle."},
+        {"role": "user", "content": "Read one file."},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"a.py\"}"},
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": "{\"content\":\"x = 1\"}",
+        },
+    ]
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    }]
+    tokenizer = DeepSeekRequestTokenizer(model="deepseek-chat")
+
+    token_ids = tokenizer.encode_request(messages=messages, tools=tools)
+    without_tools = tokenizer.encode_request(messages=messages, tools=[])
+    without_tool_result = tokenizer.encode_request(messages=messages[:-1], tools=tools)
+
+    assert (
+        len(token_ids),
+        len(without_tools),
+        len(without_tool_result),
+    ) == (93, 44, 82)
+    assert token_ids != without_tools
+    assert token_ids != without_tool_result
+    persisted_messages = [
+        {"role": "user", "content": "first request", "tool_calls": None},
+        {"role": "assistant", "content": "first reply", "tool_calls": None},
+        {"role": "user", "content": "second request", "tool_calls": None},
+    ]
+    assert tokenizer.count_messages(persisted_messages) > 0
+    with pytest.raises(DeepSeekTokenizerError, match="tokenizer_model_unsupported"):
+        DeepSeekRequestTokenizer(model="unknown-model")

@@ -1,0 +1,24 @@
+{
+  "after_digest": "cd049768c58b1fd3d0ff4207d5b6edffcc0a368bdd3465eaae2145ea84347cf6",
+  "before_digest": "53c667f43d1270cde606da461eddac7696a6efcbf7a26d1fd86ce95218813ecf",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [
+        "AC-RUNTIME-EXECUTION-SNAPSHOT-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+      "kind": "requirement",
+      "statement": "计划节点进入可派发状态时必须一次性物化受控 Candidate 工作区引用、读写与测试边界，以及从当前可信执行环境解析出的不可变容器镜像摘要；dispatch_child_agent 只能读取节点执行规格并做一次轻量完整性校验，禁止派发时重新猜测工作集、重复解析镜像或把可变 tag 当作执行身份。镜像只保存引用与摘要，不复制镜像二进制，也不把 Candidate 工作区误称为 Git worktree。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "0606322ebeaab899843a9220410f5a796420b6d58c5fa5cc46860a190b97a378",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-02-20260810b.json",
+  "run_id": "runtime-fix-doc-02-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

@@ -1,0 +1,36 @@
+{
+  "after_digest": "13af260327238f0b1d972b13ff442078bc249303c5346abbd3bad42709ff3e5a",
+  "before_digest": "e3f7a146e83d83fbb481f9251f40dcd214e26a802e30d40baa82349df9e937bb",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-MAILBOX-ACTIVE-PARTIAL-INDEX",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "REQ-RUNTIME-GRANT-MAILBOX-001",
+        "AC-RUNTIME-GRANT-MAILBOX-001"
+      ],
+      "expected": "After thousands of delivered rows and one pending tail row, mailbox claim selects the pending row through the active-status partial index without scanning delivered history or creating a temporary sort.",
+      "input": "Populate a target mailbox with a large delivered history followed by one claimable pending message and inspect the real claim query plan.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove claim latency is bounded by active messages rather than historical mailbox size.",
+      "real_components": [
+        "SQLite project database",
+        "PersistentMailbox",
+        "mail_messages schema migration"
+      ],
+      "risk": "performance",
+      "source_path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "test_symbol": "test_mailbox_claim_uses_partial_active_index_after_large_delivered_history"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "b7d3cf2f02cdf775241f5a0ad2cb6d7806ea70525af54b95b563b9d3b47b9545",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-03-20260811.json",
+  "run_id": "runtime-r2-contract-03-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

@@ -1,0 +1,130 @@
+{
+  "argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "-m",
+    "pytest",
+    "-q",
+    "--basetemp=.ai-dev/runtime/tmp/pytest/runtime-r2-targeted-tests",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_contract_freeze_never_exposes_partial_execution_spec",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_execution_spec_lifecycle_logs_are_complete_and_redacted",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_replay_and_conflict_emit_complete_redacted_logs",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_mailbox_claim_uses_partial_active_index_after_large_delivered_history",
+    "backend/tests/features/project_map/test_child_attempt_store.py::test_plan_node_returns_current_execution_summary"
+  ],
+  "cache_status": "executed",
+  "cleanup_failures": [
+    {
+      "error": "PermissionError: [WinError 5] 拒绝访问。: 'D:\\\\代码仓\\\\Bridle-dev\\\\.ai-dev\\\\runtime\\\\tmp\\\\run-stage\\\\8359f6c9bf835313\\\\tmp8nd7383h'",
+      "error_code": "RUN_STAGE_TEMP_CLEANUP_FAILED",
+      "path": ".ai-dev/runtime/tmp/run-stage/8359f6c9bf835313"
+    }
+  ],
+  "command_digest": "8cb2c2606396a819a30d95bb9f18998b82f8ea5c4330ed58da3775b0b4109718",
+  "command_id": "runtime-r2-targeted-tests",
+  "contract_binding": {
+    "analysis_hash": "6ff78ee2317fdc2f3cdb4bb6071a55b0469ebc87befdecaf2f23826d1c58cbda",
+    "binding_hash": "3d74288cf863f9f50a7626cf877ccd245ac6d7f8e99f4d96e1e528ef2a4b7282",
+    "candidate_hash": "2f093b5d28b521f3eeca80d929303275dee2068a1bcb73db300e17ed3ac479f5",
+    "confirmation_checkpoint": "4a83fb37fd01fbb9ab46ee5f9079a0dde3cf7aaebc77ad6db31fd6276aba1b2e",
+    "confirmation_ref": "chat:ash-approved-plugin-development-2026-08-10",
+    "default_profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+    "kind": "pipeline-contract-binding",
+    "profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+    "profile_receipt_hash": "71ca49c3693316a8c109d8e00f4545e2b17c1e6b7146ab84cbb7574b58595973",
+    "requirements_baseline_hash": "70df71639f7b613a29ffa141bd71b4bbb309f2e3155d804851ce64f913ba6e00",
+    "requirements_receipt_hash": "fe07575a3a81538c50612d0aee4d51ac666b78b202cb4f690d7a40599a26d4df",
+    "schema_version": 1
+  },
+  "contract_status": "bound",
+  "cwd": ".",
+  "duration_seconds": 15.481777,
+  "effective_argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "D:\\代码仓\\Bridle-dev\\.ai-dev\\runtime\\tmp\\pipeline-okf3-green-remediation\\scripts\\pipeline_runtime\\pytest_windows_entry.py",
+    "-q",
+    "--basetemp=.ai-dev/runtime/tmp/pytest/runtime-r2-targeted-tests",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_contract_freeze_never_exposes_partial_execution_spec",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_execution_spec_lifecycle_logs_are_complete_and_redacted",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_replay_and_conflict_emit_complete_redacted_logs",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_mailbox_claim_uses_partial_active_index_after_large_delivered_history",
+    "backend/tests/features/project_map/test_child_attempt_store.py::test_plan_node_returns_current_execution_summary",
+    "-p",
+    "no:cacheprovider"
+  ],
+  "ended_at": "2026-08-11T05:22:28.658398+00:00",
+  "environment_allowlist_digest": "d85ef1d0c3578bc0e1b2aca3e8128713147116d7b4b4bbf576b4d5c3c9e7c177",
+  "evidence_key": "681d0b7129df407ccfa546633b5e8a2190e4ee3a9566904be7c556f658479198",
+  "execution_identity": {
+    "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+    "checkpoint": "6361aa37b1f5a79ac9b715216c01bed10e5413dca73304c424be99bdbfc0b3c4",
+    "dependency_hashes": {},
+    "input_hashes": {
+      "command_entry": "f87001f967d3f1ba36291b5675a61c78a9dc4c451e484f9b18e136fbdb584045",
+      "development_profile": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+      "development_profile_confirmation": "71ca49c3693316a8c109d8e00f4545e2b17c1e6b7146ab84cbb7574b58595973",
+      "environment_allowlist": "d85ef1d0c3578bc0e1b2aca3e8128713147116d7b4b4bbf576b4d5c3c9e7c177",
+      "impact_fingerprint": "6e87ae34171d51176ae4aab499aca512b1ddb0457c3dd0120db1a2939d450cdf",
+      "impact_gate": "b4b14797c3c59f86ae47bf3d40e999556b2fcab2622d6e0b328b040b6c69116c",
+      "pipeline_contract": "3d74288cf863f9f50a7626cf877ccd245ac6d7f8e99f4d96e1e528ef2a4b7282",
+      "requirements_baseline": "70df71639f7b613a29ffa141bd71b4bbb309f2e3155d804851ce64f913ba6e00",
+      "requirements_confirmation": "fe07575a3a81538c50612d0aee4d51ac666b78b202cb4f690d7a40599a26d4df",
+      "scope_snapshot": "bb108dcfd6185d38c1eac537a4b9b04e720e9eedb7f4f184f0eae15d07b95cd8",
+      "strict_policy": "4596123e0bdc8291e9556f25689864e9f7e21bf0debe4b7aea2ed69e41e3eba5"
+    },
+    "policy_version": "pipeline-commands/v1",
+    "scope_hash": "18ac8f39befa9d00a63eb95291c4c797b39b1e9c982e6e87b0ee51fc039e6846",
+    "stage": "green-tests",
+    "tool_version": "0.1.0+codex.20260802075609"
+  },
+  "executor_called": true,
+  "executor_identity": "pipeline-runtime/subprocess-shell-false",
+  "exit_code": 0,
+  "kind": "run-stage",
+  "pytest_policy": {
+    "basetemp": ".ai-dev/runtime/tmp/pytest/8359f6c9bf83",
+    "cacheprovider_disabled": true,
+    "windows_inherited_acl_entry": true
+  },
+  "receipt_hash": "cb213fd86c85fe52e73cb68cc522602c17c44e095e90a146505908e295203922",
+  "receipt_path": ".ai-dev/history/run-stage/681d0b7129df407ccfa546633b5e8a2190e4ee3a9566904be7c556f658479198.json",
+  "run_key": "681d0b7129df407ccfa546633b5e8a2190e4ee3a9566904be7c556f658479198",
+  "schema_version": 1,
+  "selected_targets": [
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_contract_freeze_never_exposes_partial_execution_spec",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_execution_spec_lifecycle_logs_are_complete_and_redacted",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected",
+    "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_replay_and_conflict_emit_complete_redacted_logs",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_mailbox_claim_uses_partial_active_index_after_large_delivered_history",
+    "backend/tests/features/project_map/test_child_attempt_store.py::test_plan_node_returns_current_execution_summary"
+  ],
+  "stage": "green-tests",
+  "started_at": "2026-08-11T05:22:13.188307+00:00",
+  "status": "passed",
+  "stderr_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_path": ".ai-dev/runtime/system/logs/run-stage/48905b84fb0d5f97702a7aea445b7e3b38bf621b41970f7ca255dc64b5457ed1/stderr.log",
+  "stdout_hash": "e1e6d0e5f6a7729c45a3d33c34d75eed832074092eb048c3f7353844e39e9489",
+  "stdout_path": ".ai-dev/runtime/system/logs/run-stage/48905b84fb0d5f97702a7aea445b7e3b38bf621b41970f7ca255dc64b5457ed1/stdout.log",
+  "strict_incremental_gate": {
+    "scope": "targeted",
+    "stage": "green-tests",
+    "status": "remediation",
+    "targets": [
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_contract_freeze_never_exposes_partial_execution_spec",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_execution_spec_lifecycle_logs_are_complete_and_redacted",
+      "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected",
+      "backend/tests/features/sessions/test_turn_service.py::test_child_conversation_replay_and_conflict_emit_complete_redacted_logs",
+      "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_mailbox_claim_uses_partial_active_index_after_large_delivered_history",
+      "backend/tests/features/project_map/test_child_attempt_store.py::test_plan_node_returns_current_execution_summary"
+    ]
+  },
+  "test_summary": {
+    "counts": {
+      "passed": 6
+    },
+    "framework": "pytest",
+    "observed_tests": 6
+  },
+  "timed_out": false
+}

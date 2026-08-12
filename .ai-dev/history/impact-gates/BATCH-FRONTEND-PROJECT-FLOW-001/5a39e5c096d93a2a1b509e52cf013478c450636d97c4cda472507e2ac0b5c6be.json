@@ -1,0 +1,66 @@
+{
+  "batch_id": "BATCH-FRONTEND-PROJECT-FLOW-001",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/features/projects/test_directory_picker_api.py",
+        "untraced-changed-file:docs/project/api_spec.md",
+        "untraced-changed-file:frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+        "untraced-changed-file:frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+        "untraced-changed-file:frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts"
+      ]
+    }
+  ],
+  "checkpoint": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "gate_hash": "5a39e5c096d93a2a1b509e52cf013478c450636d97c4cda472507e2ac0b5c6be",
+  "head_sha": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "impact_fingerprint": "291534ec91f8692f5625ddbf0c7e74e95a11350d00a209afce9ced2aab99dc71",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "f210c5019eb7a379f47097d894a44498aa010bb3aba5d6b0bc49477485c94ca5",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "8273d6a8767e50cc53e9aa8e212fe00b734ba76570dfa03e8a10bc406757cf6e"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-FRONTEND-PROJECT-FLOW-001/5a39e5c096d93a2a1b509e52cf013478c450636d97c4cda472507e2ac0b5c6be.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/features/projects/test_directory_picker_api.py",
+        "untraced-changed-file:docs/project/api_spec.md",
+        "untraced-changed-file:frontend/src/components/__tests__/WorkspaceSwitcher.display.test.tsx",
+        "untraced-changed-file:frontend/src/components/__tests__/WorkspaceSwitcher.test.tsx",
+        "untraced-changed-file:frontend/src/lib/__tests__/workspaceDirectoryPicker.test.ts"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

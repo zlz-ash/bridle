@@ -1,0 +1,39 @@
+{
+  "batch_id": "BATCH-FRONTEND-PROJECT-FLOW-001",
+  "blockers": [
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "gate_hash": "0892f1a4b5859187bb363aa389c02d39cf2eabce97baa5b74c752d961d5c2ece",
+  "head_sha": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "impact_fingerprint": "e92c5dcd41a25e333e7b6771dfd042bf98fa22c85a299c9d5ba0558d83535509",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "fdf6acbdb2eb6aba07e189d80e73b594e39ef13698c1817a276b14fc994785cc",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "bd8a68cacf81c796a6b41df8d1a864eecb9d24b6023bcf143777292fd9c9aa4f"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-FRONTEND-PROJECT-FLOW-001/0892f1a4b5859187bb363aa389c02d39cf2eabce97baa5b74c752d961d5c2ece.json",
+  "remediation_work_items": [
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

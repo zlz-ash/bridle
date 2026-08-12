@@ -1,0 +1,22 @@
+{
+  "after_digest": "8f80a26f8adf7a772aa57060573ce63d7df7e185ecceccd304c15670746e8a78",
+  "before_digest": "e4ab8262ebbc9d49b883dbf63d465816671a081d97a9eaae65e8c1033772ff5e",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "AC-RUNTIME-AGENT-HISTORY-NODE-001",
+      "kind": "acceptance",
+      "statement": "迁移与定向测试覆盖同一 session 下主 Agent、executing、mapping、sidecar 的消息和工具链隔离及全会话排序，旧消息继续可读；SQLite 查询计划命中 session+sequence、session+agent+sequence、attempt+sequence、mail target+status 和 child attempt session 复合索引，不出现目标查询全表扫描或临时排序；读取计划节点一次返回 node 与 current_execution 摘要，而完整历史和 await 接口行为保持不变。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "b5e862337007f3926aa3c8e6c43a97effe2d8fbccb53d7eaeb5c64dff3ec6023",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-05-20260810b.json",
+  "run_id": "runtime-fix-doc-05-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

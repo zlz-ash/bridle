@@ -5,6 +5,7 @@ import type { BadgeTone } from '../ds';
 import { Folder } from '../ds/Icons';
 import type {
   BlindSpot,
+  MapArbitrationItem,
   ModuleCandidate,
   ModuleInterfaceCandidate,
   NodeRead,
@@ -25,17 +26,37 @@ export interface RightInspectorProps {
   workspaceLabel?: string | null;
   sessionId?: string | null;
   blindSpots?: BlindSpot[];
-  pendingArbitrationCount?: number;
+  pendingArbitration?: MapArbitrationItem[];
   moduleCandidates?: ModuleCandidate[];
   moduleInterfaceCandidates?: ModuleInterfaceCandidate[];
   candidateDecisionKey?: string | null;
   candidateDecisionError?: string | null;
+  candidateDecisionNotice?: string | null;
   onModuleCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
   onInterfaceCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
+  onArbitrationDecision?: (objectionId: string, decision: 'accepted' | 'rejected') => void;
 }
 
 const MIN_W = 280;
 const MAX_W = 720;
+const ARBITRATION_PAGE_SIZE = 30;
+const CANDIDATE_CARD_STYLE: CSSProperties = {
+  border: '1px solid var(--hairline)',
+  borderRadius: 8,
+  padding: '10px 12px',
+  fontSize: 12,
+};
+
+function summarizeRecord(record: Record<string, unknown>) {
+  return Object.values(record)
+    .filter((value): value is string | number | boolean => (
+      typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+    ))
+    .map(String)
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(' · ');
+}
 
 const STATUS_TONE: Record<NodeStatus, BadgeTone> = {
   pending: 'idle',
@@ -300,59 +321,156 @@ function TabButton({
   );
 }
 
-/** List open blind spots and pending arbitration for bootstrap review. */
+/** List only map decisions that require human confirmation. */
 function IssuesTab({
-  blindSpots,
-  pendingArbitrationCount,
+  pendingArbitration,
   moduleCandidates,
   moduleInterfaceCandidates,
   candidateDecisionKey,
   candidateDecisionError,
+  candidateDecisionNotice,
   onModuleCandidateDecision,
   onInterfaceCandidateDecision,
+  onArbitrationDecision,
 }: {
-  blindSpots: BlindSpot[];
-  pendingArbitrationCount: number;
+  pendingArbitration: MapArbitrationItem[];
   moduleCandidates: ModuleCandidate[];
   moduleInterfaceCandidates: ModuleInterfaceCandidate[];
   candidateDecisionKey: string | null;
   candidateDecisionError: string | null;
+  candidateDecisionNotice: string | null;
   onModuleCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
   onInterfaceCandidateDecision?: (candidateId: string, status: 'confirmed' | 'rejected') => void;
+  onArbitrationDecision?: (objectionId: string, decision: 'accepted' | 'rejected') => void;
 }) {
-  const pendingModules = moduleCandidates.filter((candidate) => candidate.status === 'candidate');
-  const pendingInterfaces = moduleInterfaceCandidates.filter((candidate) => candidate.status === 'candidate');
+  const [arbitrationPage, setArbitrationPage] = useState(0);
+  const pendingArbitrations = useMemo(
+    () => pendingArbitration.filter((item) => item.status === 'pending'),
+    [pendingArbitration],
+  );
+  const pendingModules = useMemo(
+    () => moduleCandidates.filter((candidate) => candidate.status === 'candidate'),
+    [moduleCandidates],
+  );
+  const pendingInterfaces = useMemo(
+    () => moduleInterfaceCandidates.filter((candidate) => candidate.status === 'candidate'),
+    [moduleInterfaceCandidates],
+  );
   const pendingCandidateCount = pendingModules.length + pendingInterfaces.length;
-  const candidateCard: CSSProperties = {
-    border: '1px solid var(--hairline)',
-    borderRadius: 8,
-    padding: '10px 12px',
-    fontSize: 12,
-  };
+  const arbitrationPageCount = Math.max(
+    1,
+    Math.ceil(pendingArbitrations.length / ARBITRATION_PAGE_SIZE),
+  );
+  const visibleArbitrations = useMemo(
+    () => pendingArbitrations.slice(
+      arbitrationPage * ARBITRATION_PAGE_SIZE,
+      (arbitrationPage + 1) * ARBITRATION_PAGE_SIZE,
+    ),
+    [arbitrationPage, pendingArbitrations],
+  );
+
+  useEffect(() => {
+    setArbitrationPage((current) => Math.min(current, arbitrationPageCount - 1));
+  }, [arbitrationPageCount]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {pendingArbitrationCount > 0 ? (
-        <div style={{ color: 'var(--accent-copper)', fontSize: 13 }}>
-          {pendingArbitrationCount} semantic annotation(s) awaiting arbitration
-        </div>
-      ) : null}
-      <div style={eyebrow('')}>AI candidates</div>
       {candidateDecisionError ? (
         <div style={{ color: 'var(--accent-copper)', fontSize: 12 }}>{candidateDecisionError}</div>
       ) : null}
+      {candidateDecisionNotice ? (
+        <div role="status" style={{ color: 'var(--accent-sage)', fontSize: 12 }}>
+          {candidateDecisionNotice}
+        </div>
+      ) : null}
+      <div style={eyebrow('')}>地图注释</div>
+      {pendingArbitrations.length === 0 ? (
+        <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>当前没有需要仲裁的地图注释。</div>
+      ) : (
+        visibleArbitrations.map((item) => {
+          const decisionKey = `arbitration:${item.id}`;
+          const deciding = candidateDecisionKey === decisionKey;
+          const evidence = summarizeRecord(item.evidence);
+          const suggestion = summarizeRecord(item.suggested_resolution);
+          return (
+            <div key={decisionKey} style={CANDIDATE_CARD_STYLE}>
+              <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>
+                {item.objection_type.replace(/[_-]+/g, ' ')}
+              </div>
+              {item.related_node_ids.length > 0 ? (
+                <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>
+                  关联节点：{item.related_node_ids.slice(0, 3).join(', ')}
+                  {item.related_node_ids.length > 3 ? ` 等 ${item.related_node_ids.length} 个` : ''}
+                </div>
+              ) : null}
+              {evidence ? (
+                <div style={{ color: 'var(--text-cream-2)', marginTop: 6 }}>证据：{evidence}</div>
+              ) : null}
+              {suggestion ? (
+                <div style={{ color: 'var(--text-cream-2)', marginTop: 4 }}>建议：{suggestion}</div>
+              ) : null}
+              <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  aria-label="接受地图注释"
+                  disabled={candidateDecisionKey !== null}
+                  onClick={() => onArbitrationDecision?.(item.id, 'accepted')}
+                >
+                  {deciding ? '正在保存…' : '接受'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="拒绝地图注释"
+                  disabled={candidateDecisionKey !== null}
+                  onClick={() => onArbitrationDecision?.(item.id, 'rejected')}
+                >
+                  拒绝
+                </Button>
+              </div>
+            </div>
+          );
+        })
+      )}
+      {pendingArbitrations.length > ARBITRATION_PAGE_SIZE ? (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="上一页地图注释"
+            disabled={arbitrationPage === 0}
+            onClick={() => setArbitrationPage((page) => Math.max(0, page - 1))}
+          >
+            上一页
+          </Button>
+          <span style={{ color: 'var(--text-cream-3)', fontSize: 12 }}>
+            {arbitrationPage + 1} / {arbitrationPageCount}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="下一页地图注释"
+            disabled={arbitrationPage >= arbitrationPageCount - 1}
+            onClick={() => setArbitrationPage((page) => Math.min(arbitrationPageCount - 1, page + 1))}
+          >
+            下一页
+          </Button>
+        </div>
+      ) : null}
+      <div style={eyebrow('')}>模块候选</div>
       {pendingCandidateCount === 0 ? (
-        <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>No AI candidates awaiting a decision.</div>
+        <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>当前没有需要确认的模块候选。</div>
       ) : (
         <>
           {pendingModules.map((candidate) => {
             const decisionKey = `module:${candidate.id}`;
             const deciding = candidateDecisionKey === decisionKey;
             return (
-              <div key={decisionKey} style={candidateCard}>
+              <div key={decisionKey} style={CANDIDATE_CARD_STYLE}>
                 <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>{candidate.name}</div>
                 <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>
-                  Module · {Math.round(candidate.confidence * 100)}% confidence
+                  语义模块 · 置信度 {Math.round(candidate.confidence * 100)}%
                 </div>
                 {candidate.files?.length ? (
                   <div style={{ color: 'var(--text-cream-2)', marginTop: 4 }}>
@@ -363,20 +481,20 @@ function IssuesTab({
                   <Button
                     size="sm"
                     variant="primary"
-                    aria-label="Confirm module candidate"
+                    aria-label="确认模块候选"
                     disabled={candidateDecisionKey !== null}
                     onClick={() => onModuleCandidateDecision?.(candidate.id, 'confirmed')}
                   >
-                    {deciding ? 'Saving…' : 'Confirm'}
+                    {deciding ? '正在保存…' : '确认'}
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label="Reject module candidate"
+                    aria-label="拒绝模块候选"
                     disabled={candidateDecisionKey !== null}
                     onClick={() => onModuleCandidateDecision?.(candidate.id, 'rejected')}
                   >
-                    Reject
+                    拒绝
                   </Button>
                 </div>
               </div>
@@ -386,10 +504,10 @@ function IssuesTab({
             const decisionKey = `interface:${candidate.id}`;
             const deciding = candidateDecisionKey === decisionKey;
             return (
-              <div key={decisionKey} style={candidateCard}>
+              <div key={decisionKey} style={CANDIDATE_CARD_STYLE}>
                 <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>{candidate.symbol}</div>
                 <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>
-                  Interface · {candidate.from_module} → {candidate.to_module} · {Math.round(candidate.confidence * 100)}% confidence
+                  模块接口 · {candidate.from_module} → {candidate.to_module} · 置信度 {Math.round(candidate.confidence * 100)}%
                 </div>
                 {Object.keys(candidate.signature).length > 0 ? (
                   <div style={{ color: 'var(--text-cream-2)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
@@ -400,46 +518,26 @@ function IssuesTab({
                   <Button
                     size="sm"
                     variant="primary"
-                    aria-label="Confirm interface candidate"
+                    aria-label="确认接口候选"
                     disabled={candidateDecisionKey !== null}
                     onClick={() => onInterfaceCandidateDecision?.(candidate.id, 'confirmed')}
                   >
-                    {deciding ? 'Saving…' : 'Confirm'}
+                    {deciding ? '正在保存…' : '确认'}
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label="Reject interface candidate"
+                    aria-label="拒绝接口候选"
                     disabled={candidateDecisionKey !== null}
                     onClick={() => onInterfaceCandidateDecision?.(candidate.id, 'rejected')}
                   >
-                    Reject
+                    拒绝
                   </Button>
                 </div>
               </div>
             );
           })}
         </>
-      )}
-      <div style={eyebrow('')}>Open blind spots</div>
-      {blindSpots.length === 0 ? (
-        <div style={{ color: 'var(--text-cream-3)', fontSize: 13 }}>No open blind spots.</div>
-      ) : (
-        blindSpots.map((spot) => (
-          <div
-            key={spot.id}
-            style={{
-              border: '1px solid var(--hairline)',
-              borderRadius: 8,
-              padding: '10px 12px',
-              fontSize: 12,
-            }}
-          >
-            <div style={{ fontWeight: 600, color: 'var(--text-cream-1)' }}>{spot.kind}</div>
-            <div style={{ color: 'var(--text-cream-3)', marginTop: 4 }}>{spot.file_path ?? '—'}</div>
-            <div style={{ color: 'var(--text-cream-2)', marginTop: 4 }}>{spot.source}</div>
-          </div>
-        ))
       )}
     </div>
   );
@@ -456,14 +554,15 @@ export function RightInspector({
   node,
   workspaceLabel,
   sessionId,
-  blindSpots = [],
-  pendingArbitrationCount = 0,
+  pendingArbitration = [],
   moduleCandidates = [],
   moduleInterfaceCandidates = [],
   candidateDecisionKey = null,
   candidateDecisionError = null,
+  candidateDecisionNotice = null,
   onModuleCandidateDecision,
   onInterfaceCandidateDecision,
+  onArbitrationDecision,
 }: RightInspectorProps) {
   const draggingRef = useRef(false);
   const [hoverHandle, setHoverHandle] = useState(false);
@@ -471,14 +570,15 @@ export function RightInspector({
   const label = node ? STATUS_LABEL[node.status] : '';
   const issuesContent = (
     <IssuesTab
-      blindSpots={blindSpots}
-      pendingArbitrationCount={pendingArbitrationCount}
+      pendingArbitration={pendingArbitration}
       moduleCandidates={moduleCandidates}
       moduleInterfaceCandidates={moduleInterfaceCandidates}
       candidateDecisionKey={candidateDecisionKey}
       candidateDecisionError={candidateDecisionError}
+      candidateDecisionNotice={candidateDecisionNotice}
       onModuleCandidateDecision={onModuleCandidateDecision}
       onInterfaceCandidateDecision={onInterfaceCandidateDecision}
+      onArbitrationDecision={onArbitrationDecision}
     />
   );
 
@@ -504,10 +604,9 @@ export function RightInspector({
 
   return (
     <aside
+      className="bridle-right-inspector"
       style={{
-        position: 'relative',
         width,
-        flex: 'none',
         display: 'flex',
         background: 'var(--panel)',
         borderLeft: '1px solid var(--hairline)',
@@ -550,7 +649,7 @@ export function RightInspector({
         >
           <TabButton id="Node Info" label="Node Info" active={tab === 'Node Info'} onClick={setTab} />
           <TabButton id="Files" label="Files" active={tab === 'Files'} onClick={setTab} />
-          <TabButton id="Issues" label="Issues" active={tab === 'Issues'} onClick={setTab} />
+          <TabButton id="Issues" label="待确认" active={tab === 'Issues'} onClick={setTab} />
         </div>
 
         {/* Tab content */}

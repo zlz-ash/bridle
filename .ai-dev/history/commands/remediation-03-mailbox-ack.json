@@ -1,0 +1,37 @@
+{
+  "after_digest": "edb6328eb72a823f9960aac76a441766fed8a09b2320e6b34ed7d5ee87f07e74",
+  "before_digest": "f221b1ffb114b5e588a4281d05ef3ddaafa8c26b51c1e2d62159bbefb9f5483c",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-MAILBOX-COMMIT-ACK-RECONCILE",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "AC-RUNTIME-GRANT-MAILBOX-001"
+      ],
+      "expected": "The committed result is reused without Provider replay; mail becomes delivered; the claim query has no table scan or temporary sort; ack_reconciled contains trace/message/project/agent/generation/duration/attempt and no message body.",
+      "input": "Persist RuntimeInputResult, interrupt the first mailbox ack, restart, and redeliver the same message_id.",
+      "level": "integration",
+      "mocked_components": [
+        "Provider call counter"
+      ],
+      "preconditions": [],
+      "purpose": "Prove restart reconciliation, query shape, structured logging, and redaction on the committed-result path.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "test_symbol": "test_restarted_consumer_acks_committed_result_without_provider_replay"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "6324979857a7719b49b1af4687e3d322098f0a64b0a4dfbba32b32cc68f04078",
+  "receipt_path": ".ai-dev/history/commands/remediation-03-mailbox-ack.json",
+  "run_id": "remediation-03-mailbox-ack",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

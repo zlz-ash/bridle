@@ -1,0 +1,37 @@
+{
+  "after_digest": "e416e88a426a7027c896527f840cda3644fe9382bb7ae620e735a04961f07da0",
+  "before_digest": "87034919c1a51a85594a26739b9efac1faba2120cfaeac1816cdb62ff8002071",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-MAILBOX-LOST-LEASE-NOT-DELIVERED",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "AC-RUNTIME-GRANT-MAILBOX-001"
+      ],
+      "expected": "The stale consumer receives lost_lease and cannot deliver; lease_lost contains trace/message/project/agent/generation/duration/attempt and never exposes the lease token.",
+      "input": "Replace the lease token before the first consumer commits its acknowledgement.",
+      "level": "integration",
+      "mocked_components": [
+        "lease handoff timing"
+      ],
+      "preconditions": [],
+      "purpose": "Prove an obsolete consumer cannot acknowledge after lease loss and logging remains complete and redacted.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "test_symbol": "test_lost_lease_does_not_deliver_and_logs_lease_lost"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "fc5c02d5ff6603496c0f10045b749ad925b61f6895d945471225798eecb84066",
+  "receipt_path": ".ai-dev/history/commands/remediation-05-mailbox-lost-lease.json",
+  "run_id": "remediation-05-mailbox-lost-lease",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

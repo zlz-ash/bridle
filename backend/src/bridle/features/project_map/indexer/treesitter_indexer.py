@@ -428,6 +428,16 @@ def _resolve_python_import(importing_rel: str, module: str, files: set[str]) -> 
         normalized = posixpath.normpath(candidate).lstrip("./")
         if normalized in files:
             return normalized
+    if not module.startswith("."):
+        root_based = "/".join(module.split("."))
+        suffixes = (f"{root_based}.py", posixpath.join(root_based, "__init__.py"))
+        matches = sorted(
+            path
+            for path in files
+            if any(path == suffix or path.endswith(f"/{suffix}") for suffix in suffixes)
+        )
+        if len(matches) == 1:
+            return matches[0]
     return None
 
 

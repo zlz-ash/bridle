@@ -1,0 +1,840 @@
+{
+  "batch_id": null,
+  "cleanup_complete": true,
+  "entries": [
+    {
+      "content_hash": "281a97bac9a7a78e63112ab412f107fb56a9ceca635836f8137b2ae09c10a2f4",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/.bridle/runtime/recovery-4c42ab3f6dd941829fb166cb56a8949f.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/.bridle/runtime/recovery-4c42ab3f6dd941829fb166cb56a8949f.sqlite3"
+    },
+    {
+      "content_hash": "6350277eacb00cf466945f6b6dfbd30e84333f40b1b8a3c06f75a5d8b4a75f26",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "d14f1e8bdc4350dc1f3393d51e7dc305a58d113502fd67c8e19d1ce5430a6d90",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/mail.db"
+    },
+    {
+      "content_hash": "b9c56c895cb97a6b7cf0b4c15194b97a4c55745a99dc884a2e91b7531b0564cc",
+      "size": 45465600,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/plan.db"
+    },
+    {
+      "content_hash": "15158d855d13bbf5a9d3c914d3895d469af3bd5e9982e2e8cdf6fa1a9c13f9c9",
+      "size": 91680,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/plan.db-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_close_active_gateway_session_cancels_children_and_preserves_history_busy_-178ed67e/active-close-runtime/.bridle/plan.db-journal"
+    },
+    {
+      "content_hash": "9bbcaf2be337a62efb55820f63994d4be016794daf11fd885b731e9c271f78fa",
+      "size": 98304,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_concurrent_completed_observations_are_all_durable-93756443/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_concurrent_completed_observations_are_all_durable-93756443/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3"
+    },
+    {
+      "content_hash": "bf59eb59d06d6e4fc437e0ed81ca914bdd940146b969436622db0a8f84b64f16",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "aad4d3828b954133df61964f4e4e15d52cc32b6018d89bb171fb44024881b906",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/mail.db"
+    },
+    {
+      "content_hash": "2dd68f50a31afd2df83a23865971d97cbbf597a734fc9ee1de7b5c04cc386418",
+      "size": 45457408,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/plan.db"
+    },
+    {
+      "content_hash": "e2fb5368a3fd3abd6514365ad78f03147481ef9e12930fb0e698d8a99bc4811c",
+      "size": 91680,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/plan.db-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_converse_translates_provider_error_to_safe_http_contract_timeout-504_-31cc9a1a/provider-error-upstream_provider_timeout/.bridle/plan.db-journal"
+    },
+    {
+      "content_hash": "706bb5b1a9ecc6f4b8d303f0c44ed0f76e047903bcd38b0e6dad6ca7dd9b1098",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-38e7ec75/.pytest-tmp/tmp_path/observability-app-one/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-38e7ec75/.pytest-tmp/tmp_path/observability-app-one/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "706bb5b1a9ecc6f4b8d303f0c44ed0f76e047903bcd38b0e6dad6ca7dd9b1098",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-38e7ec75/.pytest-tmp/tmp_path/observability-app-two/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-38e7ec75/.pytest-tmp/tmp_path/observability-app-two/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "706bb5b1a9ecc6f4b8d303f0c44ed0f76e047903bcd38b0e6dad6ca7dd9b1098",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-c2401e2e/.pytest-tmp/tmp_path/observability-app-one/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-c2401e2e/.pytest-tmp/tmp_path/observability-app-one/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "706bb5b1a9ecc6f4b8d303f0c44ed0f76e047903bcd38b0e6dad6ca7dd9b1098",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-c2401e2e/.pytest-tmp/tmp_path/observability-app-two/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_create_app_owns_an_independent_observability_facade-c2401e2e/.pytest-tmp/tmp_path/observability-app-two/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "e7034720f71bae5b114bf5d3c02a5323a0aedf322b277a39477e8362cdc70655",
+      "size": 582,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/diagnostics/control-envelope.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/diagnostics/control-envelope.json"
+    },
+    {
+      "content_hash": "88e30363e8b522bf2cd6469d14300bc4494bd78a680d638ba59a0c4ad0406a3a",
+      "size": 682,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/diagnostics/test-request.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/diagnostics/test-request.json"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/_active/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "1304d3d24bd70220d555b4627d62ad9e5b4d6196cb7ba1d50ecf62db73f57c5d",
+      "size": 233,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/output/manifest.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/output/manifest.json"
+    },
+    {
+      "content_hash": "407104662c83d22432f85bd101234be65904b4389554870fbc496c3b34c24c14",
+      "size": 5,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/project/marker.txt",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/project/marker.txt"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-a-0/candidates/c1/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "281565eb546c88c8543fdb3d7e92f19720d8ae0619b51d68350750ea2041dec9",
+      "size": 582,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/diagnostics/control-envelope.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/diagnostics/control-envelope.json"
+    },
+    {
+      "content_hash": "bbb5138e8d7665aa2b9a2a0bb805fa230380615ada4a090b73d0e23cea5b0046",
+      "size": 682,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/diagnostics/test-request.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/diagnostics/test-request.json"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/_active/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "281565eb546c88c8543fdb3d7e92f19720d8ae0619b51d68350750ea2041dec9",
+      "size": 582,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/diagnostics/control-envelope.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/diagnostics/control-envelope.json"
+    },
+    {
+      "content_hash": "bbb5138e8d7665aa2b9a2a0bb805fa230380615ada4a090b73d0e23cea5b0046",
+      "size": 682,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/diagnostics/test-request.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/diagnostics/test-request.json"
+    },
+    {
+      "content_hash": "94e28291742cea5b25ef2a4e25c5c6b8fa27aada3185081e0a811240bc42c439",
+      "size": 233,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/output/manifest.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/output/manifest.json"
+    },
+    {
+      "content_hash": "4c42969a72fadf45ece0cc94086b1cc21c483aa88f2315f9c6cf321d6ecc83bc",
+      "size": 5,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/project/marker.txt",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/project/marker.txt"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_different_modules_can_run_in_parallel_0_-dc95666a/.bridle/runtime/modules/parallel-b-0/candidates/c1/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "2d670e812f5e647ca4bbb76bad4632af081f979083b74eaa24c99cd34872361d",
+      "size": 45056,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_failure_attempts_keep_event_and_body_ids_stable-6130c67d/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_failure_attempts_keep_event_and_body_ids_stable-6130c67d/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3"
+    },
+    {
+      "content_hash": "840be8cf3e2414d353132d7626b6ddf098fe3d0cf3117898b015f9315d1fc4bc",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_child_failure_is_applied_and_acked_before_destroy-506b9475/.bridle/runtime/recovery-a5e6fa807c0f43c9af4e1a753a456979.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_child_failure_is_applied_and_acked_before_destroy-506b9475/.bridle/runtime/recovery-a5e6fa807c0f43c9af4e1a753a456979.sqlite3"
+    },
+    {
+      "content_hash": "0bd810944f25e1e82a633babac064a497cb6c24241a82372473e6d66eac7bafb",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "6e6b5a6ad79dff88802bcf40e6795add043074dd4f7e306b793a5ced41e1fa79",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/mail.db"
+    },
+    {
+      "content_hash": "c325240da02229f83a7d5baedf64963f29f613ff2bbc93d10d610376d3ca7b80",
+      "size": 45862912,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_gateway_revokes_turn_grant_when_registry_construction_fails-356d0aaf/turn-registry-construction-failure/.bridle/plan.db"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_http_client_close_failure_is_structured_and_database_cleanup_continues-8332acda/.pytest-tmp/tmp_path/client-close-failure/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_http_client_close_failure_is_structured_and_database_cleanup_continues-8332acda/.pytest-tmp/tmp_path/client-close-failure/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_http_client_close_failure_is_structured_and_database_cleanup_continues-a153f0ec/.pytest-tmp/tmp_path/client-close-failure/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_http_client_close_failure_is_structured_and_database_cleanup_continues-a153f0ec/.pytest-tmp/tmp_path/client-close-failure/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/baseline/src/9dcf8f.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/baseline/src/9dcf8f.py"
+    },
+    {
+      "content_hash": "5c17a5655b0bbcf73d7a21de961091f7ec9775dffb23f9e81f6a414714c7fbf1",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/baseline/tests/test_9dcf8f.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/baseline/tests/test_9dcf8f.py"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/project/src/9dcf8f.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/project/src/9dcf8f.py"
+    },
+    {
+      "content_hash": "5c17a5655b0bbcf73d7a21de961091f7ec9775dffb23f9e81f6a414714c7fbf1",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/project/tests/test_9dcf8f.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/project/tests/test_9dcf8f.py"
+    },
+    {
+      "content_hash": "51bad1da378beeb119be0ef5e6838dca374666f61756bae7aeb319a379a5e488",
+      "size": 1520,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/workspace-manifest.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-9dcf8f/candidates/c-r/workspace-manifest.json"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/baseline/src/beaf61.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/baseline/src/beaf61.py"
+    },
+    {
+      "content_hash": "1acd627618dd15577fbbedee3a4ee72a2d244632cac446b7e9c15fa409974161",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/baseline/tests/test_beaf61.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/baseline/tests/test_beaf61.py"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/project/src/beaf61.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/project/src/beaf61.py"
+    },
+    {
+      "content_hash": "1acd627618dd15577fbbedee3a4ee72a2d244632cac446b7e9c15fa409974161",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/project/tests/test_beaf61.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/project/tests/test_beaf61.py"
+    },
+    {
+      "content_hash": "efb0998528317fe25548b4047b1f85fb5a0c4b6f96e215ce644aaa53e2da7afe",
+      "size": 2348,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/workspace-manifest.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-beaf61/candidates/c-q/workspace-manifest.json"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/baseline/src/cee8bd.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/baseline/src/cee8bd.py"
+    },
+    {
+      "content_hash": "ec2e9e0ec1025632fcc34f228f2054dd67c8af20d0fda5405c3f08f1f473a92b",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/baseline/tests/test_cee8bd.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/baseline/tests/test_cee8bd.py"
+    },
+    {
+      "content_hash": "5d51eb2857a20ccf636f995d626569aa5237da347cf4c682e5d83611db36e189",
+      "size": 11,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/project/src/cee8bd.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/project/src/cee8bd.py"
+    },
+    {
+      "content_hash": "ec2e9e0ec1025632fcc34f228f2054dd67c8af20d0fda5405c3f08f1f473a92b",
+      "size": 37,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/project/tests/test_cee8bd.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/project/tests/test_cee8bd.py"
+    },
+    {
+      "content_hash": "222781b3e5b6033f330c24933b7a3a270606d3ffb5e45028373fc8c591620163",
+      "size": 2356,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/workspace-manifest.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_lifespan_recovers_verification_without_new_request-0bac5798/.pytest-tmp/tmp_path/.bridle/runtime/modules/m-cee8bd/candidates/c-d/workspace-manifest.json"
+    },
+    {
+      "content_hash": "289d0339dde7e77e79ba19e654bf602c88de4f4070087f44b100ae75f89fd755",
+      "size": 45056,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_mark_exported_is_idempotent_and_never_deletes_rows-8f947733/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_mark_exported_is_idempotent_and_never_deletes_rows-8f947733/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3"
+    },
+    {
+      "content_hash": "337656e79e980ee49ac5f9e4b238385074f048a98ab0519895301c1d1b037fd5",
+      "size": 45056,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_observation_create_update_and_trace_finish_preserve_sequence-1db68582/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_observation_create_update_and_trace_finish_preserve_sequence-1db68582/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3"
+    },
+    {
+      "content_hash": "36d8e68c2efb021b5dc390d61741d6aa791f52d6f225ef23940300563c488271",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/.bridle/runtime/recovery-7f26a85024b8434a9f205e1054a1cc5a.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/.bridle/runtime/recovery-7f26a85024b8434a9f205e1054a1cc5a.sqlite3"
+    },
+    {
+      "content_hash": "621433d612dcf746e6cee662519f6daa3397fdcfb19f0034b76d589ca66580fd",
+      "size": 4616,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/.bridle/runtime/recovery-7f26a85024b8434a9f205e1054a1cc5a.sqlite3-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/.bridle/runtime/recovery-7f26a85024b8434a9f205e1054a1cc5a.sqlite3-journal"
+    },
+    {
+      "content_hash": "dbade7540810523d801144381c4498c1c142c0e6d7a4027a565ffa0ee93faee7",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "98d788bd12e107e97e25ba341c9738f551baaeec5e08d327088c1366c2d2256b",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/mail.db"
+    },
+    {
+      "content_hash": "87bd90fdcb2e9b3eec31e0d277bb62408982a6401d6a01f15c2216244b2fdf51",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-7c3fac7b/parent-restart-child-finished/.bridle/plan.db"
+    },
+    {
+      "content_hash": "c3477afca479e1b8fc4613751dda606631114c199305f0d5cb6f8a835b86e6a1",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/.bridle/runtime/recovery-f481d65d4eb74c7a868bec7d144aa692.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/.bridle/runtime/recovery-f481d65d4eb74c7a868bec7d144aa692.sqlite3"
+    },
+    {
+      "content_hash": "51b6f55711b30aec5fab85b2b4f4e5d70f5add260a2ef53107f86921b1570041",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "6be4935fd1c5f0eaf862949469549ef457a51d949694da2c4234fc3c2331fd88",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/mail.db"
+    },
+    {
+      "content_hash": "a8a32ad22c49b121ef61f7bd4bc1b3c56cae9e664e155f505229b6dc63da7258",
+      "size": 45465600,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/plan.db"
+    },
+    {
+      "content_hash": "c563fe185dff300052852967ac13c92d293808c1ebf8705d219e0ef27c427c6b",
+      "size": 91680,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/plan.db-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-aa9439d1/parent-restart-child-finished/.bridle/plan.db-journal"
+    },
+    {
+      "content_hash": "d72020c942b6364cb3498003ea046711ed445199c8b54d71018a90a2fa4f08ba",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/.bridle/runtime/recovery-8633331b2bae460bbade9107839ae161.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/.bridle/runtime/recovery-8633331b2bae460bbade9107839ae161.sqlite3"
+    },
+    {
+      "content_hash": "8bd8a5d27e9c2c6be074e29394d111a0050fd66a573b2d147997f8b069e3b6a4",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "427b2b3de711ce8b5efe00d860eeebcc79955b90e61be39171c9fcc72ecc2dbc",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/mail.db"
+    },
+    {
+      "content_hash": "f274e884c4db7d8b93d22252cc49ae97d8739fd400864653f8c5ea1783075984",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_finished-Tr-de8ed486/parent-restart-child-finished/.bridle/plan.db"
+    },
+    {
+      "content_hash": "20f8a3e022c46194951bfab3a4dd2e1a88b95d834312db1814dc00d72bd03d0f",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/.bridle/runtime/recovery-dd5bee4dfeaa4c6d8d4a8f1884fa5ef4.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/.bridle/runtime/recovery-dd5bee4dfeaa4c6d8d4a8f1884fa5ef4.sqlite3"
+    },
+    {
+      "content_hash": "a126830675460f9432ac943126637cab324a9a30b985cf4e96942529aa19a1e1",
+      "size": 4616,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/.bridle/runtime/recovery-dd5bee4dfeaa4c6d8d4a8f1884fa5ef4.sqlite3-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/.bridle/runtime/recovery-dd5bee4dfeaa4c6d8d4a8f1884fa5ef4.sqlite3-journal"
+    },
+    {
+      "content_hash": "9142e0bc22c84f587f8082c5d1c81361670fa5ed0410b42a9ca2f1ddefcfea22",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "99c4b4e15deb33ea316dff29621d20ce4e59ce6d9be732effbf1fceb05d924dc",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "15fe281de4433f1ff8cc90130b6933fa6851ceae71ae50f83cfcf07bee1a0b33",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-2a7a2c78/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "935341d48d41d03ccfae1474947fa0d54f5446c986fca1ac5c5727450928ee00",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/.bridle/runtime/recovery-30b557b040d6469cb5686eb9e61f9eb9.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/.bridle/runtime/recovery-30b557b040d6469cb5686eb9e61f9eb9.sqlite3"
+    },
+    {
+      "content_hash": "d7662eca2785a4481aa8adb977e0294224e5106e3837c2ee8ad1ee5ed27eb45c",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "ded4614b808cfcba36837f9ca6d755e88cb4c52ab9acdb2430bfdddb2792842f",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "2a2041bc45ac0aaf69c0f63a48bd365b179bd0dd3e5651af176dc94c2ae5dcee",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-8c535245/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "29969fc0d7524fa90719aa066ffef2e3865f0e7d07b0a96adc045a065fb74144",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/.bridle/runtime/recovery-41367cfb49014e5fad8a7c9f75ef837a.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/.bridle/runtime/recovery-41367cfb49014e5fad8a7c9f75ef837a.sqlite3"
+    },
+    {
+      "content_hash": "f4b149feae8ff45130dd55116c7b84fe1f5c00c923f7dc184370aa7bb611c6fa",
+      "size": 4616,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/.bridle/runtime/recovery-41367cfb49014e5fad8a7c9f75ef837a.sqlite3-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/.bridle/runtime/recovery-41367cfb49014e5fad8a7c9f75ef837a.sqlite3-journal"
+    },
+    {
+      "content_hash": "2b22309e1c113ea5608e5da40389e036defe440d1ebb17d28a6cb3aec1ed7f63",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "d544716e1cea65f2458639a02a319533f1e599ec11ab837be9b8aecacf5a96ad",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "38ec41e37ecd2ddddd200c45a14c1a66d053f82678c06234dc7a447dd20eb026",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-9444c15a/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "3bb00b03d8521efb208c73ffd347a6cafc9358b1108d803c8940d5f5f0bd6570",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/.bridle/runtime/recovery-1c63f17ad0e742f3b0a498a3d9c6fbc6.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/.bridle/runtime/recovery-1c63f17ad0e742f3b0a498a3d9c6fbc6.sqlite3"
+    },
+    {
+      "content_hash": "350d313af225d88a86ee19ce04bddfb9c8cee35243f5970a356ba72cf3ecb65c",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "b3dc45a148d85f9c52092168f2cd5b51698e0c9bedc4dd8bb8a009d9a468b952",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "b3cc055d3a451f4a618cc2fcd274a6238121dc43f3eb8b2097180c410bb7a263",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-cab2855d/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "0d53627e788d31bc120f338110e088e9a0ce14dc6d6a65aa7cda9b3f55488887",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/.bridle/runtime/recovery-497ec79c4cf441448d7e332cfe2a944b.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/.bridle/runtime/recovery-497ec79c4cf441448d7e332cfe2a944b.sqlite3"
+    },
+    {
+      "content_hash": "7e0067a7bed5e52cf0dbb20317e9b631c8963aff677a09baaeda82d3d6ffc846",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "32af3b5291d3e50ce8cfd992e5737c8b98d97f68bd2bbc6d071f2d825b76e583",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "85a6abc3e099a9352a1744ad937f2a9a7b74870acce0721592fa1be320b6772b",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-d7a65990/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "43244a77d5bb2e0339cb7aee27e8a81d7395e938f3c02455b725141bb80e7201",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/.bridle/runtime/recovery-d93b8e3574644f5e9591c1eb4ee5883a.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/.bridle/runtime/recovery-d93b8e3574644f5e9591c1eb4ee5883a.sqlite3"
+    },
+    {
+      "content_hash": "2f3e348507f21d735853da44e9188eb3f7f27610143d8dc1830192cc1f32c9db",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "7a656529f4b4fcfa9d3eaaf4c1b8bdde56a2a88b694fb43503b8256a6f26dac4",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "bda45273a5d4cf01c294a98228db615e7bc0d7163b8d4355cfbddb5b06a9d9f3",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-e929c34d/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "0d0c10cd26b64685e9eea1428b4a35d2ae00527fe389a29ef276235259084bf2",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/.bridle/runtime/recovery-1a3149034868456fa36243eda2cb6fc0.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/.bridle/runtime/recovery-1a3149034868456fa36243eda2cb6fc0.sqlite3"
+    },
+    {
+      "content_hash": "f740e63325232128ca5f766e1c6d6f09a1d6cd963113fb822077444058275cf0",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "79f514789181e0ed9cd6443a24c9b8b1b27e1f1727c8550b92d5360b734d86ba",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/mail.db"
+    },
+    {
+      "content_hash": "9ac5369bec24f81118f37a07930653a3cc4283af8d59cc94603e950f5b8ccff5",
+      "size": 45871104,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_queued-Fals-ff58059c/parent-restart-child-queued/.bridle/plan.db"
+    },
+    {
+      "content_hash": "51d4aeaebd7cc4aeb57fa2d0a4a64563a793d184b84b3bdf12946e8ef1cb2eb5",
+      "size": 159744,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/.bridle/runtime/recovery-6e25835364354da6b4b5f93ece6dc670.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/.bridle/runtime/recovery-6e25835364354da6b4b5f93ece6dc670.sqlite3"
+    },
+    {
+      "content_hash": "d50677ba2f4e76b57922967a4031b8ec00e4270402c03148183ddea472c3b1ec",
+      "size": 32768,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/change_outbox.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/change_outbox.db"
+    },
+    {
+      "content_hash": "58fb6901b12679e0c068db342661a8d24b58e5eff204d53a8844fcc4bb7f0adb",
+      "size": 73728,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/mail.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/mail.db"
+    },
+    {
+      "content_hash": "e02035c6bee2026a75cc65c35b30bf2f9d2a3c29be43d6779cea5c50a9a0814a",
+      "size": 45465600,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/plan.db",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/plan.db"
+    },
+    {
+      "content_hash": "217730993b2f87b689903161f6dbc135b796a8aa88b312e72463552d06f1ebf9",
+      "size": 91680,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/plan.db-journal",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_restarted_parent_recovers_child_attempt_without_provider_replay_started-Fal-7b196434/parent-restart-child-started/.bridle/plan.db-journal"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "b715a439b403795d8ace4dc600e050c2f9c5b5bd11c732812c25df6e6672cbc9",
+      "size": 684,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/diagnostics/test-request.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/diagnostics/test-request.json"
+    },
+    {
+      "content_hash": "8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8",
+      "size": 5,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/project/marker.txt",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/project/marker.txt"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-a/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/baseline/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/baseline/tests/test_ok.py"
+    },
+    {
+      "content_hash": "55daba0055c4e7451381c59a4e420036cc1901d577dcde172a3bf28eb2d2f488",
+      "size": 446,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/diagnostics/test-request.json",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/diagnostics/test-request.json"
+    },
+    {
+      "content_hash": "f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753",
+      "size": 4,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/project/marker.txt",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/project/marker.txt"
+    },
+    {
+      "content_hash": "1fb205d8ce04df8dcffa9624c2f451021f07e2e81b87030cd92fea775bc8e2f1",
+      "size": 28,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/project/tests/test_ok.py",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_same_module_candidates_serialize_without_cross_contamination_9_-1e932baf/.bridle/runtime/modules/lock-mod-9/candidates/cand-b/project/tests/test_ok.py"
+    },
+    {
+      "content_hash": "63a5cc8187ba65e357e380849a684742595c97299d9d466fa59ad0247ac7da3a",
+      "size": 45056,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_trace_and_root_events_commit_atomically_and_survive_restart-1d918900/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_trace_and_root_events_commit_atomically_and_survive_restart-1d918900/.pytest-tmp/tmp_path/.ai-dev-runtime/observability/trace-outbox.sqlite3"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-03317ffa/.pytest-tmp/tmp_path/first-app/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-03317ffa/.pytest-tmp/tmp_path/first-app/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-03317ffa/.pytest-tmp/tmp_path/second-app/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-03317ffa/.pytest-tmp/tmp_path/second-app/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-13b15962/.pytest-tmp/tmp_path/first-app/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-13b15962/.pytest-tmp/tmp_path/first-app/.bridle/runtime/db.sqlite3"
+    },
+    {
+      "content_hash": "b736a9099c645e6265f8510f497f8d64b57afbca1edae1f36b79360d2ae77ea8",
+      "size": 143360,
+      "source_path": ".ai-dev-runtime/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-13b15962/.pytest-tmp/tmp_path/second-app/.bridle/runtime/db.sqlite3",
+      "source_root": ".ai-dev-runtime",
+      "target_path": ".ai-dev/runtime/system/quarantine/snapshot-race-20260806/quarantine/b08-legacy-transient-20260802/backend-dottest-workspaces/test_two_apps_own_distinct_http_clients_and_close_independently-13b15962/.pytest-tmp/tmp_path/second-app/.bridle/runtime/db.sqlite3"
+    }
+  ],
+  "epoch_after": 6,
+  "epoch_before": 5,
+  "kind": "storage-layout-migration",
+  "layout_version_after": 3,
+  "layout_version_before": 3,
+  "run_id": "init-storage-layout",
+  "schema_version": 1,
+  "status": "cleaned"
+}

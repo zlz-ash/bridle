@@ -27,6 +27,8 @@ export interface LaidOutEdge {
   to: string;
   kind: 'flow';
   live?: boolean;
+  count?: number;
+  points?: Array<{ x: number; y: number }>;
 }
 
 export interface Layout {
@@ -91,7 +93,7 @@ function estimateHeight(opts: {
   bodyLineHeight?: number;
   minHeight: number;
 }): number {
-  const titleLines = Math.max(1, estimateLines(opts.titleText, opts.titleSize));
+  const titleLines = Math.min(2, Math.max(1, estimateLines(opts.titleText, opts.titleSize)));
   let height = opts.base + titleLines * (opts.titleLineHeight ?? 20);
   if (opts.bodyText && opts.bodySize) {
     const bodyLines = estimateLines(opts.bodyText, opts.bodySize);
@@ -102,10 +104,10 @@ function estimateHeight(opts: {
 
 /** Lay out visible map nodes; node inputs exit as the existing Flow graph contract. */
 export function computeLayout(allNodes: LayoutNodeInput[]): Layout {
-  const W_MAIN = 158;
-  const H_MAIN = 72;
-  const COL_GAP = 60;
-  const ROW_GAP = 116;
+  const W_MAIN = 220;
+  const H_MAIN = 96;
+  const COL_GAP = 72;
+  const ROW_GAP = 92;
   const X0 = 30;
   const Y0 = 62;
   const COLS = 4;
@@ -113,10 +115,10 @@ export function computeLayout(allNodes: LayoutNodeInput[]): Layout {
   const nodes = [...allNodes].sort((a, b) => a.order - b.order);
   const mainHeights = nodes.map((node) =>
     estimateHeight({
-      base: 54,
-      titleSize: 9,
+      base: 56,
+      titleSize: 18,
       titleText: node.title,
-      titleLineHeight: 22,
+      titleLineHeight: 20,
       minHeight: H_MAIN,
     }),
   );

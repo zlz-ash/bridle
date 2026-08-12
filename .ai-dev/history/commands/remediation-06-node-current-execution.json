@@ -1,0 +1,35 @@
+{
+  "after_digest": "3e6a66e23d9bd59c89ca8c85340dc82a57c607a928240c96db66d5f63d5af611",
+  "before_digest": "e416e88a426a7027c896527f840cda3644fe9382bb7ae620e735a04961f07da0",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-NODE-CURRENT-EXECUTION",
+      "ci_job": "b05-real-child-tests",
+      "command": "b05-real-child-tests",
+      "covers": [
+        "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ],
+      "expected": "current_execution is null without attempts, selects active generation 2 with result_status null, then the latest terminal generation 2 with result_status completed; the owner/status query uses its composite index without table scan or temporary sort.",
+      "input": "Generation 1 terminal, generation 2 active, then generation 2 terminal for one node.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove normal node reads expose the selected attempt and immutable result state without replacing history APIs.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/features/project_map/test_child_attempt_store.py",
+      "test_symbol": "test_plan_node_returns_current_execution_summary"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "6ea3304e7b4758b7decdcdd77f74e6b690135cc51d20e71f1f256faf8687d01a",
+  "receipt_path": ".ai-dev/history/commands/remediation-06-node-current-execution.json",
+  "run_id": "remediation-06-node-current-execution",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

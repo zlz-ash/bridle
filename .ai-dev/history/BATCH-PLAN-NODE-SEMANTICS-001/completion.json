@@ -1,0 +1,77 @@
+{
+  "active_plan_removed": true,
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "boundaries": {
+    "Contract": [
+      "规划提示词将计划节点定义为项目准备实现的能力或功能，并说明其作为可确认、可验收、可追踪项目地图语义锚点的目的",
+      "标题、目标、依赖、节点数量与粒度语义由精确常量合同锁定",
+      "31 项静态上下文回归、GREEN/targeted/LOCAL 收据与双重独立审查形成证据闭环"
+    ],
+    "Live": [],
+    "Unverified": []
+  },
+  "completion_hash": "cbb3ae59e96da1f08668adb2477767b03cb684e9cd05400d11d6e3e6fe37abad",
+  "created_at": "2026-08-12T10:56:02.886852+00:00",
+  "dual_review_gate": {
+    "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+    "evidence_snapshot_hash": "1f07ac3ecca1722aa766a1b70a1bd0515493939ae77eb280bc5f6c493f1f9ee0",
+    "kind": "dual-review-gate",
+    "review_hashes": [
+      "0658d3c024fb86bf0822de86e891f7c469cc57d1ff1615fc72115fdaeb10b55a",
+      "1f9555fb359f2d8d07786b5de149c2f7e31596dc45986bb7ebadd5c89736adf8"
+    ],
+    "reviewer_ids": [
+      "quality-reviewer-plan-node-semantics-20260812-r1",
+      "spec-test-reviewer-plan-node-semantics-20260812-r2"
+    ],
+    "schema_version": 1,
+    "source_snapshot_hash": "66b5d4eb932bed7ae2f22ed113e6bd9c92deaa169314aecfa2e4d89ffc1e7472",
+    "status": "clean",
+    "traceability_hash": "bd8a3bf77b56380118ba20dbc2b5eb130f706f82b9e36ce3bb7cb111c8045813"
+  },
+  "kind": "batch-completion",
+  "plan_path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/plan.json",
+  "project_docs_publication": {
+    "publication_hash": "e9eb1d238726669f6f15cd1aa0da65259d3b82337487f6cc22b58968c70a0d52",
+    "receipt_hash": "290c68e12354147d2a01c3268663a8c154dba70306778e58c19a0a4406e6218f",
+    "receipt_path": ".ai-dev/history/project-docs-publications/e9eb1d238726669f6f15cd1aa0da65259d3b82337487f6cc22b58968c70a0d52.json"
+  },
+  "project_docs_update": {
+    "after_digests": [
+      "9b30c781875c8b1ee4712dd4faf051024e301c483f3cc848f24dd21ad564adf6"
+    ],
+    "item_ids": [
+      "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+      "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+    ],
+    "receipt_paths": [
+      ".ai-dev/history/commands/plan-node-semantics-complete-ac-final.json",
+      ".ai-dev/history/commands/plan-node-semantics-complete-req-final.json"
+    ],
+    "update_digest": "7ce9f5503aa2c755c36a517c1f6a9c4cb9b60f6fbb6be3bf6274379a278105c5"
+  },
+  "receipt_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/completion.json",
+  "schema_version": 1,
+  "status": "completed",
+  "test_totals": {
+    "passed": 31,
+    "warnings": 1
+  },
+  "verified_commands": [
+    {
+      "command_id": "plan-node-semantics-tests",
+      "receipt_hash": "9c8ab2f1b0cab4d948eb0c2cf6786ec2c431946524b56cf6836ba50e1329ee1a",
+      "receipt_path": ".ai-dev/history/run-stage/4322c4056148855345707236b92dfea2e191dcee8a174b77024f230e10054256.json",
+      "scope_snapshot": "87e205dc169c38b7f956fbba8f5deb86d3121e61815e12a2c635ab79e90c415e",
+      "stage": "local-verification",
+      "test_summary": {
+        "counts": {
+          "passed": 31,
+          "warnings": 1
+        },
+        "framework": "pytest",
+        "observed_tests": 31
+      }
+    }
+  ]
+}

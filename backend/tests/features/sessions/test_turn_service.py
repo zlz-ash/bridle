@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from bridle.api.errors import ConflictError
+from bridle.database import configure_sqlite_engine
 from bridle.features.sessions.service import ProjectSessionService
 from bridle.features.sessions.turn_service import ProjectTurnService
 from bridle.logging.facade import LoggingFacade
@@ -210,6 +213,161 @@ async def test_context_uses_frozen_ids_not_timestamp_or_uuid_comparison(
 
     assert [message.id for message in bounded] == [prior.id, turn.user_message_id]
     assert later.id not in {message.id for message in bounded}
+
+
+@pytest.mark.asyncio
+async def test_session_messages_preserve_agent_attempt_sequence_and_tool_payloads(
+    db,
+    test_workspace: Path,
+) -> None:
+    session = await _create_session(db, test_workspace / "agent-message-history")
+    fixed_time = datetime(2030, 1, 1, 0, 0, 0)
+    records = [
+        ProjectMessageRecord(
+            session_id=session.id,
+            agent_id="main",
+            agent_generation=1,
+            role="user",
+            content="request",
+            created_at=fixed_time,
+        ),
+        ProjectMessageRecord(
+            session_id=session.id,
+            agent_id="executing-1",
+            agent_generation=2,
+            attempt_id="attempt-exec-2",
+            role="assistant",
+            content="",
+            tool_calls=[{"id": "call-1", "name": "read_project_map"}],
+            created_at=fixed_time,
+        ),
+        ProjectMessageRecord(
+            session_id=session.id,
+            agent_id="mapping-1",
+            agent_generation=1,
+            attempt_id="attempt-map-1",
+            role="tool",
+            content="",
+            tool_result={"call_id": "call-1", "status": "completed"},
+            created_at=fixed_time,
+        ),
+        ProjectMessageRecord(
+            session_id=session.id,
+            agent_id="sidecar-1",
+            agent_generation=3,
+            attempt_id="attempt-sidecar-3",
+            role="assistant",
+            content="reviewed",
+            created_at=fixed_time,
+        ),
+    ]
+    db.add_all(records)
+    await db.commit()
+
+    all_messages = await ProjectSessionService.list_messages(db, session.id)
+    executing = await ProjectSessionService.list_messages(
+        db,
+        session.id,
+        agent_id="executing-1",
+    )
+    mapping_attempt = await ProjectSessionService.list_messages(
+        db,
+        session.id,
+        attempt_id="attempt-map-1",
+    )
+
+    assert [message.sequence_no for message in all_messages] == [1, 2, 3, 4]
+    assert [message.agent_id for message in all_messages] == [
+        "main",
+        "executing-1",
+        "mapping-1",
+        "sidecar-1",
+    ]
+    assert executing[0].tool_calls == [
+        {"id": "call-1", "name": "read_project_map"}
+    ]
+    assert mapping_attempt[0].tool_result == {
+        "call_id": "call-1",
+        "status": "completed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_legacy_message_migration_is_idempotent_and_index_backed(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "legacy-messages.db"
+    with closing(sqlite3.connect(database_path)) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE project_messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                tool_calls JSON,
+                tool_result JSON,
+                created_at DATETIME NOT NULL
+            );
+            INSERT INTO project_messages(
+                id, session_id, role, content, created_at
+            ) VALUES
+                ('message-b', 'session-legacy', 'assistant', 'b', '2030-01-01 00:00:00'),
+                ('message-a', 'session-legacy', 'user', 'a', '2030-01-01 00:00:00');
+            """
+        )
+
+    async def migrate_and_read() -> tuple[list[tuple], list[str]]:
+        engine = configure_sqlite_engine(
+            create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+        )
+        try:
+            async with engine.connect() as connection:
+                rows = (
+                    await connection.execute(
+                        text(
+                            "SELECT id, agent_id, agent_generation, attempt_id, "
+                            "sequence_no FROM project_messages "
+                            "ORDER BY sequence_no"
+                        )
+                    )
+                ).all()
+                plans = []
+                for statement, parameters in (
+                    (
+                        "EXPLAIN QUERY PLAN SELECT id FROM project_messages "
+                        "WHERE session_id=? ORDER BY sequence_no",
+                        ("session-legacy",),
+                    ),
+                    (
+                        "EXPLAIN QUERY PLAN SELECT id FROM project_messages "
+                        "WHERE session_id=? AND agent_id=? ORDER BY sequence_no",
+                        ("session-legacy", "main"),
+                    ),
+                    (
+                        "EXPLAIN QUERY PLAN SELECT id FROM project_messages "
+                        "WHERE attempt_id=? ORDER BY sequence_no",
+                        ("attempt-none",),
+                    ),
+                ):
+                    plan = await connection.exec_driver_sql(statement, parameters)
+                    plans.extend(str(row[3]) for row in plan.fetchall())
+                return [tuple(row) for row in rows], plans
+        finally:
+            await engine.dispose()
+
+    first_rows, plans = await migrate_and_read()
+    second_rows, _second_plans = await migrate_and_read()
+
+    assert first_rows == second_rows == [
+        ("message-a", "main", None, None, 1),
+        ("message-b", "main", None, None, 2),
+    ]
+    assert any("uq_project_messages_session_sequence" in plan for plan in plans)
+    assert any("ix_project_messages_session_agent_sequence" in plan for plan in plans)
+    assert any("ix_project_messages_attempt_sequence" in plan for plan in plans)
+    assert all("SCAN project_messages" not in plan for plan in plans)
+    assert all("USE TEMP B-TREE" not in plan for plan in plans)
 
 
 @pytest.mark.asyncio
@@ -666,3 +824,248 @@ async def test_database_cas_serializes_cancel_against_completed(
         if not isinstance(result, Exception)
     }
     assert len(successful_statuses) == 1
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_persists_tool_events_atomically_and_idempotently(
+    db,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    tool_result = {
+        "status": "completed",
+        "success": True,
+        "path": "src/a.py",
+        "content": "x = 1",
+    }
+    events = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "arguments": json.dumps({"path": "src/a.py"}),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "content": json.dumps(tool_result),
+            "tool_result": {
+                "tool_call_id": "call-1",
+                "tool_name": "read_file",
+                "result": tool_result,
+            },
+        },
+    ]
+
+    async def prepare_turn(root: Path) -> tuple[str, str]:
+        async with sessions() as setup_db:
+            session = await _create_session(setup_db, root)
+            turn, _ = await _create_turn(setup_db, session)
+            await ProjectTurnService.transition(setup_db, turn.turn_id, "running")
+            await ProjectTurnService.mark_provider_started(
+                setup_db,
+                turn.turn_id,
+                provider_request_id=f"provider-{turn.turn_id}",
+            )
+            return session.id, turn.turn_id
+
+    completed_session_id, completed_turn_id = await prepare_turn(
+        test_workspace / "completed-tool-events-project"
+    )
+    async with sessions() as failing_db:
+        original_flush = failing_db.flush
+
+        async def fail_commit() -> None:
+            await original_flush()
+            staged_count = await failing_db.scalar(
+                select(func.count())
+                .select_from(ProjectMessageRecord)
+                .where(ProjectMessageRecord.session_id == completed_session_id)
+            )
+            assert staged_count == 4
+            raise RuntimeError("injected commit failure")
+
+        monkeypatch.setattr(failing_db, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="injected commit failure"):
+            await ProjectTurnService.persist_terminal_result(
+                failing_db,
+                completed_turn_id,
+                content="completed after tools",
+                target_status="completed",
+                conversation_events=events,
+            )
+
+    async with sessions() as verify_rollback_db:
+        rolled_back_messages = list((await verify_rollback_db.scalars(
+            select(ProjectMessageRecord)
+            .where(ProjectMessageRecord.session_id == completed_session_id)
+            .order_by(ProjectMessageRecord.created_at)
+        )).all())
+        rolled_back_turn = await ProjectTurnService.get_record(
+            verify_rollback_db,
+            completed_turn_id,
+        )
+        assert [message.role for message in rolled_back_messages] == ["user"]
+        assert rolled_back_turn.turn_status == "running"
+        assert rolled_back_turn.provider_request_state == "started"
+
+    async with sessions() as completed_db:
+        await ProjectTurnService.persist_terminal_result(
+            completed_db,
+            completed_turn_id,
+            content="completed after tools",
+            target_status="completed",
+            conversation_events=events,
+        )
+        await ProjectTurnService.persist_terminal_result(
+            completed_db,
+            completed_turn_id,
+            content="completed after tools",
+            target_status="completed",
+            conversation_events=events,
+        )
+
+    blocked_session_id, blocked_turn_id = await prepare_turn(
+        test_workspace / "blocked-tool-events-project"
+    )
+    async with sessions() as blocked_db:
+        await ProjectTurnService.persist_terminal_result(
+            blocked_db,
+            blocked_turn_id,
+            content="blocked after tools",
+            target_status="blocked",
+            conversation_events=events,
+        )
+
+    async with sessions() as verify_db:
+        for session_id, final_content in (
+            (completed_session_id, "completed after tools"),
+            (blocked_session_id, "blocked after tools"),
+        ):
+            messages = list((await verify_db.scalars(
+                select(ProjectMessageRecord)
+                .where(ProjectMessageRecord.session_id == session_id)
+                .order_by(ProjectMessageRecord.created_at)
+            )).all())
+            assert [message.role for message in messages] == [
+                "user", "assistant", "tool", "assistant",
+            ]
+            assert messages[1].tool_calls == events[0]["tool_calls"]
+            assert messages[2].tool_result == events[1]["tool_result"]
+            assert messages[2].content == events[1]["content"]
+            assert messages[3].content == final_content
+
+
+@pytest.mark.asyncio
+async def test_child_conversation_concurrent_replay_is_exactly_once_and_conflict_detected(
+    db,
+    test_workspace: Path,
+) -> None:
+    session = await _create_session(db, test_workspace / "concurrent-child-transcript")
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    events = [
+        {
+            "role": "tool",
+            "content": "tool-result",
+            "tool_result": {"tool_call_id": "call-1", "result": {"status": "ok"}},
+        }
+    ]
+
+    async def persist(database) -> int:
+        return await ProjectTurnService.persist_agent_conversation_events(
+            database,
+            session_id=session.id,
+            agent_id="child-attempt-1",
+            agent_generation=1,
+            attempt_id="attempt-1",
+            final_content="done",
+            conversation_events=events,
+        )
+
+    async with sessions() as first_db, sessions() as second_db:
+        first, second = await asyncio.gather(
+            persist(first_db),
+            persist(second_db),
+        )
+
+    assert (first, second) == (2, 2)
+    async with sessions() as verify_db:
+        rows = list((await verify_db.scalars(
+            select(ProjectMessageRecord)
+            .where(ProjectMessageRecord.attempt_id == "attempt-1")
+            .order_by(ProjectMessageRecord.sequence_no)
+        )).all())
+        assert [row.role for row in rows] == ["tool", "assistant"]
+        with pytest.raises(ConflictError) as exc_info:
+            await ProjectTurnService.persist_agent_conversation_events(
+                verify_db,
+                session_id=session.id,
+                agent_id="child-attempt-1",
+                agent_generation=1,
+                attempt_id="attempt-1",
+                final_content="changed",
+                conversation_events=events,
+            )
+    assert exc_info.value.api_error.code == "agent_conversation_identity_conflict"
+
+
+@pytest.mark.asyncio
+async def test_child_conversation_replay_and_conflict_emit_complete_redacted_logs(
+    db,
+    test_workspace: Path,
+) -> None:
+    session = await _create_session(db, test_workspace / "child-transcript-logs")
+    captured = CapturingSink()
+    facade = LoggingFacade(sinks=[captured])
+    secret = "SECRET_TOOL_BODY"
+    events = [{
+        "role": "tool",
+        "content": secret,
+        "tool_result": {"tool_call_id": "call-1", "result": {"content": secret}},
+    }]
+    common = {
+        "session_id": session.id,
+        "agent_id": "child-attempt-log",
+        "agent_generation": 2,
+        "attempt_id": "attempt-log",
+        "conversation_events": events,
+        "trace_id": "trace-log",
+        "message_id": "message-log",
+        "facade": facade,
+    }
+
+    await ProjectTurnService.persist_agent_conversation_events(
+        db, final_content="done", **common
+    )
+    await ProjectTurnService.persist_agent_conversation_events(
+        db, final_content="done", **common
+    )
+    with pytest.raises(ConflictError) as exc_info:
+        await ProjectTurnService.persist_agent_conversation_events(
+            db, final_content="changed", **common
+        )
+
+    assert exc_info.value.api_error.code == "agent_conversation_identity_conflict"
+    terminal = [
+        event for event in captured.events
+        if event.action == "agent_conversation.commit" and event.status != "started"
+    ]
+    assert [(event.status, event.error_code) for event in terminal] == [
+        ("completed", None),
+        ("completed", None),
+        ("failed", "agent_conversation_identity_conflict"),
+    ]
+    assert terminal[1].detail["idempotent_replay"] is True
+    assert all(event.duration_ms is not None for event in terminal)
+    serialized = json.dumps(
+        [event.to_dict() for event in captured.events],
+        ensure_ascii=False,
+    )
+    assert secret not in serialized
+    assert "changed" not in serialized

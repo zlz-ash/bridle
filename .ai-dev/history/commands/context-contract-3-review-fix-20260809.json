@@ -1,0 +1,40 @@
+{
+  "after_digest": "6f89f624cbee2f638f180fc9cb0761da0279e2cc30e8a801193ddd63b9de3b97",
+  "before_digest": "d7d3540536d5e917687463e0d73f52ca345295334ea73df61352288a91206b67",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-TOOL-EVENT-PERSISTENCE",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "故障注入后重新打开数据库，新增工具事件和终态均未提交；正常 completed/blocked 消息顺序为 user、assistant(tool_calls)、tool(tool_result)、final assistant；工具事件与终态同事务提交；幂等重放不重复写入。",
+      "input": "先在工具事件暂存后、终态更新前注入失败；再对 completed 与 blocked Turn 分别提交两组 tool_call/tool_result 事件，并对同一 turn/attempt 重放。",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [
+        "使用真实临时 SQLite 数据库。",
+        "故障注入点位于同一事务内的工具事件 add/flush 之后、终态字段写入或 commit 之前。",
+        "每次断言前重新打开数据库会话。"
+      ],
+      "purpose": "证明原始工具链属于持久聊天历史，且终态重放不会生成重复事件。",
+      "real_components": [
+        "ProjectTurnService",
+        "ProjectSessionService",
+        "ProjectMessageRecord",
+        "SQLite"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/features/sessions/test_turn_service.py",
+      "test_symbol": "test_terminal_result_persists_tool_events_atomically_and_idempotently"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "96077c2f06756425c2a8ba295e0cd57556390ea8a1a3183ec8a876541e4e4384",
+  "receipt_path": ".ai-dev/history/commands/context-contract-3-review-fix-20260809.json",
+  "run_id": "context-contract-3-review-fix-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

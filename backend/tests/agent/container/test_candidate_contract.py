@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from bridle.agent.container.candidate_contract import (
     CandidateExecutionRequest,
     CandidateExecutionResult,
@@ -14,6 +16,7 @@ from bridle.agent.container.candidate_contract import (
     validate_candidate_request,
 )
 from bridle.agent.container.candidate_service import CandidateExecutionService
+from bridle.agent.container.workspace import ContainerWorkspaceBuilder
 
 
 def _formal_file_hashes(root: Path, rel_paths: list[str]) -> dict[str, str]:
@@ -62,6 +65,115 @@ def test_candidate_request_round_trips_through_existing_workspace_manifest(
     assert restored == setup.request
     assert restored.project_root == test_workspace.resolve()
     restored.validate()
+
+
+def test_existing_candidate_execution_spec_loads_without_workspace_rebuild(
+    test_workspace: Path,
+    monkeypatch,
+) -> None:
+    source = test_workspace / "src" / "reuse.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    test_file = test_workspace / "tests" / "test_reuse.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_reuse():\n    assert True\n", encoding="utf-8")
+    service = CandidateExecutionService(
+        test_workspace,
+        image_ref=f"sha256:{'b' * 64}",
+    )
+    setup = service.prepare_from_snapshot(
+        {
+            "module_id": "mod-reuse",
+            "node_id": "node-reuse",
+            "implementation_entities": [
+                {"entity_id": "reuse-source", "path": "src/reuse.py"}
+            ],
+            "test_entities": [
+                {"entity_id": "reuse-test", "path": "tests/test_reuse.py"}
+            ],
+            "test_commands": ["python -m pytest tests/test_reuse.py -q"],
+            "interfaces": [],
+            "test_dir": "tests",
+        },
+        run_id="materialize-reuse",
+        base_map_seq=9,
+    )
+    execution_spec = service.execution_spec(
+        setup,
+        materialized_at="2030-01-01T00:00:00+00:00",
+    )
+
+    def fail_if_workspace_is_rebuilt(*_args, **_kwargs):
+        raise AssertionError("candidate_workspace_rebuilt")
+
+    monkeypatch.setattr(
+        ContainerWorkspaceBuilder,
+        "build_candidate_workspace",
+        fail_if_workspace_is_rebuilt,
+    )
+    loaded = service.load_execution_spec(
+        execution_spec,
+        expected_node_id="node-reuse",
+        run_id="attempt-reuse",
+    )
+
+    assert loaded.candidate_id == setup.candidate_id
+    assert loaded.boundary_fingerprint == setup.boundary_fingerprint
+    assert loaded.request.image_version == setup.request.image_version
+    assert loaded.request.run_id == "attempt-reuse"
+    assert loaded.workspace.project_dir == setup.workspace.project_dir
+
+    tampered_specs = (
+        ({"candidate_id": "candidate-tampered"}, "execution_spec_candidate_mismatch"),
+        ({"boundary_fingerprint": "boundary-tampered"}, "execution_spec_manifest_mismatch"),
+        ({"image_digest": f"sha256:{'c' * 64}"}, "execution_spec_manifest_mismatch"),
+    )
+    for overrides, error_code in tampered_specs:
+        with pytest.raises(ValueError, match=error_code):
+            service.load_execution_spec(
+                {**execution_spec, **overrides},
+                expected_node_id="node-reuse",
+                run_id=f"attempt-reuse-{error_code}",
+            )
+
+
+def test_candidate_execution_spec_materializes_under_a_long_project_path(
+    test_workspace: Path,
+) -> None:
+    project_root = test_workspace / "project-with-a-moderately-long-name"
+    source = project_root / "src" / "atomic.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    test_file = project_root / "tests" / "test_atomic.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_atomic():\n    assert True\n", encoding="utf-8")
+
+    setup = CandidateExecutionService(
+        project_root,
+        image_ref=f"sha256:{'c' * 64}",
+    ).prepare_from_snapshot(
+        {
+            "module_id": "atomic-module",
+            "node_id": "atomic-node",
+            "implementation_entities": [
+                {"entity_id": "atomic-source", "path": "src/atomic.py"}
+            ],
+            "test_entities": [
+                {"entity_id": "atomic-test", "path": "tests/test_atomic.py"}
+            ],
+            "test_commands": ["python -m pytest tests/test_atomic.py -q"],
+            "interfaces": [],
+            "test_dir": "tests",
+        },
+        run_id="node-atomic",
+        base_map_seq=1,
+    )
+
+    assert setup.workspace.manifest_path.is_file()
+    assert setup.request.write_set == (
+        "src/atomic.py",
+        "tests/test_atomic.py",
+    )
 
 
 class TestCandidateRequestValidation:
@@ -178,8 +290,9 @@ class TestCandidateRequestValidation:
             module_id="mod-a",
         )
         assert req_a.candidate_root == req_b.candidate_root
+        candidate_key = hashlib.sha256(b"mod-a\0reuse-me").hexdigest()[:24]
         assert req_a.candidate_root == (
-            test_workspace / ".bridle" / "runtime" / "modules" / "mod-a" / "candidates" / "reuse-me"
+            test_workspace / ".bridle" / "runtime" / "c" / candidate_key
         )
 
 

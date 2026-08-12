@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -158,9 +159,14 @@ def create_app() -> FastAPI:
         instruction = (
             "Merge the complete immutable indexed fact batch into understandable semantic modules. "
             "Every entity ID in semantic_batch.entity_ids must appear exactly once in module_groups. "
-            "Use only indexed facts as truth. Add inferences only for blind spots and cite their "
-            "evidence_entity_ids. For reduce batches, merge and deduplicate child proposals without "
-            "dropping an entity. Do not edit source files or invent ungrounded relationships."
+            "Use only indexed facts as truth. This workflow exists only to generate the project map, "
+            "not to inspect code quality or find issues. Classify every supplied blind spot exactly "
+            "once: resolve it with an evidence-grounded inference, mark it not_map_relevant when it "
+            "does not affect the map, or mark it needs_human only when a map-relevant ambiguity remains "
+            "after examining the minimum relevant code. Ordinary dependencies and possible code defects "
+            "must not become human review items. For reduce batches, merge and deduplicate child proposals "
+            "without dropping an entity or blind-spot classification. Do not edit source files or invent "
+            "ungrounded relationships."
         )
         node = {
             "id": "project-map-scan",
@@ -247,32 +253,17 @@ def create_app() -> FastAPI:
             raise
 
         async def read_project_map(arguments: dict) -> dict:
-            mode = str(arguments.get("mode", "overview"))
-            limit = max(1, min(int(arguments.get("limit", 50)), 200))
-            if mode == "overview":
-                return store.overview()
-            if mode == "node":
-                return store.get_node(str(arguments.get("node_id", "")))
-            if mode == "children":
-                return store.children(
-                    parent_id=arguments.get("parent_id"),
-                    cursor=arguments.get("cursor"),
-                    limit=limit,
-                )
-            if mode == "subgraph":
-                depth = max(0, min(int(arguments.get("depth", 1)), 5))
-                return store.subgraph(
-                    str(arguments.get("node_id", "")),
-                    depth=depth,
-                    limit=limit,
-                )
-            if mode == "search":
-                return store.search(
-                    str(arguments.get("query", "")),
-                    cursor=arguments.get("cursor"),
-                    limit=limit,
-                )
-            raise ValueError("Unsupported project map read mode")
+            return store.read_map_layer(
+                layer=str(arguments.get("layer", "")),
+                mode=str(arguments.get("mode", "overview")),
+                node_id=arguments.get("node_id"),
+                wait_id=arguments.get("wait_id"),
+                parent_id=arguments.get("parent_id"),
+                query=arguments.get("query"),
+                cursor=arguments.get("cursor"),
+                limit=int(arguments.get("limit", 50)),
+                depth=int(arguments.get("depth", 1)),
+            )
 
         async def propose_semantic_annotation(arguments: dict) -> dict:
             del arguments
@@ -289,11 +280,45 @@ def create_app() -> FastAPI:
             return {
                 "module_groups": list(dumped.get("module_groups") or []),
                 "inferences": list(dumped.get("inferences") or []),
+                "blind_spot_decisions": list(dumped.get("blind_spot_decisions") or []),
             }
+
+        def classified_blind_spot_ids(summary: dict[str, object]) -> list[str]:
+            inference_ids = [
+                str(dict(item)["blind_spot_id"])
+                for item in list(summary.get("inferences") or [])
+                if dict(item).get("blind_spot_id")
+            ]
+            decision_ids = [
+                str(dict(item)["blind_spot_id"])
+                for item in list(summary.get("blind_spot_decisions") or [])
+            ]
+            return [*inference_ids, *decision_ids]
+
+        def validate_blind_spot_coverage(
+            *, expected_ids: list[str], summary: dict[str, object]
+        ) -> None:
+            expected = set(str(item) for item in expected_ids)
+            classified = classified_blind_spot_ids(summary)
+            counts = Counter(classified)
+            missing = expected - set(counts)
+            duplicates = {item for item, count in counts.items() if count > 1}
+            unexpected = set(counts) - expected
+            if missing or duplicates or unexpected:
+                detail = {
+                    "missing_ids": sorted(missing),
+                    "duplicate_ids": sorted(duplicates),
+                    "unexpected_ids": sorted(unexpected),
+                }
+                raise ValueError(
+                    "semantic blind spot classification coverage mismatch: "
+                    f"{json.dumps(detail)}"
+                )
 
         def assemble_proposals(outputs: list[dict[str, object]]) -> dict[str, object]:
             groups_by_id: dict[str, dict[str, object]] = {}
             inference_by_key: dict[tuple[str, str], dict[str, object]] = {}
+            decision_by_spot: dict[str, dict[str, object]] = {}
             for output in outputs:
                 summary = dict(output.get("summary") or {})
                 for raw_group in list(summary.get("module_groups") or []):
@@ -330,15 +355,37 @@ def create_app() -> FastAPI:
                         current_group["confidence"] = group["confidence"]
                 for raw_inference in list(summary.get("inferences") or []):
                     inference = dict(raw_inference)
-                    key = (str(inference["source_id"]), str(inference["summary"]))
+                    blind_spot_id = inference.get("blind_spot_id")
+                    key = (
+                        ("blind_spot", str(blind_spot_id))
+                        if blind_spot_id
+                        else (str(inference["source_id"]), str(inference["summary"]))
+                    )
                     previous = inference_by_key.get(key)
                     if previous is None or float(inference["confidence"]) > float(
                         previous["confidence"]
                     ):
                         inference_by_key[key] = inference
+                for raw_decision in list(summary.get("blind_spot_decisions") or []):
+                    decision = dict(raw_decision)
+                    spot_id = str(decision["blind_spot_id"])
+                    previous = decision_by_spot.get(spot_id)
+                    if previous is not None and str(previous["disposition"]) != str(
+                        decision["disposition"]
+                    ):
+                        raise ValueError(
+                            f"conflicting semantic blind spot decisions: {spot_id}"
+                        )
+                    if previous is None or float(decision["confidence"]) > float(
+                        previous["confidence"]
+                    ):
+                        decision_by_spot[spot_id] = decision
             return {
                 "module_groups": [groups_by_id[key] for key in sorted(groups_by_id)],
                 "inferences": [inference_by_key[key] for key in sorted(inference_by_key)],
+                "blind_spot_decisions": [
+                    decision_by_spot[key] for key in sorted(decision_by_spot)
+                ],
             }
 
         async def generate_batch(batch: SemanticContextBatch, *, stage: str):
@@ -392,6 +439,23 @@ def create_app() -> FastAPI:
                 expected_entity_ids=batch.entity_ids,
                 assignments=list(dumped.get("module_groups") or []),
             )
+            if stage == "facts":
+                expected_blind_spot_ids = [
+                    str(spot["id"])
+                    for spot in list(batch.payload.get("blind_spots") or [])
+                ]
+            else:
+                expected_blind_spot_ids = [
+                    spot_id
+                    for item in list(batch.payload.get("items") or [])
+                    for spot_id in classified_blind_spot_ids(
+                        dict(dict(item).get("summary") or {})
+                    )
+                ]
+            validate_blind_spot_coverage(
+                expected_ids=expected_blind_spot_ids,
+                summary=dumped,
+            )
             facade.info_event(
                 "project_map_ai_batch",
                 "completed",
@@ -435,6 +499,7 @@ def create_app() -> FastAPI:
                     "summary": "No indexed entities required AI merging.",
                     "module_groups": [],
                     "inferences": [],
+                    "blind_spot_decisions": [],
                 }
             else:
                 current: list[dict[str, object]] = []
@@ -483,6 +548,16 @@ def create_app() -> FastAPI:
                             expected_entity_ids=assembled_ids,
                             assignments=list(assembled["module_groups"]),
                         )
+                        validate_blind_spot_coverage(
+                            expected_ids=[
+                                spot_id
+                                for item in next_level
+                                for spot_id in classified_blind_spot_ids(
+                                    dict(item["summary"])
+                                )
+                            ],
+                            summary=assembled,
+                        )
                         facade.info_event(
                             "semantic_context.reduce",
                             "assembled",
@@ -513,6 +588,10 @@ def create_app() -> FastAPI:
             semantic_context.validate_coverage(
                 expected_entity_ids=plan.covered_entity_ids,
                 assignments=list(final_proposal.get("module_groups") or []),
+            )
+            validate_blind_spot_coverage(
+                expected_ids=list(plan.covered_blind_spot_ids),
+                summary=dict(final_proposal),
             )
             persisted = store.apply_ai_semantic_map(
                 final_proposal,

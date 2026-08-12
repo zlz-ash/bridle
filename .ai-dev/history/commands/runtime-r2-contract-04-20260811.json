@@ -1,0 +1,35 @@
+{
+  "after_digest": "f0a02bbc0bd2d747ec8fb875636b756b7705c2a896e613db56e32975737b88d0",
+  "before_digest": "13af260327238f0b1d972b13ff442078bc249303c5346abbd3bad42709ff3e5a",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CHILD-CONVERSATION-LOG-CONTRACT",
+      "ci_job": "b04-async-turn-tests",
+      "command": "b04-async-turn-tests",
+      "covers": [
+        "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ],
+      "expected": "Initial persistence, same-fingerprint replay, and conflicting replay each emit a terminal structured event; replay sets idempotent_replay=true, conflict uses agent_conversation_identity_conflict, and no tool body or exception text is logged.",
+      "input": "Persist a child transcript, replay it unchanged, then replay the same attempt with secret-bearing changed content using a real LoggingFacade sink.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove child transcript observability is complete, stable, and redacted on every return path.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectTurnService",
+        "LoggingFacade"
+      ],
+      "risk": "security",
+      "source_path": "backend/tests/features/sessions/test_turn_service.py",
+      "test_symbol": "test_child_conversation_replay_and_conflict_emit_complete_redacted_logs"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "e3c99c03a7bfc32bb30e05279c0aa89d40d16ba750b68f9fb88ac8d46f4f048a",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-04-20260811.json",
+  "run_id": "runtime-r2-contract-04-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

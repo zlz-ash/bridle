@@ -1,0 +1,35 @@
+{
+  "after_digest": "f221b1ffb114b5e588a4281d05ef3ddaafa8c26b51c1e2d62159bbefb9f5483c",
+  "before_digest": "65350f6dfdc4bacf56bd301f2809d5c925d9929f3431c6c734e58aeb979ae130",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-EXECUTION-SPEC-REJECTS-INVALID",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "AC-RUNTIME-EXECUTION-SNAPSHOT-001"
+      ],
+      "expected": "Missing candidate reference returns candidate_rel_required, path escape returns candidate_rel_invalid, mutable image returns execution_spec_image_not_immutable, and child_attempts remains unchanged.",
+      "input": "Missing candidate reference, path escape, and mutable image tag variants.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove invalid execution specifications preserve stable actionable validation semantics before attempt insertion.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "security",
+      "source_path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "test_symbol": "test_executing_dispatch_rejects_invalid_execution_spec_before_attempt"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "11709469990f71794e5d814a4d9e91e1b56b0e2b02c76982f09fa4d74ccf9c41",
+  "receipt_path": ".ai-dev/history/commands/remediation-02-execution-spec-invalid.json",
+  "run_id": "remediation-02-execution-spec-invalid",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

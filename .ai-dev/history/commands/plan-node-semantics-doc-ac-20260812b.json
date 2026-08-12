@@ -1,0 +1,22 @@
+{
+  "after_digest": "8b3b6ce5c5f9ffb818f38135eafc4ab9320a151f47c5eef75a6cfb270f5270f7",
+  "before_digest": "26384f3ac4fa057884cdc77cf8dbd1e26cbab7f8b581a1ffb17862b9b4020022",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+      "kind": "acceptance",
+      "statement": "静态契约测试证明规划提示词说明编写计划节点的目的：把用户修改意图沉淀为项目准备实现、可确认和可验收的功能或能力，并为后续执行、状态跟踪、证据与项目地图演进提供稳定语义锚点；提示词同时定义标题、目标、依赖、数量和粒度的判断标准，要求实现该能力所需的分析、实现、测试、验证和审查围绕对应能力组织而不成为项目功能节点，且不得包含具体项目、具体功能或固定节点数量的示例。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "aa511320c1e4734672bfcfc38ddca6f7246264fc3de31ce7aa5348bfbd3c12f3",
+  "receipt_path": ".ai-dev/history/commands/plan-node-semantics-doc-ac-20260812b.json",
+  "run_id": "plan-node-semantics-doc-ac-20260812b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

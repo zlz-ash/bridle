@@ -83,7 +83,9 @@ class ParentChildRuntimeCoordinator:
                         ProjectMessageRecord, result.assistant_message_id
                     )
                     if assistant is not None:
-                        return ProjectMessageReadSchema.model_validate(assistant)
+                        reused = ProjectMessageReadSchema.model_validate(assistant)
+                        object.__setattr__(reused, "_runtime_result_reused", True)
+                        return reused
                 user_message = await session.get(
                     ProjectMessageRecord, delivery.session_message_id
                 )
@@ -120,7 +122,9 @@ class ParentChildRuntimeCoordinator:
             if result is not None:
                 assistant = await session.get(ProjectMessageRecord, result.assistant_message_id)
                 if assistant is not None:
-                    return ProjectMessageReadSchema.model_validate(assistant)
+                    reused = ProjectMessageReadSchema.model_validate(assistant)
+                    object.__setattr__(reused, "_runtime_result_reused", True)
+                    return reused
         try:
             reply_content = await provider(content)
         except Exception as exc:
@@ -151,9 +155,13 @@ class ParentChildRuntimeCoordinator:
             if result is not None:
                 assistant = await session.get(ProjectMessageRecord, result.assistant_message_id)
                 if assistant is not None:
-                    return ProjectMessageReadSchema.model_validate(assistant)
+                    reused = ProjectMessageReadSchema.model_validate(assistant)
+                    object.__setattr__(reused, "_runtime_result_reused", True)
+                    return reused
             assistant = ProjectMessageRecord(
                 session_id=delivery.session_id,
+                agent_id=delivery.target_agent_id,
+                agent_generation=delivery.target_generation,
                 role="assistant",
                 content=reply_content,
             )
@@ -178,7 +186,10 @@ class ParentChildRuntimeCoordinator:
                 agent_id=delivery.target_agent_id,
                 generation=delivery.target_generation,
                 session_id=delivery.session_id,
-                detail={"attempt": delivery.attempt},
+                detail={
+                    "attempt": delivery.attempt,
+                    "message_sequence": assistant.sequence_no,
+                },
             )
             return ProjectMessageReadSchema.model_validate(assistant)
 

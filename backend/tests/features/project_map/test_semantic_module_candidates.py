@@ -403,6 +403,128 @@ def test_ai_semantic_map_normalizes_generated_blind_spot_source_to_planned_owner
     assert status == "resolved"
 
 
+def test_ai_semantic_map_rejects_missing_blind_spot_classification_atomically(
+    test_workspace: Path,
+) -> None:
+    _write(test_workspace, "core/a.py", "def first():\n    return 1\n")
+    store = ProjectPlanStore(test_workspace, project_id="ai-blind-spot-missing-decision")
+    store.initialize()
+
+    entities = _all_code_entities(store)
+    owner_id = str(entities[0]["id"])
+    spot_id = "blind-spot-missing-decision"
+    _insert_blind_spot(store, spot_id=spot_id, file_path="core/a.py")
+    proposal = _ai_group_proposal(entities).model_dump(mode="json")
+
+    with pytest.raises(ValueError, match="blind spot classification coverage mismatch"):
+        store.apply_ai_semantic_map(
+            proposal,
+            expected_entity_ids=[str(entity["id"]) for entity in entities],
+            expected_blind_spot_owners={spot_id: owner_id},
+            model="test-mapping",
+            correlation_id="corr-missing-decision",
+            job_id="job-missing-decision",
+        )
+
+    with store._connect() as connection:
+        assert connection.execute(
+            "SELECT status FROM map_blind_spots WHERE id = ?", (spot_id,)
+        ).fetchone()[0] == "open"
+        assert connection.execute("SELECT COUNT(*) FROM map_objections").fetchone()[0] == 0
+
+
+def test_ai_semantic_map_dismisses_not_map_relevant_blind_spot_without_arbitration(
+    test_workspace: Path,
+) -> None:
+    _write(test_workspace, "core/a.py", "def first():\n    return 1\n")
+    store = ProjectPlanStore(test_workspace, project_id="ai-blind-spot-dismissed")
+    store.initialize()
+
+    entities = _all_code_entities(store)
+    owner_id = str(entities[0]["id"])
+    spot_id = "blind-spot-not-map-relevant"
+    _insert_blind_spot(store, spot_id=spot_id, file_path="core/a.py")
+    proposal = _ai_group_proposal(entities).model_dump(mode="json")
+    proposal["blind_spot_decisions"] = [
+        {
+            "blind_spot_id": spot_id,
+            "disposition": "not_map_relevant",
+            "reason": "This dynamic detail does not change the project map.",
+            "evidence_entity_ids": [owner_id],
+            "confidence": 0.94,
+        }
+    ]
+
+    result = store.apply_ai_semantic_map(
+        proposal,
+        expected_entity_ids=[str(entity["id"]) for entity in entities],
+        expected_blind_spot_owners={spot_id: owner_id},
+        model="test-mapping",
+        correlation_id="corr-dismissed",
+        job_id="job-dismissed",
+    )
+
+    assert result["dismissed_blind_spots"] == 1
+    assert result["human_review_blind_spots"] == 0
+    with store._connect() as connection:
+        assert connection.execute(
+            "SELECT status FROM map_blind_spots WHERE id = ?", (spot_id,)
+        ).fetchone()[0] == "dismissed"
+        assert connection.execute("SELECT COUNT(*) FROM map_objections").fetchone()[0] == 0
+
+
+def test_ai_semantic_map_routes_only_explicit_needs_human_decision(
+    test_workspace: Path,
+) -> None:
+    _write(test_workspace, "core/a.py", "def first():\n    return 1\n")
+    store = ProjectPlanStore(test_workspace, project_id="ai-blind-spot-needs-human")
+    store.initialize()
+
+    entities = _all_code_entities(store)
+    owner_id = str(entities[0]["id"])
+    spot_id = "blind-spot-needs-human"
+    _insert_blind_spot(store, spot_id=spot_id, file_path="core/a.py")
+    proposal = _ai_group_proposal(entities).model_dump(mode="json")
+    proposal["blind_spot_decisions"] = [
+        {
+            "blind_spot_id": spot_id,
+            "disposition": "needs_human",
+            "reason": "Two map ownership interpretations remain equally supported.",
+            "evidence_entity_ids": [owner_id],
+            "confidence": 0.61,
+        }
+    ]
+
+    result = store.apply_ai_semantic_map(
+        proposal,
+        expected_entity_ids=[str(entity["id"]) for entity in entities],
+        expected_blind_spot_owners={spot_id: owner_id},
+        model="test-mapping",
+        correlation_id="corr-needs-human",
+        job_id="job-needs-human",
+    )
+
+    assert result["dismissed_blind_spots"] == 0
+    assert result["human_review_blind_spots"] == 1
+    with store._connect() as connection:
+        assert connection.execute(
+            "SELECT status FROM map_blind_spots WHERE id = ?", (spot_id,)
+        ).fetchone()[0] == "routed"
+        objection = connection.execute(
+            "SELECT evidence, suggested_resolution FROM map_objections WHERE status = 'pending'"
+        ).fetchone()
+        annotation = connection.execute(
+            "SELECT model, confidence, summary FROM semantic_annotations WHERE status = 'pending'"
+        ).fetchone()
+    assert objection is not None
+    assert json.loads(objection["evidence"])["blind_spot_id"] == spot_id
+    assert json.loads(objection["suggested_resolution"])["summary"] == (
+        "Two map ownership interpretations remain equally supported."
+    )
+    assert annotation["model"] == "test-mapping"
+    assert annotation["confidence"] == pytest.approx(0.61)
+
+
 def test_ai_semantic_map_rolls_back_candidate_writes_when_annotation_insert_fails(
     test_workspace: Path,
 ) -> None:

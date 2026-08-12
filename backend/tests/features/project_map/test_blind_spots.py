@@ -30,33 +30,83 @@ def _blind_spots(store: ProjectPlanStore) -> list[dict]:
         connection.close()
 
 
-def test_dynamic_dispatch_and_unresolved_import_create_open_blind_spots(test_workspace: Path) -> None:
-    """getattr dispatch and unresolvable import each yield one open static blind spot."""
+def test_only_unresolved_internal_import_and_dynamic_dispatch_create_blind_spots(
+    test_workspace: Path,
+) -> None:
+    """Known stdlib, external, and src-root imports stay out of the human-review pipeline."""
+    _write(test_workspace, "backend/src/pkg/__init__.py", "")
+    _write(test_workspace, "backend/src/pkg/known.py", "VALUE = 1\n")
     _write(
         test_workspace,
-        "dyn.py",
-        "from missing_pkg import thing\nimport mod\n\n\ndef run(name):\n    return getattr(mod, name)()\n",
+        "backend/src/pkg/dyn.py",
+        (
+            "import json\n"
+            "from fastapi import FastAPI\n"
+            "from pkg.known import VALUE\n"
+            "from pkg.missing import thing\n"
+            "import mod\n\n\n"
+            "def run(name):\n"
+            "    return getattr(mod, name)()\n"
+        ),
     )
 
     store = ProjectPlanStore(test_workspace, project_id="blind-spots")
     store.initialize()
 
     spots = _blind_spots(store)
-    kinds = {s["kind"] for s in spots if s["source"] == "static" and s["status"] in ("open", "routed")}
+    kinds = {
+        s["kind"]
+        for s in spots
+        if s["source"] == "static" and s["status"] in ("open", "routed", "deferred")
+    }
     assert "dynamic_dispatch" in kinds
     assert "unresolved_ref" in kinds
     unresolved = next(s for s in spots if s["kind"] == "unresolved_ref")
     detail = json.loads(unresolved["detail"])
-    assert "missing_pkg" in detail.get("module", "")
+    assert detail.get("module") == "pkg.missing"
+    unresolved_modules = {
+        json.loads(spot["detail"]).get("module")
+        for spot in spots
+        if spot["kind"] == "unresolved_ref"
+    }
+    assert unresolved_modules == {"pkg.missing"}
+
+
+def test_typescript_bare_and_resolved_relative_imports_are_not_blind_spots(
+    test_workspace: Path,
+) -> None:
+    """Package imports are external facts; only a missing relative module is unresolved."""
+    _write(test_workspace, "frontend/src/known.ts", "export const value = 1;\n")
+    _write(
+        test_workspace,
+        "frontend/src/main.ts",
+        (
+            "import React from 'react';\n"
+            "import { value } from './known';\n"
+            "import { missing } from './missing';\n"
+            "export const result = value + Number(Boolean(React)) + missing;\n"
+        ),
+    )
+
+    store = ProjectPlanStore(test_workspace, project_id="typescript-blind-spots")
+    store.initialize()
+
+    unresolved_modules = {
+        json.loads(spot["detail"]).get("module")
+        for spot in _blind_spots(store)
+        if spot["kind"] == "unresolved_ref"
+    }
+    assert unresolved_modules == {"./missing"}
 
 
 def test_static_blind_spot_ids_remain_stable_across_rescan(test_workspace: Path) -> None:
+    _write(test_workspace, "pkg/__init__.py", "")
     _write(
         test_workspace,
-        "dyn.py",
+        "pkg/dyn.py",
         (
-            "from missing_pkg import thing\n"
-            "from missing_pkg import other\n"
+            "from pkg.missing import thing\n"
+            "from pkg.missing import other\n"
             "import mod\n\n\n"
             "def run(name):\n"
             "    return getattr(mod, name)()\n"
@@ -105,11 +155,11 @@ def _open_blind_count(store: ProjectPlanStore) -> int:
         connection.close()
 
 
-def test_semantic_scan_routes_51_blind_spots_in_one_default_run(
+def test_semantic_scan_defers_51_blind_spots_in_one_default_run(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default runner loops batches until all open blind spots are routed."""
+    """Default runner defers unclassified blind spots without creating human work."""
     _write(test_workspace, "a.py", "def g():\n    return 1\n")
     store = ProjectPlanStore(test_workspace, project_id="batch-51")
     monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
@@ -121,10 +171,72 @@ def test_semantic_scan_routes_51_blind_spots_in_one_default_run(
     assert _open_blind_count(store) == 0
     assert int(store._metadata("semantic_scan_remaining") or "0") == 0
     assert int(store._metadata("semantic_scan_processed") or "0") == 51
-    assert int(store._metadata("semantic_scan_routed") or "0") == 51
+    assert int(store._metadata("semantic_scan_routed") or "0") == 0
+    assert int(store._metadata("semantic_scan_deferred") or "0") == 51
     objections = store.list_arbitration_items()["items"]
-    assert len(objections) == 51
-    assert len({item["id"] for item in objections}) == 51
+    assert objections == []
+
+
+def test_rescan_supersedes_only_pending_legacy_semantic_scan_arbitration(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(test_workspace, "a.py", "def g():\n    return 1\n")
+    store = ProjectPlanStore(test_workspace, project_id="legacy-arbitration-cleanup")
+    monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
+    store.initialize()
+
+    with store._connect() as connection:
+        source_id = str(
+            connection.execute(
+                "SELECT id FROM code_entities WHERE path = 'a.py' OR path LIKE 'a.py::%' "
+                "ORDER BY path LIMIT 1"
+            ).fetchone()[0]
+        )
+        for annotation_id, model, annotation_status in (
+            ("legacy-pending-annotation", "semantic_scan", "pending"),
+            ("legacy-resolved-annotation", "semantic_scan", "active"),
+            ("ai-pending-annotation", "test-mapping", "pending"),
+        ):
+            connection.execute(
+                "INSERT INTO semantic_annotations("
+                "id, source_id, summary, evidence, model, confidence, file_hash, status"
+                ") VALUES (?, ?, ?, '{}', ?, 0.5, ?, ?)",
+                (
+                    annotation_id,
+                    source_id,
+                    annotation_id,
+                    model,
+                    store._file_content_hash("a.py"),
+                    annotation_status,
+                ),
+            )
+        for objection_id, annotation_id, status in (
+            ("legacy-pending-objection", "legacy-pending-annotation", "pending"),
+            ("legacy-resolved-objection", "legacy-resolved-annotation", "resolved"),
+            ("ai-pending-objection", "ai-pending-annotation", "pending"),
+        ):
+            connection.execute(
+                "INSERT INTO map_objections("
+                "id, objection_type, related_node_ids, evidence, suggested_resolution, annotation_id, status"
+                ") VALUES (?, 'semantic_annotation', '[]', '{}', '{}', ?, ?)",
+                (objection_id, annotation_id, status),
+            )
+
+    result = store.rescan()
+
+    assert result["scan_status"] == "structure_ready"
+    with store._connect() as connection:
+        objection_statuses = dict(
+            connection.execute("SELECT id, status FROM map_objections").fetchall()
+        )
+        annotation_statuses = dict(
+            connection.execute("SELECT id, status FROM semantic_annotations").fetchall()
+        )
+    assert objection_statuses["legacy-pending-objection"] == "superseded"
+    assert annotation_statuses["legacy-pending-annotation"] == "stale"
+    assert objection_statuses["legacy-resolved-objection"] == "resolved"
+    assert objection_statuses["ai-pending-objection"] == "pending"
 
 
 @pytest.mark.parametrize("blind_count", [100, 101])
@@ -133,7 +245,7 @@ def test_semantic_scan_cumulative_metadata_matches_blind_spot_count(
     monkeypatch: pytest.MonkeyPatch,
     blind_count: int,
 ) -> None:
-    """Multi-batch runs report full cumulative processed/routed totals."""
+    """Multi-batch runs report full cumulative processed/deferred totals."""
     _write(test_workspace, "a.py", "def g():\n    return 1\n")
     store = ProjectPlanStore(test_workspace, project_id=f"batch-{blind_count}")
     monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
@@ -143,8 +255,9 @@ def test_semantic_scan_cumulative_metadata_matches_blind_spot_count(
     store.run_semantic_scan()
 
     assert int(store._metadata("semantic_scan_processed") or "0") == blind_count
-    assert int(store._metadata("semantic_scan_routed") or "0") == blind_count
-    assert len(store.list_arbitration_items()["items"]) == blind_count
+    assert int(store._metadata("semantic_scan_routed") or "0") == 0
+    assert int(store._metadata("semantic_scan_deferred") or "0") == blind_count
+    assert store.list_arbitration_items()["items"] == []
 
 
 def test_semantic_scan_batch_failure_retry_preserves_cumulative_totals(
@@ -176,7 +289,9 @@ def test_semantic_scan_batch_failure_retry_preserves_cumulative_totals(
     assert int(store._metadata("semantic_scan_processed") or "0") == 50
     store.run_semantic_scan()
     assert int(store._metadata("semantic_scan_processed") or "0") == 55
-    assert len(store.list_arbitration_items()["items"]) == 55
+    assert int(store._metadata("semantic_scan_routed") or "0") == 0
+    assert int(store._metadata("semantic_scan_deferred") or "0") == 55
+    assert store.list_arbitration_items()["items"] == []
 
 
 def test_semantic_scan_logs_each_batch_progress(test_workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,6 +313,8 @@ def test_semantic_scan_logs_each_batch_progress(test_workspace: Path, monkeypatc
     ]
     assert len(batch_logs) == 2
     assert batch_logs[-1]["cumulative_processed"] == 51
+    assert batch_logs[-1]["cumulative_routed"] == 0
+    assert batch_logs[-1]["cumulative_deferred"] == 51
     completed = next(
         detail
         for action, status, detail in facade.events
@@ -210,7 +327,7 @@ def test_semantic_scan_crash_recovery_preserves_cumulative_totals(
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Restarting after an interrupted run keeps cumulative processed/routed totals."""
+    """Restarting after an interrupted run keeps cumulative processed/deferred totals."""
     _write(test_workspace, "a.py", "def g():\n    return 1\n")
     store = ProjectPlanStore(test_workspace, project_id="batch-crash-recover")
     monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
@@ -228,9 +345,10 @@ def test_semantic_scan_crash_recovery_preserves_cumulative_totals(
     restarted.initialize()
 
     assert int(restarted._metadata("semantic_scan_processed") or "0") == 51
-    assert int(restarted._metadata("semantic_scan_routed") or "0") == 51
+    assert int(restarted._metadata("semantic_scan_routed") or "0") == 0
+    assert int(restarted._metadata("semantic_scan_deferred") or "0") == 51
     assert _open_blind_count(restarted) == 0
-    assert len(restarted.list_arbitration_items()["items"]) == 51
+    assert restarted.list_arbitration_items()["items"] == []
 
 
 def test_semantic_scan_failed_log_includes_cumulative_fields(
@@ -326,7 +444,7 @@ def test_semantic_scan_failed_batch_retries_without_structure_rescan(
 
     store.run_semantic_scan()
     assert _open_blind_count(store) == 0
-    assert len(store.list_arbitration_items()["items"]) == 12
+    assert store.list_arbitration_items()["items"] == []
 
 
 def test_maybe_run_semantic_scan_continues_from_semantic_scanning(

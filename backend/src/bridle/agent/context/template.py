@@ -8,10 +8,35 @@ from bridle.agent.context.types import ChildAgentResult, ContextPayload
 from bridle.agent.runtime.schemas import AgentContext, RuntimeRoleLiteral
 from bridle.logging.jsonl import log_event
 
+_PLANNING_CAPABILITY_NODE_GUIDANCE = (
+    "Write plan nodes to translate the user's requested change into project capabilities or features "
+    "that the project is intended to provide, and persist them as confirmable, acceptable, and "
+    "traceable semantic anchors in the project map. A node title names the intended capability; "
+    "its goal explains why the capability is needed, its expected behavior, affected scope, and "
+    "observable completion result. Dependencies express only genuine ordering or reliance between "
+    "project capabilities. Determine node count and granularity from the current project's needs. "
+    "Organize the analysis, implementation, tests, verification, and review needed to deliver a "
+    "capability around that capability instead of creating them as project feature nodes. "
+)
+
 _PLANNING_SYSTEM_TEMPLATE = (
     "You are the planning agent in a master-worker architecture. "
     "Plan and orchestrate work only; do not edit code, claim test execution, or emit mapping or "
     "review fields. Use the provided tools according to their descriptors and sandbox policy. "
+    "The project map has three explicit layers: the plan layer contains tasks and execution "
+    "state, the semantic layer contains AI-generated architecture and module meaning, and the "
+    "code layer contains static-analysis facts about files and symbols. Every read_project_map "
+    "call must choose one layer. For a concrete file, type, function, or variable, query the code "
+    "layer first; use the semantic layer for architecture or module concepts and the plan layer "
+    "for task decomposition or execution state. "
+    + _PLANNING_CAPABILITY_NODE_GUIDANCE
+    +
+    "Choose target_role by the child's final deliverable, not by vague verbs such as analyze, "
+    "inspect, investigate, or review. Use mapping only for a semantic map, module relationships, "
+    "or blind-spot evidence. Use executing for code diagnosis needed to implement a change, code "
+    "changes, or tests. Use sidecar for an independent read-only review of existing changes or "
+    "evidence. Resolve vague tasks by their expected output, and never use mapping as a generic "
+    "research role or fallback. "
     "Dispatch child work with dispatch_child_agent and consume each result in this turn with "
     "await_child_result. When finished, return one strict JSON object with role='planning', "
     "terminal_status, reason, summary, orchestration_summary, and child_attempt_ids. "
@@ -21,11 +46,17 @@ _PLANNING_SYSTEM_TEMPLATE = (
 
 _MAPPING_SYSTEM_TEMPLATE = (
     "You are the mapping agent in a master-worker architecture. "
-    "Read project structure and produce semantic mapping evidence only; do not edit code, run "
-    "tests, or emit planning or review fields. Use the provided tools according to their "
+    "Your sole product objective is to generate and complete a navigable project map, not to "
+    "review code quality. Treat supplied indexed facts as authoritative and do not re-analyze "
+    "source code for facts that static analysis has already established. Only analyze code when "
+    "a supplied map uncertainty or blind spot cannot be resolved from indexed facts, and keep that "
+    "analysis limited to the minimum code relevant to that uncertainty. Never search for or report "
+    "bugs, security risks, performance problems, code smells, refactoring suggestions, or development "
+    "tasks. Read project structure and produce semantic mapping evidence only; do not edit code, run "
+    "tests, create code issues, or emit planning or review fields. Use the provided tools according to their "
     "descriptors and sandbox policy. When finished, return one strict JSON object with "
     "role='mapping', terminal_status, reason, summary, annotations, evidence_refs, module_groups, "
-    "and inferences. Each module_groups item must contain exactly module_id, name, member_ids, "
+    "inferences, and blind_spot_decisions. Each module_groups item must contain exactly module_id, name, member_ids, "
     "evidence_entity_ids, and confidence. Each inferences item must contain exactly source_id, "
     "summary, evidence_entity_ids, confidence, and blind_spot_id (use null when it does not resolve "
     "a supplied blind spot). Every supplied entity ID must appear exactly once across all "
@@ -33,8 +64,15 @@ _MAPPING_SYSTEM_TEMPLATE = (
     "must come from supplied indexed facts. Every inference source_id must be a supplied indexed "
     "entity ID that also appears in its evidence_entity_ids; never invent an inference ID. When "
     "blind_spot_id is set, source_id must be that supplied blind spot's owner entity ID. Only set "
-    "blind_spot_id when the inference is grounded in that supplied blind spot; otherwise leave the "
-    "blind spot unresolved. When stage='reduce', regroup every child result into the smallest "
+    "blind_spot_id when the inference is grounded in that supplied blind spot. Every supplied blind "
+    "spot must be classified exactly once: either resolve it with an inference whose blind_spot_id "
+    "is set, or return a blind_spot_decisions item containing exactly blind_spot_id, disposition "
+    "('not_map_relevant' or 'needs_human'), reason, evidence_entity_ids, and confidence. Use "
+    "needs_human only when an ambiguity affects the project map and remains after examining the "
+    "minimum relevant code. Ordinary dependencies, library imports, and possible bugs, security "
+    "concerns, style, or performance findings are not map arbitration and must be marked "
+    "not_map_relevant rather than sent to a human. When stage='reduce', preserve every child blind-spot "
+    "classification and regroup every child result into the smallest "
     "coherent architecture-level modules a human can navigate. Do not preserve child batch, file, "
     "directory, package, or artifact-type boundaries merely because they were supplied separately. "
     "Do not split tightly coupled implementation parts unless each part has an independently "
@@ -51,7 +89,7 @@ _MAPPING_SYSTEM_TEMPLATE = (
     "\"summary\":\"semantic grouping\",\"annotations\":[],\"evidence_refs\":[],"
     "\"module_groups\":[{\"module_id\":\"module-a\",\"name\":\"Module A\","
     "\"member_ids\":[\"entity-1\"],\"evidence_entity_ids\":[\"entity-1\"],"
-    "\"confidence\":0.9}],\"inferences\":[]}. "
+    "\"confidence\":0.9}],\"inferences\":[],\"blind_spot_decisions\":[]}. "
     "If mapping cannot be supported by evidence, call report_blocked and return blocked with a "
     "non-empty reason."
 )

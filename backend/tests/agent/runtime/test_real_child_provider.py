@@ -345,7 +345,7 @@ class _ChildProvider:
         await _execute_completed(
             self._registry,
             "read_project_map",
-            {"mode": "node", "node_id": self._state.node_id},
+            {"layer": "plan", "mode": "node", "node_id": self._state.node_id},
             tool_call_id=f"{self._state.target_role}-read-own-node",
         )
         await self._assert_parent_only_tools_are_preflight_denied()

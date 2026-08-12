@@ -190,7 +190,7 @@ class _MappingChildProvider:
         self._state.child_read_result = await _execute_completed(
             self._registry,
             "read_project_map",
-            {"mode": "node", "node_id": "same-turn-child"},
+            {"layer": "plan", "mode": "node", "node_id": "same-turn-child"},
             tool_call_id="child-read-own-node",
         )
         self._state.events.append("child.tool.completed")

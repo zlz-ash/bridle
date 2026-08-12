@@ -1,6 +1,7 @@
 """Validate candidate/module paths before any filesystem mutation."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -78,16 +79,32 @@ def runtime_root(project_root: Path) -> Path:
 
 def module_execution_root(project_root: Path, module_id: str) -> Path:
     safe_module = validate_safe_id(module_id, field="module_id")
-    base = runtime_root(project_root) / "modules" / safe_module
+    module_key = hashlib.sha256(safe_module.encode("utf-8")).hexdigest()[:20]
+    base = runtime_root(project_root) / "m" / module_key
     _assert_under_runtime(base, project_root)
     return base
 
 
 def candidate_root(project_root: Path, module_id: str, candidate_id: str) -> Path:
+    safe_module = validate_safe_id(module_id, field="module_id")
     safe_candidate = validate_safe_id(candidate_id, field="candidate_id")
-    root = module_execution_root(project_root, module_id) / "candidates" / safe_candidate
+    identity = f"{safe_module}\0{safe_candidate}".encode()
+    candidate_key = hashlib.sha256(identity).hexdigest()[:24]
+    root = runtime_root(project_root) / "c" / candidate_key
     _assert_under_runtime(root, project_root)
     return root
+
+
+def existing_candidate_root(project_root: Path, module_id: str, candidate_id: str) -> Path:
+    """Prefer the compact layout and read legacy candidate directories when present."""
+    compact = candidate_root(project_root, module_id, candidate_id)
+    if compact.is_dir():
+        return compact
+    safe_module = validate_safe_id(module_id, field="module_id")
+    safe_candidate = validate_safe_id(candidate_id, field="candidate_id")
+    legacy = runtime_root(project_root) / "modules" / safe_module / "candidates" / safe_candidate
+    _assert_under_runtime(legacy, project_root)
+    return legacy if legacy.is_dir() else compact
 
 
 def _assert_under_runtime(path: Path, project_root: Path) -> None:

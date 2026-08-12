@@ -48,6 +48,7 @@ class ReportBlockedArguments(_ToolArguments):
 
 
 class ReadProjectMapArguments(_ToolArguments):
+    layer: Literal["plan", "semantic", "code"]
     mode: Literal[
         "overview",
         "node",
@@ -75,13 +76,26 @@ class ReadProjectMapArguments(_ToolArguments):
         return max(0, min(value, 5))
 
     @model_validator(mode="after")
-    def _require_execution_wait_id(self) -> ReadProjectMapArguments:
-        if self.mode != "execution":
-            return self
-        wait_id = (self.wait_id or "").strip()
-        if not wait_id:
-            raise ValueError("wait_id is required for execution mode")
-        self.wait_id = wait_id
+    def _require_mode_arguments(self) -> ReadProjectMapArguments:
+        if self.layer != "plan" and self.mode in {"children", "subgraph", "execution"}:
+            raise ValueError(
+                "children, subgraph, and execution modes require the plan layer"
+            )
+        if self.mode in {"node", "subgraph"}:
+            node_id = (self.node_id or "").strip()
+            if not node_id:
+                raise ValueError(f"node_id is required for {self.mode} mode")
+            self.node_id = node_id
+        if self.mode == "search":
+            query = (self.query or "").strip()
+            if not query:
+                raise ValueError("query is required for search mode")
+            self.query = query
+        if self.mode == "execution":
+            wait_id = (self.wait_id or "").strip()
+            if not wait_id:
+                raise ValueError("wait_id is required for execution mode")
+            self.wait_id = wait_id
         return self
 
 
@@ -110,7 +124,7 @@ class ProposeSemanticAnnotationArguments(_ToolArguments):
 
 class DispatchChildAgentArguments(_ToolArguments):
     node_id: StrictStr
-    target_role: Literal["mapping", "executing", "sidecar"] = "mapping"
+    target_role: Literal["mapping", "executing", "sidecar"]
 
     @field_validator("node_id")
     @classmethod
@@ -194,14 +208,17 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         descriptor=ToolDescriptor(
             name="read_project_map",
-            purpose="Read a bounded project map view from local SQLite.",
+            purpose=(
+                "Read one bounded plan, semantic, or code map layer from local SQLite."
+            ),
             when_to_use=(
-                "Use overview first, then node/children/subgraph/search for only the "
-                "needed area."
+                "Choose layer explicitly: concrete files or symbols use code, architecture "
+                "or module concepts use semantic, and tasks or execution state use plan. "
+                "Use overview first, then read only the needed area."
             ),
             input_summary=(
-                "mode plus bounded cursor/limit/depth and mode-specific IDs, query, "
-                "or wait_id."
+                "Required layer (plan, semantic, or code), mode, bounded cursor/limit/depth, "
+                "and mode-specific IDs, query, or wait_id."
             ),
             output_summary="Structured bounded map data with cursor or change metadata.",
             constraints=(
@@ -270,10 +287,17 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         descriptor=ToolDescriptor(
             name="dispatch_child_agent",
             purpose="Dispatch a child agent and return its durable attempt identity.",
-            when_to_use="After plan vs semantic comparison surfaces work on a node.",
-            input_summary="node_id, target_role (mapping|executing|sidecar).",
+            when_to_use=(
+                "When a plan node needs role-matched work: mapping for semantic maps, module "
+                "relationships, or blind spots; executing for implementation-oriented code "
+                "diagnosis, changes, or tests; sidecar for independent read-only review."
+            ),
+            input_summary="node_id and required target_role (mapping|executing|sidecar).",
             output_summary="attempt_id for same-turn result consumption.",
-            constraints="Planning role only.",
+            constraints=(
+                "Planning role only; choose by final deliverable, not vague task verbs; mapping "
+                "is not a generic research role or fallback."
+            ),
         ),
         arguments_model=DispatchChildAgentArguments,
         runtime=True,

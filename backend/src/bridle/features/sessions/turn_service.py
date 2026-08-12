@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +21,10 @@ from bridle.features.sessions.schemas import (
 )
 from bridle.logging.facade import LoggingFacade, get_logging_facade
 from bridle.models.agent_runtime import RuntimeInputDeliveryRecord, RuntimeInputResultRecord
-from bridle.models.project_message import ProjectMessageRecord
+from bridle.models.project_message import (
+    AgentConversationReceiptRecord,
+    ProjectMessageRecord,
+)
 from bridle.models.project_session import ProjectSessionRecord
 from bridle.utils.datetime_util import utc_now_naive
 
@@ -511,6 +516,7 @@ class ProjectTurnService:
         *,
         content: str,
         target_status: TurnStatus,
+        conversation_events: Sequence[Mapping[str, Any]] = (),
         facade: LoggingFacade | None = None,
     ) -> tuple[ProjectMessageReadSchema, ProjectTurnReadSchema]:
         """Atomically fence cancellation and persist the assistant plus terminal Turn."""
@@ -528,6 +534,11 @@ class ProjectTurnService:
             from_status=record.turn_status,
         )
         detail["to"] = target_status
+        normalized_events = ProjectTurnService._normalize_conversation_events(
+            conversation_events,
+            resource="turn_conversation_event",
+        )
+        detail["conversation_event_count"] = len(normalized_events)
         logging.info_event(
             "turn.result_commit",
             "started",
@@ -611,6 +622,17 @@ class ProjectTurnService:
                         target_status,
                     )
                 raise ProjectTurnService._version_conflict(turn_id, record.version)
+
+            for event in normalized_events:
+                db.add(ProjectMessageRecord(
+                    session_id=record.session_id,
+                    role=event["role"],
+                    content=event["content"],
+                    tool_calls=event["tool_calls"],
+                    tool_result=event["tool_result"],
+                ))
+            if normalized_events:
+                await db.flush()
 
             assistant = ProjectMessageRecord(
                 session_id=record.session_id,
@@ -1218,3 +1240,263 @@ class ProjectTurnService:
             error_code=error_code,
             detail={"phase": "database_commit"},
         )
+    @staticmethod
+    def _normalize_conversation_events(
+        conversation_events: Sequence[Mapping[str, Any]],
+        *,
+        resource: str,
+    ) -> list[dict[str, Any]]:
+        normalized_events: list[dict[str, Any]] = []
+        for index, event in enumerate(conversation_events):
+            role = str(event.get("role") or "")
+            event_content = event.get("content")
+            if not isinstance(event_content, str):
+                raise ValidationError(
+                    resource=resource,
+                    message=f"Conversation event {index} requires string content",
+                )
+            if role == "assistant":
+                tool_calls = event.get("tool_calls")
+                if not isinstance(tool_calls, list) or not tool_calls:
+                    raise ValidationError(
+                        resource=resource,
+                        message=f"Assistant event {index} requires tool calls",
+                    )
+                normalized_events.append(
+                    {
+                        "role": role,
+                        "content": event_content,
+                        "tool_calls": tool_calls,
+                        "tool_result": None,
+                    }
+                )
+            elif role == "tool":
+                tool_result = event.get("tool_result")
+                if not isinstance(tool_result, Mapping):
+                    raise ValidationError(
+                        resource=resource,
+                        message=f"Tool event {index} requires a structured result",
+                    )
+                normalized_events.append(
+                    {
+                        "role": role,
+                        "content": event_content,
+                        "tool_calls": None,
+                        "tool_result": dict(tool_result),
+                    }
+                )
+            else:
+                raise ValidationError(
+                    resource=resource,
+                    message=f"Conversation event {index} has unsupported role",
+                )
+        return normalized_events
+
+    @staticmethod
+    async def persist_agent_conversation_events(
+        db: AsyncSession,
+        *,
+        session_id: str,
+        agent_id: str,
+        agent_generation: int,
+        attempt_id: str,
+        final_content: str,
+        conversation_events: Sequence[Mapping[str, Any]] = (),
+        trace_id: str | None = None,
+        message_id: str | None = None,
+        facade: LoggingFacade | None = None,
+    ) -> int:
+        """Persist one child attempt's tool transcript and final response exactly once."""
+        started = time.perf_counter()
+        logging = facade or get_logging_facade()
+        normalized_agent_id = str(agent_id).strip()
+        normalized_attempt_id = str(attempt_id).strip()
+        if not normalized_agent_id or not normalized_attempt_id or agent_generation < 1:
+            raise ValidationError(
+                resource="agent_conversation",
+                message="Agent conversation identity is invalid",
+            )
+        if not isinstance(final_content, str):
+            raise ValidationError(
+                resource="agent_conversation",
+                message="Agent conversation final content must be a string",
+            )
+        events = ProjectTurnService._normalize_conversation_events(
+            conversation_events,
+            resource="agent_conversation_event",
+        )
+        final_event = {
+            "role": "assistant",
+            "content": final_content,
+            "tool_calls": None,
+            "tool_result": None,
+        }
+        transcript = [*events, final_event]
+        transcript_fingerprint = hashlib.sha256(
+            json.dumps(
+                transcript,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        message_count = len(transcript)
+        session = await ProjectTurnService._load_session(db, session_id)
+        correlation = {
+            "trace_id": trace_id,
+            "message_id": message_id,
+            "project_id": session.project_id,
+            "session_id": session_id,
+            "agent_id": normalized_agent_id,
+            "generation": agent_generation,
+        }
+        detail = {
+            "attempt_id": normalized_attempt_id,
+            "conversation_event_count": len(events),
+        }
+        logging.info_event(
+            "agent_conversation.commit",
+            "started",
+            detail=detail,
+            **correlation,
+        )
+        try:
+            claim = await db.execute(
+                sqlite_insert(AgentConversationReceiptRecord)
+                .values(
+                    session_id=session_id,
+                    attempt_id=normalized_attempt_id,
+                    agent_id=normalized_agent_id,
+                    agent_generation=agent_generation,
+                    transcript_fingerprint=transcript_fingerprint,
+                    message_count=message_count,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=["session_id", "attempt_id"]
+                )
+            )
+            claimed = claim.rowcount == 1
+            if not claimed:
+                receipt = await db.scalar(
+                    select(AgentConversationReceiptRecord).where(
+                        AgentConversationReceiptRecord.session_id == session_id,
+                        AgentConversationReceiptRecord.attempt_id
+                        == normalized_attempt_id,
+                    )
+                )
+                if (
+                    receipt is None
+                    or receipt.agent_id != normalized_agent_id
+                    or receipt.agent_generation != agent_generation
+                    or receipt.transcript_fingerprint != transcript_fingerprint
+                    or receipt.message_count != message_count
+                ):
+                    raise ConflictError(
+                        resource="agent_conversation",
+                        message="Attempt history is bound to another transcript",
+                        error_code="agent_conversation_identity_conflict",
+                        details={"attempt_id": normalized_attempt_id},
+                    )
+                await db.commit()
+                logging.info_event(
+                    "agent_conversation.commit",
+                    "completed",
+                    duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                    detail={**detail, "idempotent_replay": True},
+                    **correlation,
+                )
+                return receipt.message_count
+
+            existing = (
+                await db.execute(
+                    select(ProjectMessageRecord)
+                    .where(
+                        ProjectMessageRecord.session_id == session_id,
+                        ProjectMessageRecord.attempt_id == normalized_attempt_id,
+                    )
+                    .order_by(ProjectMessageRecord.sequence_no)
+                )
+            ).scalars().all()
+            if existing:
+                existing_transcript = [
+                    {
+                        "role": row.role,
+                        "content": row.content,
+                        "tool_calls": row.tool_calls,
+                        "tool_result": row.tool_result,
+                    }
+                    for row in existing
+                ]
+                existing_fingerprint = hashlib.sha256(
+                    json.dumps(
+                        existing_transcript,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                if (
+                    len(existing) != message_count
+                    or existing_fingerprint != transcript_fingerprint
+                    or any(
+                        row.agent_id != normalized_agent_id
+                        or row.agent_generation != agent_generation
+                        for row in existing
+                    )
+                ):
+                    raise ConflictError(
+                        resource="agent_conversation",
+                        message="Attempt history is bound to another transcript",
+                        error_code="agent_conversation_identity_conflict",
+                        details={"attempt_id": normalized_attempt_id},
+                    )
+                await db.commit()
+                logging.info_event(
+                    "agent_conversation.commit",
+                    "completed",
+                    duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                    detail={**detail, "idempotent_replay": True},
+                    **correlation,
+                )
+                return len(existing)
+
+            for event in transcript:
+                db.add(
+                    ProjectMessageRecord(
+                        session_id=session_id,
+                        agent_id=normalized_agent_id,
+                        agent_generation=agent_generation,
+                        attempt_id=normalized_attempt_id,
+                        role=event["role"],
+                        content=event["content"],
+                        tool_calls=event["tool_calls"],
+                        tool_result=event["tool_result"],
+                    )
+                )
+            await db.flush()
+            await db.commit()
+        except BaseException as exc:
+            await db.rollback()
+            if isinstance(exc, (ConflictError, ValidationError, NotFoundError)):
+                error_code = exc.api_error.code
+            elif isinstance(exc, IntegrityError):
+                error_code = "agent_conversation_storage_conflict"
+            else:
+                error_code = "agent_conversation_persistence_failed"
+            logging.error_event(
+                "agent_conversation.commit",
+                "failed",
+                duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                error_code=error_code,
+                detail=detail,
+                **correlation,
+            )
+            raise
+        logging.info_event(
+            "agent_conversation.commit",
+            "completed",
+            duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+            detail={**detail, "idempotent_replay": False},
+            **correlation,
+        )
+        return message_count

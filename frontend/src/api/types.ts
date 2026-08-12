@@ -376,11 +376,24 @@ export interface InterfaceContractArtifactPage {
   items: InterfaceContractArtifact[];
 }
 
+export interface MapArbitrationItem {
+  id: string;
+  objection_type: string;
+  status: 'pending' | 'resolved' | 'superseded';
+  related_node_ids: string[];
+  evidence: Record<string, unknown>;
+  suggested_resolution: Record<string, unknown>;
+  created_at: string;
+  resolved_at: string | null;
+}
+
 export interface MapArbitrationPage {
-  items: Array<{
-    id: string;
-    objection_type: string;
-    status: string;
-    related_node_ids: string[];
-  }>;
+  items: MapArbitrationItem[];
+}
+
+export interface MapArbitrationResolution {
+  id: string;
+  status: 'resolved';
+  decision: 'accepted' | 'rejected' | 'manual';
+  result_id: string;
 }

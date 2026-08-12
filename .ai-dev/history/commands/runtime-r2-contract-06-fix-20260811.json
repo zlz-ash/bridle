@@ -1,0 +1,35 @@
+{
+  "after_digest": "5a1a670c9dda8d2fca1255303b841b4ba89105f26f917d49718294de4c8ba87b",
+  "before_digest": "2918c5ce0c9c640c554904f8f98e8d5a45c959d78e2bfee842dca678bcc84b2d",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-NODE-CURRENT-EXECUTION",
+      "ci_job": "b05-real-child-tests",
+      "command": "b05-real-child-tests",
+      "covers": [
+        "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ],
+      "expected": "current_execution is null without attempts; active and terminal summaries expose exactly attempt_id, target_role, generation, status, provider_request_state, started_at, finished_at, and result_status, with result_status null while active and completed when terminal; the owner/status query uses its composite index without table scan or temporary sort.",
+      "input": "Read a node without attempts, with generation 2 active, and after generation 2 completes, asserting the exact response key set each time.",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "Prove normal node reads expose only the fixed current execution contract and never leak internal persistence fields.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/features/project_map/test_child_attempt_store.py",
+      "test_symbol": "test_plan_node_returns_current_execution_summary"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "7df1d9b91ead67cb8c0534d3427439a9b35aafabe0ca15114969116da9323cea",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-06-fix-20260811.json",
+  "run_id": "runtime-r2-contract-06-fix-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

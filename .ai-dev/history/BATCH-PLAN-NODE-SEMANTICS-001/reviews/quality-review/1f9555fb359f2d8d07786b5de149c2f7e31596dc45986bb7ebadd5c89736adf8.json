@@ -1,0 +1,152 @@
+{
+  "active_requirement_ids": [
+    "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+    "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+  ],
+  "author_id": "codex-primary-root",
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "created_at": "2026-08-12T10:55:42.188804+00:00",
+  "evidence_snapshot": [
+    {
+      "path": ".ai-dev/history/commands/plan-node-semantics-complete-ac-final.json",
+      "sha256": "356ac117c4a2b062983fce0018ef2b10860f2115ba24ff1ea6e39a880703747a",
+      "size": 1372
+    },
+    {
+      "path": ".ai-dev/history/commands/plan-node-semantics-complete-req-final.json",
+      "sha256": "48326dab1e7c4e79a1d56e3d6451c11eec1493f106a2675f4c0ca9aa9093126f",
+      "size": 1375
+    },
+    {
+      "path": ".ai-dev/history/project-docs-publications/e9eb1d238726669f6f15cd1aa0da65259d3b82337487f6cc22b58968c70a0d52.json",
+      "sha256": "9b69b2158b3cc8e7008601b40ba535dd018d6bcbf303a50f1792ecb2f69b9eb6",
+      "size": 20453
+    },
+    {
+      "path": ".ai-dev/history/run-stage/4322c4056148855345707236b92dfea2e191dcee8a174b77024f230e10054256.json",
+      "sha256": "82db655848e6d5a44f71e47aed5de79bacd97a8537cedd9051f2fd5f2c824380",
+      "size": 22593
+    },
+    {
+      "path": ".ai-dev/history/run-stage/682981a6e701337a83bd4a55c18d2da7e28d5b3fc3d1057cd7dfc1350aa9e4cb.json",
+      "sha256": "5fd115a43c8faf5521cedc5d803fa9361c07e46c381f00d444435ef1a495ffe4",
+      "size": 22062
+    },
+    {
+      "path": ".ai-dev/history/run-stage/f0b56ee8d18100f94af40695915e4a2e2eadffe520c1cfbe84c0478806ecfb33.json",
+      "sha256": "23311aa7f3a725523cf8b5b48426140e16de11d3bec85e7e8bebb415678e9eb8",
+      "size": 22581
+    },
+    {
+      "path": ".ai-dev/project-docs/requirements.json",
+      "sha256": "9b30c781875c8b1ee4712dd4faf051024e301c483f3cc848f24dd21ad564adf6",
+      "size": 27507
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/plan.json",
+      "sha256": "df2e2ea2f3a98093bbaa2aa3064263ff8607f0cdefe8432469654d0b1e6b8ede",
+      "size": 9328
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/test-contract.json",
+      "sha256": "450f0bf18e65429099e51498e2341f413ff837277981a96faaa1eddd9fbe2a49",
+      "size": 2214
+    },
+    {
+      "path": ".ai-dev/runtime/system/evidence/inputs/BATCH-PLAN-NODE-SEMANTICS-001/implementation-boundary-confirmed.json",
+      "sha256": "b2fa2e64400ac0577496f29ef64af804299f83aff524cc4ff48c86f3cba8a623",
+      "size": 2694
+    },
+    {
+      "path": ".ai-dev/runtime/system/evidence/remediation/BATCH-PLAN-NODE-SEMANTICS-001/85d900c7fbff98268f506828497b49c7ef4088fdcac1c8952acefbbba05a9797.json",
+      "sha256": "a857dd6aade87f0d04206b3185d2b5efb7045ee9849a2932aca625238ea2774d",
+      "size": 1951
+    },
+    {
+      "path": ".ai-dev/runtime/system/impact/f91eb72e095f7537023a14c76f80fc6d55917fd45ecce7c95d9d4308b4ed5808.json",
+      "sha256": "04d8e3eb9579734496ea1b762a385d1bff77b196bced9542488ae64110e2db7b",
+      "size": 2907973
+    },
+    {
+      "path": ".ai-dev/traceability/impact-graph.json",
+      "sha256": "5ac2a6f4b5bb07472aba0e527fc6d34af7a91c02b0c5a41304e92241e6aa4d98",
+      "size": 69987
+    },
+    {
+      "path": ".ai-dev/traceability/test-manifest.json",
+      "sha256": "6d80ca9113a810d17cd82399b1edbfb250407677e268f7f7bfb914ccd7b6faef",
+      "size": 9723
+    }
+  ],
+  "evidence_snapshot_hash": "1f07ac3ecca1722aa766a1b70a1bd0515493939ae77eb280bc5f6c493f1f9ee0",
+  "finding_ids": [],
+  "findings": [],
+  "fresh_context": true,
+  "kind": "source-bound-review",
+  "permissions": [
+    "read",
+    "report"
+  ],
+  "review_hash": "1f9555fb359f2d8d07786b5de149c2f7e31596dc45986bb7ebadd5c89736adf8",
+  "review_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/reviews/quality-review/1f9555fb359f2d8d07786b5de149c2f7e31596dc45986bb7ebadd5c89736adf8.json",
+  "reviewer_id": "quality-reviewer-plan-node-semantics-20260812-r1",
+  "schema_version": 1,
+  "source_snapshot": [
+    {
+      "path": "backend/src/bridle/agent/context/template.py",
+      "sha256": "d27099c58ed8713c779760d1365bf68f925ada795cea1913ac35b8c12db75098",
+      "size": 13380
+    },
+    {
+      "path": "backend/tests/agent/context/test_context_template.py",
+      "sha256": "cf47b3cf730183d9eac9e5d302d6380a4c8e25821daad4f4e7f2153824929f19",
+      "size": 17755
+    },
+    {
+      "path": "pipeline-commands.json",
+      "sha256": "54dbfcdb6b34adf2f41864a2f3976a63b353d0484f018c754d807bf1f545df36",
+      "size": 63062
+    }
+  ],
+  "source_snapshot_hash": "66b5d4eb932bed7ae2f22ed113e6bd9c92deaa169314aecfa2e4d89ffc1e7472",
+  "stage": "quality-review",
+  "status": "current",
+  "traceability_hash": "bd8a3bf77b56380118ba20dbc2b5eb130f706f82b9e36ce3bb7cb111c8045813",
+  "traceability_matrix": {
+    "rows": [
+      {
+        "classification": "covered",
+        "evidence": [
+          ".ai-dev/history/run-stage/682981a6e701337a83bd4a55c18d2da7e28d5b3fc3d1057cd7dfc1350aa9e4cb.json",
+          ".ai-dev/history/run-stage/f0b56ee8d18100f94af40695915e4a2e2eadffe520c1cfbe84c0478806ecfb33.json",
+          ".ai-dev/history/run-stage/4322c4056148855345707236b92dfea2e191dcee8a174b77024f230e10054256.json"
+        ],
+        "implementation": [
+          "backend/src/bridle/agent/context/template.py::_PLANNING_CAPABILITY_NODE_GUIDANCE"
+        ],
+        "requirement_id": "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "tests": [
+          "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes",
+          "pipeline-commands.json::plan-node-semantics-tests"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          ".ai-dev/history/run-stage/682981a6e701337a83bd4a55c18d2da7e28d5b3fc3d1057cd7dfc1350aa9e4cb.json",
+          ".ai-dev/history/run-stage/4322c4056148855345707236b92dfea2e191dcee8a174b77024f230e10054256.json"
+        ],
+        "implementation": [
+          "backend/src/bridle/agent/context/template.py::_PLANNING_SYSTEM_TEMPLATE"
+        ],
+        "requirement_id": "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "tests": [
+          "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_locks_terminal_protocol",
+          "pipeline-commands.json::plan-node-semantics-tests"
+        ]
+      }
+    ],
+    "schema_version": 1
+  },
+  "verdict": "clean"
+}

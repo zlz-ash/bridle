@@ -7,7 +7,10 @@ from bridle.models.agent_runtime import (
 )
 from bridle.models.base import Base
 from bridle.models.project import ProjectRecord
-from bridle.models.project_message import ProjectMessageRecord
+from bridle.models.project_message import (
+    AgentConversationReceiptRecord,
+    ProjectMessageRecord,
+)
 from bridle.models.project_runtime_recovery import ProjectRuntimeRecoveryRecord
 from bridle.models.project_session import ProjectSessionRecord
 from bridle.models.project_session_memory import ProjectSessionMemoryRecord
@@ -17,6 +20,7 @@ __all__ = [
     "ProjectRecord",
     "ProjectSessionRecord",
     "ProjectMessageRecord",
+    "AgentConversationReceiptRecord",
     "ProjectRuntimeRecoveryRecord",
     "ProjectSessionMemoryRecord",
     "AgentRuntimeRecord",

@@ -91,7 +91,11 @@ async def close_session(
 @session_router.get("/{session_id}/messages")
 async def list_messages(session_id: str, db: AsyncSession = _DB_DEPENDENCY) -> list[dict]:
     """Read message history; session ID input exits as ordered messages even if project is missing."""
-    messages = await ProjectSessionService.list_messages(db, session_id)
+    messages = await ProjectSessionService.list_messages(
+        db,
+        session_id,
+        agent_id="main",
+    )
     return [message.model_dump(mode="json") for message in messages]
 
 

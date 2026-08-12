@@ -1,0 +1,49 @@
+{
+  "acl_or_ownership_changed": false,
+  "counts": {
+    "bytes": 13744,
+    "directories": 0,
+    "files": 12,
+    "top_level_targets": 12
+  },
+  "created_at": "2026-08-12T07:58:01.103308+00:00",
+  "deleted": {
+    "bytes": 0,
+    "directories": 0,
+    "files": 0,
+    "top_level_targets": 0
+  },
+  "error_code": null,
+  "failed_targets": [],
+  "kind": "runtime-cleanup",
+  "mode": "dry-run",
+  "readonly_attributes_cleared": 0,
+  "receipt_hash": "d5372bb59802e7e377146c79e090b6fa69f80af864fb6482913251c7edb0b8b7",
+  "receipt_path": ".ai-dev/history/runtime-cleanup/d5372bb59802e7e377146c79e090b6fa69f80af864fb6482913251c7edb0b8b7.json",
+  "remaining": {
+    "bytes": 13744,
+    "directories": 0,
+    "files": 12,
+    "top_level_targets": 12
+  },
+  "roots": [
+    ".ai-dev/runtime/tmp",
+    ".ai-dev/runtime/scratch"
+  ],
+  "schema_version": 1,
+  "status": "dry-run",
+  "targets": [
+    ".ai-dev/runtime/tmp/plan-node-semantics-ac.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-boundary-confirm.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-boundary.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-contract-case.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-profile-confirm.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-profile.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-req.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-requirements-confirm.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-test-reviewer-claim-v2.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-test-reviewer-claim-v3.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-test-reviewer-claim.json",
+    ".ai-dev/runtime/tmp/plan-node-semantics-user-plan.md"
+  ]
+}

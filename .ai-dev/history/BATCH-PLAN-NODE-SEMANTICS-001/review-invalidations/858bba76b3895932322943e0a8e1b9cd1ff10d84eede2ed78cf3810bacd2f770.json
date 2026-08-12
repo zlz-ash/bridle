@@ -1,0 +1,17 @@
+{
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "evidence_snapshot_hash": "afa840ea173e711cc15c7aac4bc7f5d17eeeacd1f2f3285c8f77593d728049de",
+  "finding_ids": [],
+  "invalidated_at": "2026-08-12T10:51:43.520327+00:00",
+  "invalidated_review_hash": "46d27c83a09430a71abc400c2ac39d700f771fd179d7285f7ebc70710ad2ce16",
+  "invalidation_hash": "858bba76b3895932322943e0a8e1b9cd1ff10d84eede2ed78cf3810bacd2f770",
+  "invalidation_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/review-invalidations/858bba76b3895932322943e0a8e1b9cd1ff10d84eede2ed78cf3810bacd2f770.json",
+  "kind": "review-invalidation",
+  "previous_evidence_snapshot_hash": "0114445fc534257c4b0ea402d15b7f7b73cea8633c47f12873367617551924f7",
+  "previous_source_snapshot_hash": "66b5d4eb932bed7ae2f22ed113e6bd9c92deaa169314aecfa2e4d89ffc1e7472",
+  "reason": "source-or-evidence-snapshot-changed",
+  "schema_version": 1,
+  "source_snapshot_hash": "66b5d4eb932bed7ae2f22ed113e6bd9c92deaa169314aecfa2e4d89ffc1e7472",
+  "stage": "spec-test-review",
+  "status": "stale"
+}

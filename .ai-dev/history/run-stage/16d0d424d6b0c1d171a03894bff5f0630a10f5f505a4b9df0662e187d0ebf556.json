@@ -1,0 +1,142 @@
+{
+  "argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "-m",
+    "pytest",
+    "-q",
+    "--show-capture=no",
+    "--basetemp=.ai-dev/runtime/tmp/pytest/runtime-r3-stale-snapshot",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_lifespan_recovers_verification_without_new_request",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_running_verification_loop_discovers_persisted_trigger_without_new_request",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_mapping_and_implementer_children_receive_strict_derived_grants",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_drift",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_turn_candidate_identity_is_exact_before_provider[True-200-0]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_real_execution_snapshot_error_fails_child_and_persists_code",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[busy]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[lost_lease]"
+  ],
+  "cache_status": "failed",
+  "cleanup_failures": [
+    {
+      "error": "PermissionError: [WinError 5] 拒绝访问。: 'D:\\\\代码仓\\\\Bridle-dev\\\\.ai-dev\\\\runtime\\\\tmp\\\\run-stage\\\\7f5b07e953ff0a83\\\\tmplmvq2hrb'",
+      "error_code": "RUN_STAGE_TEMP_CLEANUP_FAILED",
+      "path": ".ai-dev/runtime/tmp/run-stage/7f5b07e953ff0a83"
+    }
+  ],
+  "command_digest": "294d532d83fb6826cc4cf79cd4a218ed25db60171b882fd2a969dcbb088bfa18",
+  "command_id": "runtime-r3-stale-snapshot-tests",
+  "contract_binding": {
+    "analysis_hash": "6ff78ee2317fdc2f3cdb4bb6071a55b0469ebc87befdecaf2f23826d1c58cbda",
+    "binding_hash": "3d74288cf863f9f50a7626cf877ccd245ac6d7f8e99f4d96e1e528ef2a4b7282",
+    "candidate_hash": "2f093b5d28b521f3eeca80d929303275dee2068a1bcb73db300e17ed3ac479f5",
+    "confirmation_checkpoint": "4a83fb37fd01fbb9ab46ee5f9079a0dde3cf7aaebc77ad6db31fd6276aba1b2e",
+    "confirmation_ref": "chat:ash-approved-plugin-development-2026-08-10",
+    "default_profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+    "kind": "pipeline-contract-binding",
+    "profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+    "profile_receipt_hash": "71ca49c3693316a8c109d8e00f4545e2b17c1e6b7146ab84cbb7574b58595973",
+    "requirements_baseline_hash": "70df71639f7b613a29ffa141bd71b4bbb309f2e3155d804851ce64f913ba6e00",
+    "requirements_receipt_hash": "fe07575a3a81538c50612d0aee4d51ac666b78b202cb4f690d7a40599a26d4df",
+    "schema_version": 1
+  },
+  "contract_status": "bound",
+  "cwd": ".",
+  "duration_seconds": 38.755959,
+  "effective_argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "D:\\代码仓\\Bridle-dev\\.ai-dev\\runtime\\tmp\\pipeline-okf3-green-remediation\\scripts\\pipeline_runtime\\pytest_windows_entry.py",
+    "-q",
+    "--show-capture=no",
+    "--basetemp=.ai-dev/runtime/tmp/pytest/runtime-r3-stale-snapshot",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_lifespan_recovers_verification_without_new_request",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_running_verification_loop_discovers_persisted_trigger_without_new_request",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_mapping_and_implementer_children_receive_strict_derived_grants",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_drift",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_turn_candidate_identity_is_exact_before_provider[True-200-0]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_real_execution_snapshot_error_fails_child_and_persists_code",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[busy]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[lost_lease]",
+    "-p",
+    "no:cacheprovider"
+  ],
+  "ended_at": "2026-08-11T06:00:21.623452+00:00",
+  "environment_allowlist_digest": "1fa97647093e3b473d306b5c903377baaa171da4b681ed497bf53706d93a8334",
+  "evidence_key": "077a1c2bc07f6ac8b6ff1310b25c7350e0d82aff4f8b4722075dd14d5f143c2c",
+  "execution_identity": {
+    "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+    "checkpoint": "6361aa37b1f5a79ac9b715216c01bed10e5413dca73304c424be99bdbfc0b3c4",
+    "dependency_hashes": {},
+    "input_hashes": {
+      "command_entry": "7dad64b74296dcf561fa0517b34d16e722268b1cd0010b847c7ae1bb82026fed",
+      "development_profile": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+      "development_profile_confirmation": "71ca49c3693316a8c109d8e00f4545e2b17c1e6b7146ab84cbb7574b58595973",
+      "environment_allowlist": "1fa97647093e3b473d306b5c903377baaa171da4b681ed497bf53706d93a8334",
+      "impact_fingerprint": "af6f45bed076e084d52e450df22b80ce077e668795fa63792909ea7c323d56c6",
+      "impact_gate": "6d8a410bbe330c0245a09c83c17dba0d848121e06f957a2daa971bbcb2e48c2c",
+      "pipeline_contract": "3d74288cf863f9f50a7626cf877ccd245ac6d7f8e99f4d96e1e528ef2a4b7282",
+      "requirements_baseline": "70df71639f7b613a29ffa141bd71b4bbb309f2e3155d804851ce64f913ba6e00",
+      "requirements_confirmation": "fe07575a3a81538c50612d0aee4d51ac666b78b202cb4f690d7a40599a26d4df",
+      "scope_snapshot": "c921d3ab6abd89a77663be170a8cf1bb9f00e4e23759ea8ad2b0102a29bb388b",
+      "strict_policy": "4596123e0bdc8291e9556f25689864e9f7e21bf0debe4b7aea2ed69e41e3eba5"
+    },
+    "policy_version": "pipeline-commands/v1",
+    "scope_hash": "bf22faff6c8be61da34d6cb987e0a42419e0d808d90dc48e44cc5d998a2a34a8",
+    "stage": "red-tests",
+    "tool_version": "0.1.0+codex.20260802075609"
+  },
+  "executor_called": true,
+  "executor_identity": "pipeline-runtime/subprocess-shell-false",
+  "exit_code": 1,
+  "kind": "run-stage",
+  "pytest_policy": {
+    "basetemp": ".ai-dev/runtime/tmp/pytest/7f5b07e953ff",
+    "cacheprovider_disabled": true,
+    "windows_inherited_acl_entry": true
+  },
+  "receipt_hash": "25fe147267ee6b0979d02877d5fb2f382e3168e873824e86f7cbbd7b0679729e",
+  "receipt_path": ".ai-dev/history/run-stage/16d0d424d6b0c1d171a03894bff5f0630a10f5f505a4b9df0662e187d0ebf556.json",
+  "run_key": "16d0d424d6b0c1d171a03894bff5f0630a10f5f505a4b9df0662e187d0ebf556",
+  "schema_version": 1,
+  "selected_targets": [
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_lifespan_recovers_verification_without_new_request",
+    "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_running_verification_loop_discovers_persisted_trigger_without_new_request",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_mapping_and_implementer_children_receive_strict_derived_grants",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_drift",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_turn_candidate_identity_is_exact_before_provider[True-200-0]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_real_execution_snapshot_error_fails_child_and_persists_code",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[busy]",
+    "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[lost_lease]"
+  ],
+  "stage": "red-tests",
+  "started_at": "2026-08-11T05:59:42.879589+00:00",
+  "status": "failed",
+  "stderr_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_path": ".ai-dev/runtime/system/logs/run-stage/c9b86fb5d230127e691b3044e53d61ce82b99c6870148c08a567da8ca064e1f9/stderr.log",
+  "stdout_hash": "75ecdd283d757418b1ec0b37addf27cb04f265fdf1400e13aeca3b9a114644a3",
+  "stdout_path": ".ai-dev/runtime/system/logs/run-stage/c9b86fb5d230127e691b3044e53d61ce82b99c6870148c08a567da8ca064e1f9/stdout.log",
+  "strict_incremental_gate": {
+    "scope": "targeted",
+    "stage": "red-tests",
+    "status": "remediation",
+    "targets": [
+      "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_lifespan_recovers_verification_without_new_request",
+      "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py::test_running_verification_loop_discovers_persisted_trigger_without_new_request",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_mapping_and_implementer_children_receive_strict_derived_grants",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_drift",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_turn_candidate_identity_is_exact_before_provider[True-200-0]",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_gateway_real_execution_snapshot_error_fails_child_and_persists_code",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[busy]",
+      "backend/tests/agent/runtime/test_unified_agent_runtime_api.py::test_executing_provider_error_does_not_persist_candidate_result[lost_lease]"
+    ]
+  },
+  "test_summary": {
+    "counts": {
+      "errors": 1,
+      "failed": 8,
+      "warnings": 1
+    },
+    "framework": "pytest",
+    "observed_tests": 9
+  },
+  "timed_out": false
+}

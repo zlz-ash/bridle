@@ -1,0 +1,20 @@
+{
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "evidence_snapshot_hash": "af5d39f9ad4d04c20058dadaa4108ba302dc513a6589ba6703c3584d9a6e7267",
+  "finding_ids": [
+    "CURRENT-EXECUTION-SCHEMA-EXTRA-FIELD",
+    "EXECUTION-SPEC-OBSERVABILITY-FIELDS-MISSING"
+  ],
+  "invalidated_at": "2026-08-11T04:57:33.728835+00:00",
+  "invalidated_review_hash": "a9258d52c3e6552db00f1634e08f0394887a4e6c6b02cbdd22f5076d854fa37c",
+  "invalidation_hash": "2542afe9342322b364209b2c93f9c52935f94c5b4a51af845006364cd12e1e59",
+  "invalidation_path": ".ai-dev/history/BATCH-RUNTIME-MESSAGE-EXECUTION-001/review-invalidations/2542afe9342322b364209b2c93f9c52935f94c5b4a51af845006364cd12e1e59.json",
+  "kind": "review-invalidation",
+  "previous_evidence_snapshot_hash": "af5d39f9ad4d04c20058dadaa4108ba302dc513a6589ba6703c3584d9a6e7267",
+  "previous_source_snapshot_hash": "1af548e9e3a5d9f3634dfa0b78d2a38d5ccee2d08c13c71dc41822ab0a9ae22a",
+  "reason": "remediation:4779c91ab83169fa45b6e2179cddc37f4c996cf79edb17bf2456a1ee44cbac22",
+  "schema_version": 1,
+  "source_snapshot_hash": "1af548e9e3a5d9f3634dfa0b78d2a38d5ccee2d08c13c71dc41822ab0a9ae22a",
+  "stage": "spec-test-review",
+  "status": "stale"
+}

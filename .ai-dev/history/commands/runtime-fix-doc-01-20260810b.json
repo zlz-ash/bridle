@@ -1,0 +1,22 @@
+{
+  "after_digest": "53c667f43d1270cde606da461eddac7696a6efcbf7a26d1fd86ce95218813ecf",
+  "before_digest": "5ba1503d27668544dd32be7e34a6552e61504e7ee40423d08e21d7bca42a0470",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "AC-RUNTIME-EXECUTION-SNAPSHOT-001",
+      "kind": "acceptance",
+      "statement": "定向测试证明节点物化后保存 Candidate 引用、边界和 immutable image digest；首次派发与幂等重派发复用同一节点规格，缺失 Candidate 或不可变镜像时在创建 child attempt 前返回稳定错误；执行容器继续通过挂载 Candidate 源码运行，不构建每候选镜像，并记录不含源码正文和绝对项目路径的结构化日志。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "e30141af7fff1166669b6acd862838cdc729e7e7fa4e6d2818e4c8ee538c64c4",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-01-20260810b.json",
+  "run_id": "runtime-fix-doc-01-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

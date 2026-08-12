@@ -91,6 +91,15 @@ SSE 事件使用递增 `id`、事件 `type` 和 JSON `data`。`types` 是逗号�
 | `POST` | `/arbitration/{objection_id}/resolve` | `ArbitrationResolveSchema` | 处理一条异议并重算地图 readiness。 |
 | `POST` | `/execution-refresh` | `ExecutionRefreshSchema` | 根据执行结果增量刷新地图。 |
 
+Agent 内部工具 `read_project_map` 复用上述项目内 SQLite 数据，但不是 HTTP 路由。它的请求必须包含：
+
+- `layer`: 必填枚举，且只能是 `plan`、`semantic`、`code`。
+- `mode`: `overview`、`node`、`search`；`plan` 额外允许 `children`、`subgraph`、`execution`。
+- `node_id`: `node` 和 `subgraph` 必填；`query`: `search` 必填；`wait_id`: `execution` 必填；空白值在执行前拒绝。
+- `cursor`、`limit`、`depth`: 按 `mode` 使用并保持服务端边界；单页最多 200 项。
+
+`search` 只搜索所选层：`plan` 搜索计划节点；`semantic` 搜索 `module_candidates`、`semantic_module_members`、`module_edges` 及补充 `semantic_annotations`；`code` 搜索代码实体。semantic 的 `overview/search` 以 `module → edge → annotation` 复合游标统一分页，`limit` 约束三类结果总数；semantic 的模块 `node` 以 `member → file → incident edge` 详情游标分页，同样由 `limit` 约束总数。三层响应不得混入其他层计数或实体。缺失或非法 `layer`、模式必填参数、不支持的层级与模式组合必须在执行前拒绝，不能自动查询其他层。
+
 ## 3. 统一错误结构
 
 业务错误、请求校验错误和未处理异常都返回 JSON：

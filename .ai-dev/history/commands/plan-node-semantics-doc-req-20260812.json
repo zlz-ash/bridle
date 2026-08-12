@@ -1,0 +1,24 @@
+{
+  "after_digest": "f0f18db97b710ecb0c3cd109a23610ef05f267bd68e5139db0a641b3182f9e5a",
+  "before_digest": "8b3b6ce5c5f9ffb818f38135eafc4ab9320a151f47c5eef75a6cfb270f5270f7",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [
+        "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+      "kind": "requirement",
+      "statement": "规划提示词必须解释编写计划节点的目的：将用户的修改意图转化为项目准备实现的功能或能力，并持久化为可确认、可验收、可追踪的项目地图语义锚点。每个节点的标题应说明准备实现的能力，目标应说明产生该能力的原因、期望行为、影响范围和完成后的可观察结果，依赖只表达项目能力之间真实存在的先后或依赖关系，节点数量和粒度由当前项目需求决定。提示词不得写入具体项目、具体功能或固定节点数量的示例。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "b4c2a0cec43fad6ff30ea2c1b7b0bbdf80f6a8d5b87983acd6a6b9f512e277da",
+  "receipt_path": ".ai-dev/history/commands/plan-node-semantics-doc-req-20260812.json",
+  "run_id": "plan-node-semantics-doc-req-20260812",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

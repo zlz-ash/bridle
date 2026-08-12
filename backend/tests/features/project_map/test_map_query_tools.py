@@ -9,6 +9,7 @@ import pytest
 
 from bridle.agent.runtime.role_policy import RuntimeRolePolicy
 from bridle.api.errors import ForbiddenError, ValidationError
+from bridle.features.project_map.patch_schemas import PlanPatchSchema
 from bridle.features.project_map.store import ProjectPlanStore
 from bridle.features.workspace.overview_service import WorkspaceOverviewService
 
@@ -42,6 +43,206 @@ def test_mapping_manifest_allows_annotation_not_code_patch() -> None:
     assert manifest["propose_semantic_annotation"]["allowed"] is True
     assert manifest["execute_plan_node"]["allowed"] is False
     assert manifest["read_project_map"]["allowed"] is True
+
+
+def test_read_map_layer_routes_isolated_plan_semantic_and_code_queries(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(
+        test_workspace,
+        "alpha/stream.py",
+        "from beta.helper import frame_limit\n\ndef max_incomplete_event_size():\n    return frame_limit()\n",
+    )
+    _write(
+        test_workspace,
+        "beta/helper.py",
+        "def frame_limit():\n    return 1024\n",
+    )
+    store = ProjectPlanStore(test_workspace, project_id="layer-query")
+    monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
+    store.initialize()
+    with store._connect() as connection:
+        store._set_map_status(connection, "ready", reason="test_ready")
+    store.patch(
+        PlanPatchSchema.model_validate(
+            {
+                "add_nodes": [
+                    {
+                        "id": "plan-stream",
+                        "title": "Handle stream framing",
+                        "goal": "Implement bounded event framing",
+                    }
+                ]
+            }
+        )
+    )
+    store.refresh_semantic_map_candidates()
+
+    source_id = WorkspaceOverviewService._entity_id(
+        "function",
+        "alpha/stream.py",
+        symbol="max_incomplete_event_size",
+    )
+    candidate = store.list_module_candidates(status="candidate")["items"][0]
+    with store._connect() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO semantic_module_members(candidate_id, entity_id, evidence) "
+            "VALUES (?, ?, ?)",
+            (candidate["id"], source_id, '{"source":"contract-test"}'),
+        )
+    plan_overview = store.read_map_layer(layer="plan", mode="overview")
+    assert plan_overview["layer"] == "plan"
+    assert plan_overview["plan_node_count"] == 1
+    assert "code_entity_count" not in plan_overview
+    assert "semantic_module_count" not in plan_overview
+    assert store.read_map_layer(
+        layer="plan",
+        mode="node",
+        node_id="plan-stream",
+    )["id"] == "plan-stream"
+    assert [
+        item["id"]
+        for item in store.read_map_layer(
+            layer="plan",
+            mode="search",
+            query="stream framing",
+        )["items"]
+    ] == ["plan-stream"]
+
+    code_overview = store.read_map_layer(layer="code", mode="overview")
+    assert code_overview["layer"] == "code"
+    assert code_overview["code_entity_count"] >= 2
+    assert "plan_node_count" not in code_overview
+    assert "semantic_module_count" not in code_overview
+    code_search = store.read_map_layer(
+        layer="code",
+        mode="search",
+        query="max_incomplete_event_size",
+    )
+    assert code_search["layer"] == "code"
+    assert [item["id"] for item in code_search["items"]] == [source_id]
+    assert store.read_map_layer(
+        layer="code",
+        mode="node",
+        node_id=source_id,
+    )["id"] == source_id
+
+    semantic_overview = store.read_map_layer(layer="semantic", mode="overview")
+    assert semantic_overview["layer"] == "semantic"
+    assert semantic_overview["semantic_module_count"] >= 2
+    assert "plan_node_count" not in semantic_overview
+    assert "code_entity_count" not in semantic_overview
+    modules = [
+        item for item in semantic_overview["items"] if item["node_type"] == "module"
+    ]
+    assert modules
+    module = next(item for item in modules if item["id"] == candidate["id"])
+    assert module["member_count"] == 1
+    assert semantic_overview["edges"]
+    semantic_node = store.read_map_layer(
+        layer="semantic",
+        mode="node",
+        node_id=module["id"],
+    )
+    assert semantic_node["id"] == module["id"]
+    assert semantic_node["edges"]
+    detail_edge_ids: list[str] = []
+    detail_member_ids: list[str] = []
+    detail_cursor = None
+    while True:
+        detail_page = store.read_map_layer(
+            layer="semantic",
+            mode="node",
+            node_id=module["id"],
+            cursor=detail_cursor,
+            limit=1,
+        )
+        detail_size = (
+            len(detail_page["members"])
+            + len(detail_page["files"])
+            + len(detail_page["edges"])
+        )
+        assert detail_size <= 1
+        detail_member_ids.extend(item["entity_id"] for item in detail_page["members"])
+        detail_edge_ids.extend(item["id"] for item in detail_page["edges"])
+        detail_cursor = detail_page["next_cursor"]
+        if detail_cursor is None:
+            break
+    assert source_id in detail_member_ids
+    assert {edge["id"] for edge in semantic_node["edges"]} <= set(detail_edge_ids)
+    semantic_module_search = store.read_map_layer(
+        layer="semantic",
+        mode="search",
+        query=module["name"],
+    )
+    assert module["id"] in {item["id"] for item in semantic_module_search["items"]}
+    semantic_member_search = store.read_map_layer(
+        layer="semantic",
+        mode="search",
+        query=source_id,
+    )
+    assert module["id"] in {item["id"] for item in semantic_member_search["items"]}
+
+    store.propose_semantic_annotation(
+        source_id=source_id,
+        summary="controls incomplete network event framing",
+        evidence={"path": "alpha/stream.py"},
+        model="test",
+        confidence=0.95,
+        file_hash=_file_hash(test_workspace, "alpha/stream.py"),
+        risk="low",
+    )
+    semantic_search = store.read_map_layer(
+        layer="semantic",
+        mode="search",
+        query="network event",
+    )
+    assert semantic_search["layer"] == "semantic"
+    annotations = [
+        item for item in semantic_search["items"] if item["node_type"] == "annotation"
+    ]
+    assert len(annotations) == 1
+    annotation_id = annotations[0]["id"]
+    assert store.read_map_layer(
+        layer="semantic",
+        mode="node",
+        node_id=annotation_id,
+    )["id"] == annotation_id
+
+    semantic_ids: list[str] = []
+    semantic_edge_ids: list[str] = []
+    cursor = None
+    while True:
+        page = store.read_map_layer(
+            layer="semantic",
+            mode="overview",
+            cursor=cursor,
+            limit=1,
+        )
+        assert len(page["items"]) + len(page["edges"]) <= 1
+        semantic_ids.extend(item["id"] for item in page["items"])
+        semantic_edge_ids.extend(item["id"] for item in page["edges"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert len(semantic_ids) == len(set(semantic_ids))
+    assert module["id"] in semantic_ids
+    assert annotation_id in semantic_ids
+    assert {edge["id"] for edge in semantic_overview["edges"]} <= set(semantic_edge_ids)
+
+def test_read_map_layer_rejects_plan_only_modes(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = ProjectPlanStore(test_workspace, project_id="invalid-layer-mode")
+    monkeypatch.setattr(store, "_maybe_run_semantic_scan", lambda: None)
+    store.initialize()
+
+    for layer in ("semantic", "code"):
+        for mode in ("children", "subgraph", "execution"):
+            with pytest.raises(ValidationError, match="plan layer"):
+                store.read_map_layer(layer=layer, mode=mode, node_id="node-1")
 
 
 def test_map_query_requires_blind_spot_seed_for_mapping(test_workspace: Path) -> None:

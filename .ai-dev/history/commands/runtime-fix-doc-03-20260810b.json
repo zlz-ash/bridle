@@ -1,0 +1,22 @@
+{
+  "after_digest": "0e38e31284612d4c7028eed45692c04feb3bcc02524ddc2d5eed376f454c9c1b",
+  "before_digest": "cd049768c58b1fd3d0ff4207d5b6edffcc0a368bdd3465eaae2145ea84347cf6",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "AC-RUNTIME-GRANT-MAILBOX-001",
+      "kind": "acceptance",
+      "statement": "静态测试使用可控时钟证明超过 300 秒但 generation 未撤销时仍可消费本代执行结果，撤销或换代后旧 Grant 立即拒绝，max_wall_seconds 仍能终止超预算运行；成功结果提交后的邮箱状态为 delivered，模拟提交后确认中断并重启或重投时能够对账补确认且 Provider 零次重复调用，失败、恢复和最终状态均写结构化日志。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "a6844b7481a2b67c40b459773810218614156b2b8ce07d0193cf0aba006b4d22",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-03-20260810b.json",
+  "run_id": "runtime-fix-doc-03-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

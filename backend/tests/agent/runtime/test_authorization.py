@@ -6,6 +6,7 @@ import pickle
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from threading import Event, Thread
 
 import pytest
@@ -216,6 +217,113 @@ def test_parent_revocation_blocks_existing_child_and_pending_continuation() -> N
     assert continuation_allowed == [False]
     assert after.allowed is False
     assert after.reason == "grant_revoked"
+
+
+@pytest.mark.asyncio
+async def test_generation_grant_survives_300_seconds_and_rotates_on_new_generation(
+    test_workspace: Path,
+) -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    import bridle.models  # noqa: F401
+    from bridle.agent.runtime.agent_runtime import RuntimeRole
+    from bridle.agent.runtime.host import AgentRuntimeHost
+    from bridle.database import configure_sqlite_engine
+    from bridle.models.base import Base
+
+    now = [datetime(2030, 1, 1, tzinfo=UTC)]
+    service = AgentAuthorizationService(clock=lambda: now[0])
+    database_path = test_workspace / "generation-lifecycle.db"
+    engine = configure_sqlite_engine(
+        create_async_engine(f"sqlite+aiosqlite:///{database_path.as_posix()}", echo=False)
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    host = AgentRuntimeHost(sessions)
+
+    def generation_grant(generation: int):
+        identity = replace(
+            _identity("runtime-agent"),
+            run_id=f"runtime-generation-{generation}",
+        )
+        grant = service.resolve(
+            identity=identity,
+            policy_version="v1",
+            resource_scopes=(
+                _scope("plan_operation", "read", operation="overview"),
+            ),
+            tool_grants=(ToolGrant("read_plan"),),
+            expires_at=None,
+        )
+        context = RuntimeAuthorizationContext(
+            authorization_service=service,
+            grant=grant,
+            project_id=identity.project_id,
+            session_id=identity.session_id,
+            agent_id=identity.agent_id or "runtime-agent",
+            generation=generation,
+            candidate_tool_ids=frozenset({"read_plan"}),
+        )
+        return grant, context
+
+    async def use(context: RuntimeAuthorizationContext):
+        return await service.execute_tool_authorized(
+            context,
+            tool_id="read_plan",
+            resource_requests=(
+                AuthorizationRequest(
+                    action="read",
+                    resource_type="plan_operation",
+                    attributes={"operation": "overview"},
+                ),
+            ),
+            continuation=lambda: "ok",
+        )
+
+    first_grant, first_context = generation_grant(1)
+    first_handle = await host.create_runtime(
+        role=RuntimeRole.PARENT,
+        project_id=first_context.project_id,
+        session_id=first_context.session_id,
+        agent_id=first_context.agent_id,
+        generation=first_context.generation,
+        grant=first_grant,
+        authorization_context=first_context,
+    )
+    second_handle = None
+    try:
+        now[0] += timedelta(seconds=301)
+        still_current = await use(first_context)
+        assert still_current.executed is True
+        assert still_current.decision.reason == "allowed"
+        assert first_grant.expires_at is None
+
+        await host.destroy(first_handle)
+        second_grant, second_context = generation_grant(2)
+        second_handle = await host.create_runtime(
+            role=RuntimeRole.PARENT,
+            project_id=second_context.project_id,
+            session_id=second_context.session_id,
+            agent_id=second_context.agent_id,
+            generation=second_context.generation,
+            grant=second_grant,
+            authorization_context=second_context,
+        )
+        stale = await use(first_context)
+        current = await use(second_context)
+
+        assert first_grant.revocation.revoked is True
+        assert stale.executed is False
+        assert stale.decision.reason == "grant_revoked"
+        assert current.executed is True
+        assert current.decision.reason == "allowed"
+        assert second_grant.expires_at is None
+    finally:
+        if second_handle is not None:
+            await host.destroy(second_handle)
+        await host.destroy(first_handle)
+        await engine.dispose()
 
 
 def _broad_parent_and_narrow_child() -> tuple[

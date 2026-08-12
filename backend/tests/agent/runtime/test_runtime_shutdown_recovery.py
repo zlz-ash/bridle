@@ -7,6 +7,7 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import bridle.agent.container.backend as container_backend_module
 import bridle.agent.runtime.gateway as gateway_module
 import bridle.logging.facade as logging_facade_module
 from bridle.agent.container.backend import AgentContainerBackend
+from bridle.agent.container.boundary import compute_boundary_fingerprint
 from bridle.agent.container.candidate_service import CandidateExecutionService
 from bridle.agent.container.container_service import ContainerBackendRegistry
 from bridle.agent.container.image_identity import require_immutable_image_reference
@@ -27,24 +29,26 @@ from bridle.agent.runtime.change_outbox import (
     ChangeCorrelation,
     ChangeOutbox,
 )
-from bridle.agent.runtime.gateway import AgentGateway
+from bridle.agent.runtime.gateway import AgentGateway, _ParentRuntimeWorker
 from bridle.agent.runtime.host import AgentRuntimeHost
-from bridle.agent.runtime.mailbox import AgentAddress, MailEnvelope
+from bridle.agent.runtime.mailbox import AgentAddress, MailboxResult, MailEnvelope
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
     ModificationState,
     ModificationWorkflow,
 )
+from bridle.agent.runtime.parent_child_runtime import ParentChildRuntimeCoordinator
 from bridle.agent.runtime.persistent_mailbox import PersistentMailbox
 from bridle.agent.runtime.project_map_agent import ProjectRuntimeShutdownError
 from bridle.agent.runtime.project_registry import ProjectRuntimeRegistry
 from bridle.agent.runtime.session_runtime_lifecycle import RuntimeSessionLifecycle
 from bridle.database import configure_sqlite_engine
+from bridle.features.project_map.patch_schemas import PlanPatchSchema
 from bridle.features.project_map.store import ProjectPlanStore
 from bridle.features.projects.service import ProjectService
 from bridle.logging.facade import LoggingFacade
 from bridle.logging.schema import LogEvent
-from bridle.models.agent_runtime import AgentRuntimeRecord
+from bridle.models.agent_runtime import AgentRuntimeRecord, RuntimeInputResultRecord
 from bridle.models.project import ProjectRecord
 from bridle.models.project_message import ProjectMessageRecord
 from bridle.models.project_runtime_recovery import ProjectRuntimeRecoveryRecord
@@ -56,6 +60,7 @@ from tests.helpers.app_factory import (
     create_test_container_backend_registry,
 )
 from tests.helpers.providers import TestAgentProviderFactory
+from tests.helpers.turns import create_queued_turn
 from tests.helpers.verification_fixtures import (
     PassingStructuredRunner,
     advance_to_implementing,
@@ -83,10 +88,26 @@ class _CaptureSink:
             self.forced.set()
 
 
+def _assert_runtime_log_contract(
+    event: LogEvent,
+    *,
+    action: str,
+    sensitive_value: str,
+) -> None:
+    assert event.action == action
+    assert event.trace_id
+    assert event.message_id
+    assert event.project_id
+    assert event.agent_id
+    assert event.generation is not None
+    assert event.duration_ms is not None and event.duration_ms >= 0
+    assert event.detail.get("attempt") is not None
+    assert sensitive_value not in json.dumps(asdict(event), ensure_ascii=False, default=str)
+
+
 def _prepare_implementing_candidate(
     store: ProjectPlanStore,
     node_id: str,
-    candidate_id: str,
 ):
     safe_name = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:6]
     source_path = f"src/{safe_name}.py"
@@ -100,25 +121,27 @@ def _prepare_implementing_candidate(
         f"def test_{safe_name}():\n    assert True\n",
         encoding="utf-8",
     )
+    store.rescan()
+    store.run_semantic_scan()
     command = f"python -m pytest {test_path} -q"
-    snapshot = {
-        "module_id": f"m-{safe_name}",
-        "node_id": node_id,
-        "implementation_entities": [{"entity_id": f"impl-{node_id}", "path": source_path}],
-        "test_entities": [{"entity_id": f"test-{node_id}", "path": test_path}],
-        "test_commands": [command],
-        "interfaces": [],
-        "test_dir": "tests",
-    }
-    setup = CandidateExecutionService(
-        store.project_root,
-        image_ref=TEST_AGENT_IMAGE_DIGEST,
-    ).prepare_from_snapshot(
-        snapshot,
-        run_id=f"setup-{node_id}",
-        candidate_id=candidate_id,
-        base_map_seq=1,
+    store.patch(
+        PlanPatchSchema.model_validate(
+            {
+                "add_nodes": [
+                    {
+                        "id": node_id,
+                        "title": f"Verification {node_id}",
+                        "goal": "Exercise persisted verification recovery",
+                        "node_type": "code_change",
+                        "module_id": f"m-{safe_name}",
+                        "files": [source_path],
+                        "tests": [command],
+                    }
+                ]
+            }
+        )
     )
+    snapshot = store.module_execution_snapshot(node_id)
     workflow = ModificationWorkflow(store)
     contract = freeze_contract_for_candidate_identity(
         workflow,
@@ -126,11 +149,26 @@ def _prepare_implementing_candidate(
         project_root=store.project_root,
         test_commands=[command],
         test_paths=[test_path],
-        map_seq=setup.request.base_map_seq,
-        boundary_fingerprint=setup.request.boundary_fingerprint,
-        image_version=setup.request.image_version,
+        map_seq=store.latest_change_seq(),
+        boundary_fingerprint=compute_boundary_fingerprint(
+            module_id=str(snapshot["module_id"]),
+            implementation_entities=list(snapshot["implementation_entities"]),
+            test_entities=list(snapshot["test_entities"]),
+            interfaces=list(snapshot.get("interfaces") or []),
+            readonly_files=[],
+            test_dir=snapshot.get("test_dir"),
+        ),
+        image_version=TEST_AGENT_IMAGE_DIGEST,
     )
     advance_to_implementing(workflow, node_id, contract)
+    setup = CandidateExecutionService(
+        store.project_root,
+        image_ref=TEST_AGENT_IMAGE_DIGEST,
+    ).load_execution_spec(
+        store.get_node(node_id)["execution_spec"],
+        expected_node_id=node_id,
+        run_id=f"setup-{node_id}",
+    )
     return setup, contract, workflow
 
 
@@ -215,6 +253,474 @@ async def _enqueue(
     )
     assert result.status == "inserted"
     await mailbox.close()
+
+
+async def _runtime_input_mail(
+    root: Path,
+    sessions,
+    *,
+    project_id: str,
+    session_id: str,
+    target: AgentAddress,
+    message_id: str,
+    clock,
+    facade: LoggingFacade,
+) -> tuple[PersistentMailbox, ProjectMessageRecord, ProjectPlanStore]:
+    root.mkdir(parents=True, exist_ok=True)
+    async with sessions() as db:
+        db.add(ProjectRecord(id=project_id, path=str(root), name=project_id))
+        db.add(
+            ProjectSessionRecord(
+                id=session_id,
+                project_id=project_id,
+                project_path_snapshot=str(root),
+                title="mailbox-runtime",
+                role="planning",
+                status="active",
+            )
+        )
+        await db.commit()
+        message = await create_queued_turn(
+            db,
+            session_id,
+            content=message_id,
+            target=target,
+        )
+    mailbox = PersistentMailbox(
+        root / ".bridle" / "mail.db",
+        project_id=project_id,
+        consumer_id="runtime-test",
+        lease_seconds=0.1,
+        retry_base_seconds=0.05,
+        retry_max_seconds=0.05,
+        clock=clock,
+        facade=facade,
+        default_target=target,
+    )
+    inserted = mailbox.enqueue(
+        MailEnvelope(
+            message_id=message.id,
+            message_type="runtime-input",
+            source=AgentAddress(project_id, "user", 1),
+            target=target,
+            payload={"message_id": message_id},
+        )
+    )
+    assert inserted.status == "inserted"
+    store = ProjectPlanStore(root, project_id=project_id, facade=facade)
+    store.initialize(scan_if_created=False)
+    return mailbox, message, store
+
+
+@pytest.mark.asyncio
+async def test_restarted_consumer_acks_committed_result_without_provider_replay(
+    tmp_path: Path,
+    runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _engine, sessions = runtime_db
+    now = [datetime(2030, 1, 1, tzinfo=UTC)]
+
+    def clock() -> datetime:
+        return now[0]
+
+    sink = _CaptureSink()
+    facade = LoggingFacade(sinks=[sink])
+    monkeypatch.setattr(gateway_module, "get_logging_facade", lambda: facade)
+    target = AgentAddress("ack-reconcile", "parent", 1)
+    mailbox, message, store = await _runtime_input_mail(
+        tmp_path / "ack-reconcile",
+        sessions,
+        project_id="ack-reconcile",
+        session_id="ack-reconcile-session",
+        target=target,
+        message_id="ack-reconcile-message",
+        clock=clock,
+        facade=facade,
+    )
+    mail_path = tmp_path / "ack-reconcile" / ".bridle" / "mail.db"
+    with closing(sqlite3.connect(mail_path)) as connection:
+        sequence_no = int(
+            connection.execute(
+                "SELECT sequence_no FROM mail_messages WHERE message_id=?",
+                (message.id,),
+            ).fetchone()[0]
+        )
+
+    first_coordinator = ParentChildRuntimeCoordinator(sessions, facade=facade)
+    first_worker = _ParentRuntimeWorker(
+        first_coordinator,
+        mailbox,
+        target,
+        "ack-reconcile-session",
+        store,
+    )
+    provider_calls = 0
+    ack_calls = 0
+    ack_failed = asyncio.Event()
+
+    async def initial_provider(_content: str) -> str:
+        nonlocal provider_calls
+        provider_calls += 1
+        return "saved"
+
+    def fail_ack(
+        message_id: str,
+        _lease_token: str,
+        *,
+        target: AgentAddress,
+    ) -> MailboxResult:
+        nonlocal ack_calls
+        ack_calls += 1
+        if ack_calls == 3:
+            ack_failed.set()
+        return MailboxResult(
+            status="busy_exhausted",
+            message_id=message_id,
+            attempt=ack_calls,
+            envelope=None,
+        )
+
+    monkeypatch.setattr(mailbox, "ack", fail_ack)
+    first_runner = asyncio.create_task(first_worker.run(None))
+    first_submit = asyncio.create_task(
+        first_worker.submit(
+            sequence_no=sequence_no,
+            message_id=message.id,
+            provider=initial_provider,
+            trace_id="trace-ack-first-consumer",
+        )
+    )
+    try:
+        await asyncio.wait_for(ack_failed.wait(), timeout=2)
+        for _ in range(50):
+            with closing(sqlite3.connect(mail_path)) as connection:
+                status = connection.execute(
+                    "SELECT status FROM mail_messages WHERE message_id=?",
+                    (message.id,),
+                ).fetchone()[0]
+            if status == "retry_wait":
+                break
+            await asyncio.sleep(0.01)
+        assert status == "retry_wait"
+    finally:
+        first_submit.cancel()
+        first_runner.cancel()
+        await asyncio.gather(first_submit, first_runner, return_exceptions=True)
+        await mailbox.close()
+
+    assert provider_calls == 1
+    assert ack_calls == 3
+    now[0] += timedelta(seconds=1)
+    restarted_mailbox = PersistentMailbox(
+        mail_path,
+        project_id="ack-reconcile",
+        consumer_id="runtime-test-restarted",
+        lease_seconds=0.1,
+        retry_base_seconds=0.05,
+        retry_max_seconds=0.05,
+        clock=clock,
+        facade=facade,
+        default_target=target,
+    )
+    restarted_coordinator = ParentChildRuntimeCoordinator(sessions, facade=facade)
+    restarted_worker = _ParentRuntimeWorker(
+        restarted_coordinator,
+        restarted_mailbox,
+        target,
+        "ack-reconcile-session",
+        store,
+    )
+    replay_calls = 0
+
+    async def replay_provider(_content: str) -> str:
+        nonlocal replay_calls
+        replay_calls += 1
+        raise AssertionError("provider_replayed_committed_result")
+
+    runner = asyncio.create_task(restarted_worker.run(None))
+    try:
+        reply = await asyncio.wait_for(
+            restarted_worker.submit(
+                sequence_no=sequence_no,
+                message_id=message.id,
+                provider=replay_provider,
+                trace_id="trace-ack-reconcile",
+            ),
+            timeout=2,
+        )
+        assert reply.content == "saved"
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+        await restarted_mailbox.close()
+
+    assert replay_calls == 0
+    assert provider_calls == 1
+    with closing(sqlite3.connect(mail_path)) as connection:
+        status, lease_token = connection.execute(
+            "SELECT status, lease_token FROM mail_messages WHERE message_id=?",
+            (message.id,),
+        ).fetchone()
+        claim_plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM mail_messages "
+            "WHERE target_address = ? "
+            "AND status IN ('pending', 'retry_wait', 'leased') "
+            "AND (status = 'pending' "
+            "OR (status = 'retry_wait' AND next_retry_at <= ?) "
+            "OR (status = 'leased' AND lease_expires_at <= ?)) "
+            "ORDER BY sequence_no LIMIT 1",
+            (target.to_uri(), "2030-01-01T00:00:01Z", "2030-01-01T00:00:01Z"),
+        ).fetchall()
+    assert (status, lease_token) == ("delivered", None)
+    claim_details = [str(row[3]) for row in claim_plan]
+    assert all("SCAN mail_messages" not in item for item in claim_details)
+    assert all("USE TEMP B-TREE" not in item for item in claim_details)
+    ack_event = next(
+        event for event in sink.events
+        if event.action == "runtime_input.ack_reconciled"
+    )
+    _assert_runtime_log_contract(
+        ack_event,
+        action="runtime_input.ack_reconciled",
+        sensitive_value="saved",
+    )
+
+
+@pytest.mark.asyncio
+async def test_mailbox_claim_uses_partial_active_index_after_large_delivered_history(
+    tmp_path: Path,
+) -> None:
+    project_id = "mailbox-active-index"
+    target = AgentAddress(project_id, "worker", 1)
+    source = AgentAddress(project_id, "source", 1)
+    database_path = tmp_path / "mailbox-active-index.db"
+    mailbox = PersistentMailbox(
+        database_path,
+        project_id=project_id,
+        consumer_id="consumer-active-index",
+        capacity=6000,
+    )
+    timestamp = "2030-01-01T00:00:00.000000Z"
+    try:
+        with closing(sqlite3.connect(database_path)) as connection:
+            connection.execute(
+                "WITH RECURSIVE history(sequence_no) AS ("
+                "SELECT 1 UNION ALL SELECT sequence_no + 1 FROM history "
+                "WHERE sequence_no < 5000) "
+                "INSERT INTO mail_messages("
+                "message_id, source_address, target_address, message_type, "
+                "payload_json, sequence_no, status, attempt, created_at, updated_at"
+                ") SELECT 'delivered-' || sequence_no, ?, ?, 'runtime-input', '{}', "
+                "sequence_no, 'delivered', 1, ?, ? FROM history",
+                (source.to_uri(), target.to_uri(), timestamp, timestamp),
+            )
+            connection.execute(
+                "INSERT INTO mail_messages("
+                "message_id, source_address, target_address, message_type, "
+                "payload_json, sequence_no, status, attempt, created_at, updated_at"
+                ") VALUES ('pending-tail', ?, ?, 'runtime-input', '{}', 5001, "
+                "'pending', 0, ?, ?)",
+                (source.to_uri(), target.to_uri(), timestamp, timestamp),
+            )
+            connection.commit()
+            index_sql = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' "
+                "AND name='mail_messages_active_target_sequence_idx'"
+            ).fetchone()
+            plan = connection.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM mail_messages "
+                "WHERE target_address = ? "
+                "AND status IN ('pending', 'retry_wait', 'leased') AND ("
+                "status = 'pending' OR (status = 'retry_wait' AND next_retry_at <= ?) "
+                "OR (status = 'leased' AND lease_expires_at <= ?)) "
+                "ORDER BY sequence_no LIMIT 1",
+                (target.to_uri(), timestamp, timestamp),
+            ).fetchall()
+
+        assert index_sql is not None
+        normalized_sql = " ".join(str(index_sql[0]).lower().split())
+        assert "where status in ('pending', 'retry_wait', 'leased')" in normalized_sql
+        details = [str(row[3]) for row in plan]
+        assert any("mail_messages_active_target_sequence_idx" in item for item in details)
+        assert all("SCAN mail_messages" not in item for item in details)
+        assert all("USE TEMP B-TREE" not in item for item in details)
+        claimed = mailbox.claim(target)
+        assert claimed.status == "claimed"
+        assert claimed.message_id == "pending-tail"
+    finally:
+        await mailbox.close()
+
+
+@pytest.mark.asyncio
+async def test_uncommitted_result_nacks_with_backoff_and_provider_failed_log(
+    tmp_path: Path,
+    runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _engine, sessions = runtime_db
+    now = [datetime(2031, 1, 1, tzinfo=UTC)]
+
+    def clock() -> datetime:
+        return now[0]
+
+    sink = _CaptureSink()
+    facade = LoggingFacade(sinks=[sink])
+    monkeypatch.setattr(gateway_module, "get_logging_facade", lambda: facade)
+    target = AgentAddress("provider-retry", "parent", 1)
+    mailbox, message, store = await _runtime_input_mail(
+        tmp_path / "provider-retry",
+        sessions,
+        project_id="provider-retry",
+        session_id="provider-retry-session",
+        target=target,
+        message_id="provider-retry-message",
+        clock=clock,
+        facade=facade,
+    )
+    worker = _ParentRuntimeWorker(
+        ParentChildRuntimeCoordinator(sessions, facade=facade),
+        mailbox,
+        target,
+        "provider-retry-session",
+        store,
+    )
+    failed_once = asyncio.Event()
+    calls = 0
+
+    async def provider(_content: str) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            failed_once.set()
+            raise RuntimeError("provider_probe_failed")
+        return "recovered"
+
+    runner = asyncio.create_task(worker.run(None))
+    submitted = asyncio.create_task(
+        worker.submit(
+            sequence_no=1,
+            message_id=message.id,
+            provider=provider,
+            trace_id="trace-provider-retry",
+        )
+    )
+    try:
+        await asyncio.wait_for(failed_once.wait(), timeout=1)
+        for _ in range(100):
+            if any(
+                event.action == "runtime_input.provider_failed"
+                for event in sink.events
+            ):
+                break
+            await asyncio.sleep(0.01)
+        with closing(sqlite3.connect(tmp_path / "provider-retry" / ".bridle" / "mail.db")) as connection:
+            status, retry_count, next_retry_at = connection.execute(
+                "SELECT status, attempt, next_retry_at FROM mail_messages "
+                "WHERE message_id=?",
+                (message.id,),
+            ).fetchone()
+        assert status == "retry_wait"
+        assert retry_count == 1
+        assert next_retry_at is not None
+        with pytest.raises(RuntimeError, match="provider_probe_failed"):
+            await asyncio.wait_for(submitted, timeout=1)
+        now[0] += timedelta(seconds=1)
+        result = None
+        for _ in range(200):
+            async with sessions() as db:
+                result = (
+                    await db.execute(
+                        select(RuntimeInputResultRecord).where(
+                            RuntimeInputResultRecord.message_id == message.id
+                        )
+                    )
+                ).scalar_one_or_none()
+            if calls == 2 and result is not None:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+        await mailbox.close()
+
+    assert calls == 2
+    provider_failed = next(
+        event for event in sink.events
+        if event.action == "runtime_input.provider_failed"
+    )
+    _assert_runtime_log_contract(
+        provider_failed,
+        action="runtime_input.provider_failed",
+        sensitive_value="provider_probe_failed",
+    )
+    assert result is not None and result.status == "handled"
+
+
+@pytest.mark.asyncio
+async def test_lost_lease_does_not_deliver_and_logs_lease_lost(
+    tmp_path: Path,
+    runtime_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _engine, sessions = runtime_db
+    now = [datetime(2032, 1, 1, tzinfo=UTC)]
+    sink = _CaptureSink()
+    facade = LoggingFacade(sinks=[sink])
+    monkeypatch.setattr(gateway_module, "get_logging_facade", lambda: facade)
+    target = AgentAddress("lost-lease", "parent", 1)
+    mailbox, message, store = await _runtime_input_mail(
+        tmp_path / "lost-lease",
+        sessions,
+        project_id="lost-lease",
+        session_id="lost-lease-session",
+        target=target,
+        message_id="lost-lease-message",
+        clock=lambda: now[0],
+        facade=facade,
+    )
+    claimed = mailbox.claim(target)
+    assert claimed.status == "claimed" and claimed.lease_token is not None
+    with closing(sqlite3.connect(tmp_path / "lost-lease" / ".bridle" / "mail.db")) as connection:
+        connection.execute(
+            "UPDATE mail_messages SET lease_owner='replacement-consumer', "
+            "lease_token='replacement-token' "
+            "WHERE message_id=?",
+            (message.id,),
+        )
+        connection.commit()
+    worker = _ParentRuntimeWorker(
+        ParentChildRuntimeCoordinator(sessions, facade=facade),
+        mailbox,
+        target,
+        "lost-lease-session",
+        store,
+    )
+    try:
+        result = await worker._ack_with_retry(
+            message_id=message.id,
+            lease_token=claimed.lease_token,
+            target=target,
+            trace_id="trace-lost-lease",
+        )
+    finally:
+        await mailbox.close()
+
+    assert result == "lost_lease"
+    with closing(sqlite3.connect(tmp_path / "lost-lease" / ".bridle" / "mail.db")) as connection:
+        assert connection.execute(
+            "SELECT status FROM mail_messages WHERE message_id=?",
+            (message.id,),
+        ).fetchone()[0] == "leased"
+    lease_lost = next(
+        event for event in sink.events
+        if event.action == "runtime_mail.lease_lost"
+    )
+    _assert_runtime_log_contract(
+        lease_lost,
+        action="runtime_mail.lease_lost",
+        sensitive_value=str(claimed.lease_token),
+    )
 
 
 @pytest.mark.asyncio
@@ -403,18 +909,13 @@ async def test_lifespan_recovers_verification_without_new_request(
     store = ProjectPlanStore(tmp_path, project_id=project_id)
     store.initialize(scan_if_created=False)
     fixtures = {}
-    for label, short_id in (
-        ("queued", "q"),
-        ("deferred", "d"),
-        ("expired-running", "r"),
-    ):
+    for label in ("queued", "deferred", "expired-running"):
         node_id = f"node-verification-{label}"
-        candidate_id = f"c-{short_id}"
         setup, contract, workflow = _prepare_implementing_candidate(
             store,
             node_id,
-            candidate_id,
         )
+        candidate_id = setup.candidate_id
         run = _persist_final_run(
             store,
             workflow,
@@ -523,12 +1024,11 @@ async def test_running_verification_loop_discovers_persisted_trigger_without_new
     store = ProjectPlanStore(tmp_path, project_id=project_id)
     store.initialize(scan_if_created=False)
     node_id = "node-verification-running-loop"
-    candidate_id = "c-loop"
     setup, _contract, workflow = _prepare_implementing_candidate(
         store,
         node_id,
-        candidate_id,
     )
+    candidate_id = setup.candidate_id
     runner = PassingStructuredRunner(tmp_path)
     container_backend_registry = ContainerBackendRegistry(
         owner_namespace="verification-running-loop",

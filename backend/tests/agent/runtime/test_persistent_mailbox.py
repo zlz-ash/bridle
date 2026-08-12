@@ -291,6 +291,7 @@ def test_mail_schema_v2_enforces_delivery_contract(test_workspace: Path) -> None
             "uq_mail_sequence_no",
             "mail_messages_delivery_idx",
             "mail_messages_lease_idx",
+            "mail_messages_target_delivery_idx",
         } <= indexes
         index_columns = {
             name: [
@@ -308,6 +309,12 @@ def test_mail_schema_v2_enforces_delivery_contract(test_workspace: Path) -> None
             "status",
             "lease_expires_at",
             "sequence_no",
+        ]
+        assert index_columns["mail_messages_target_delivery_idx"] == [
+            "target_address",
+            "status",
+            "next_retry_at",
+            "id",
         ]
         assert "check" in schema
         for forbidden in ("permanent", "dead_letter", "dead-letter", "drop", "acked", "nacked"):

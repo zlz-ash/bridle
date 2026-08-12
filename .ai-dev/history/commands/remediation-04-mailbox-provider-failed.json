@@ -1,0 +1,37 @@
+{
+  "after_digest": "87034919c1a51a85594a26739b9efac1faba2120cfaeac1816cdb62ff8002071",
+  "before_digest": "edb6328eb72a823f9960aac76a441766fed8a09b2320e6b34ed7d5ee87f07e74",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-MAILBOX-UNCOMMITTED-RESULT-RETRIES",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "AC-RUNTIME-GRANT-MAILBOX-001"
+      ],
+      "expected": "The message is nacked and retried; provider_failed contains trace/message/project/agent/generation/duration/attempt and no exception message body.",
+      "input": "Fail Provider processing before RuntimeInputResult persistence for a leased mailbox message.",
+      "level": "integration",
+      "mocked_components": [
+        "failing Provider"
+      ],
+      "preconditions": [],
+      "purpose": "Prove a Provider failure before durable result commit never acknowledges input and emits a complete redacted log.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "persistent mailbox/runtime storage"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "test_symbol": "test_uncommitted_result_nacks_with_backoff_and_provider_failed_log"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "d8874674c0c6992ca468209915490a0785f47441567779059fb3c8aac3ffa637",
+  "receipt_path": ".ai-dev/history/commands/remediation-04-mailbox-provider-failed.json",
+  "run_id": "remediation-04-mailbox-provider-failed",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

@@ -9,6 +9,7 @@ import { useProjectScanJob } from '../../hooks/useProjectScanJob';
 import { useSystemHealth } from '../../hooks/useSystemHealth';
 import { ApiError } from '../../api/client';
 import { projectMapApi } from '../../api/endpoints';
+import { computeElkLayout } from '../elkLayout';
 import type { MapScanJob, MapScanJobStatus, MapScanStatus, Turn, TurnStatus } from '../../api/types';
 
 vi.mock('../../hooks/useProjectRuntime', () => ({
@@ -23,6 +24,9 @@ vi.mock('../../hooks/useProjectScanJob', () => ({
 }));
 vi.mock('../../hooks/useSystemHealth', () => ({
   useSystemHealth: vi.fn(),
+}));
+vi.mock('../elkLayout', () => ({
+  computeElkLayout: vi.fn(() => new Promise(() => undefined)),
 }));
 
 function healthSnapshot(
@@ -50,9 +54,13 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
 
+function expandConversation() {
+  fireEvent.click(screen.getAllByRole('button', { name: 'Expand conversation' })[0]);
+}
+
 function runtime(overrides: Record<string, unknown> = {}) {
   return {
-    projectsQuery: { isLoading: false, isError: false },
+    projectsQuery: { isLoading: false, isError: false, refetch: vi.fn() },
     sessionsQuery: { isLoading: false, isError: false },
     messagesQuery: { isLoading: false, isError: false },
     turnsQuery: { isLoading: false, isError: false },
@@ -191,6 +199,7 @@ function deferred<T>() {
 describe('ProjectAppShell', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(computeElkLayout).mockImplementation(() => new Promise(() => undefined));
     vi.mocked(useSystemHealth).mockReturnValue({
       data: healthSnapshot('off', 'off'),
       isError: false,
@@ -229,6 +238,32 @@ describe('ProjectAppShell', () => {
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
   });
 
+  it('does not restart ELK layout when empty hook results only change reference', async () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(runtime() as never);
+    vi.mocked(useProjectMapLayers).mockImplementation(() => ({
+      entities: [],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [],
+      moduleCandidates: [],
+      moduleInterfaceCandidates: [],
+      moduleEdges: [],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
+    }) as never);
+    vi.mocked(computeElkLayout).mockResolvedValue({ nodes: [], edges: [], lane: null });
+
+    render(<ProjectAppShell />, { wrapper });
+
+    await waitFor(() => expect(computeElkLayout).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps project-dependent controls disabled until a project is selected', () => {
     vi.mocked(useProjectRuntime).mockReturnValue(runtime({ projects: [activeProject] }) as never);
     render(<ProjectAppShell />, { wrapper });
@@ -255,6 +290,7 @@ describe('ProjectAppShell', () => {
     }) as never);
     render(<ProjectAppShell />, { wrapper });
 
+    expandConversation();
     fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
     expect(createSession).toHaveBeenCalledOnce();
   });
@@ -274,6 +310,7 @@ describe('ProjectAppShell', () => {
     render(<ProjectAppShell />, { wrapper });
 
     expect(start).not.toHaveBeenCalled();
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: '开始扫描' }));
@@ -292,9 +329,14 @@ describe('ProjectAppShell', () => {
     vi.mocked(useProjectRuntime).mockReturnValue(runtime({ activeProject: staleProject }) as never);
     vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('completed'), { start }) as never);
 
-    render(<ProjectAppShell />, { wrapper });
+    const { container } = render(<ProjectAppShell />, { wrapper });
 
     expect(screen.getByTestId('scan-status').textContent).toContain('项目地图需要重新扫描');
+    expect(screen.getByTestId('scan-status').classList.contains('bridle-scan-status')).toBe(true);
+    expect(container.querySelector('.bridle-canvas-zone--scan-notice')).not.toBeNull();
+    expect(container.querySelector('.bridle-map-toolbar')?.getAttribute('style')).toBeNull();
+    expect(screen.getByRole('group', { name: '地图层级' })).not.toBeNull();
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: '开始扫描' }));
@@ -357,15 +399,16 @@ describe('ProjectAppShell', () => {
   });
 
   it.each([
-    [scanJob('completed', { entity_count: 0 }), '扫描完成，项目为空'],
-    [scanJob('completed', { entity_count: 18 }), '扫描完成，可以聊天'],
-  ] as const)('shows successful terminal scan feedback and enables chat: %s', (snapshot, label) => {
+    scanJob('completed', { entity_count: 0 }),
+    scanJob('completed', { entity_count: 18 }),
+  ])('hides successful terminal scan feedback and enables chat: %s', (snapshot) => {
     vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime() as never);
     vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(snapshot) as never);
 
     render(<ProjectAppShell />, { wrapper });
 
-    expect(screen.getByTestId('scan-status').textContent).toContain(label);
+    expect(screen.queryByTestId('scan-status')).toBeNull();
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', false);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', false);
   });
@@ -388,7 +431,10 @@ describe('ProjectAppShell', () => {
 
     render(<ProjectAppShell />, { wrapper });
 
-    expect(screen.getByTestId('scan-status').textContent).toContain('扫描完成，等待确认');
+    expect(screen.queryByTestId('scan-status')).toBeNull();
+    expect(screen.getByRole('button', { name: '地图待确认' })).not.toBeNull();
+    expandConversation();
+    expect(screen.getByText('请先确认地图中的待确认项，再开始聊天。')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'New conversation' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
   });
@@ -447,6 +493,7 @@ describe('ProjectAppShell', () => {
     vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime({ changeRole }) as never);
     render(<ProjectAppShell />, { wrapper });
 
+    expandConversation();
     fireEvent.click(screen.getByRole('button', { name: button }));
     expect(changeRole).toHaveBeenCalledWith(role, true);
   });
@@ -625,11 +672,49 @@ describe('ProjectAppShell', () => {
     } as never);
 
     render(<ProjectAppShell />, { wrapper });
-    fireEvent.click(screen.getByRole('button', { name: 'Semantic map' }));
+    fireEvent.click(screen.getByRole('button', { name: '语义模块' }));
+    expandConversation();
 
     expect(screen.getByText('main')).not.toBeNull();
     expect(screen.getByText('AI analysis failed; the static semantic map is still available.')).not.toBeNull();
     expect(screen.getByRole('textbox')).toHaveProperty('disabled', true);
+  });
+
+  it('opens semantic node information when a map node is selected', () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime() as never);
+    vi.mocked(useProjectMapLayers).mockReturnValue({
+      entities: [{
+        id: 'entity-core', path: 'src/core.py', kind: 'file', name: 'core.py', parent_id: null, payload: {},
+      }],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [],
+      moduleCandidates: [{
+        id: 'module-core', run_id: 'run-1', module_id: 'core', name: 'Core', source: 'ai',
+        status: 'confirmed', confidence: 0.95, evidence_id: 'evidence-core', metrics: {},
+        file_fingerprint: 'hash-core', is_execution_boundary: false,
+        member_entity_ids: ['entity-core'],
+        created_at: '2026-08-01T00:00:00Z', confirmed_at: '2026-08-01T00:00:01Z',
+        files: [{ file_path: 'src/core.py', role: 'implementation', file_hash: 'hash-core', evidence: {} }],
+      }],
+      moduleEdges: [],
+      moduleInterfaceCandidates: [],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
+    } as never);
+
+    render(<ProjectAppShell />, { wrapper });
+    fireEvent.click(screen.getByText('Core · 1 个事实 (95%)'));
+
+    expect(screen.getByText('语义模块，包含 1 个实体，置信度 95%。')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Files' }));
+    expect(screen.getAllByText('src/core.py')).not.toHaveLength(0);
   });
 
   it('lets a project without a session collapse and reopen the conversation', () => {
@@ -640,11 +725,15 @@ describe('ProjectAppShell', () => {
 
     render(<ProjectAppShell />, { wrapper });
 
+    expect(screen.queryByRole('button', { name: 'New conversation' })).toBeNull();
+    expect(screen.getByRole('button', { name: '计划地图' })).not.toBeNull();
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).not.toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse conversation' })[0]);
     expect(screen.queryByRole('button', { name: 'New conversation' })).toBeNull();
+    expect(screen.getByRole('button', { name: '计划地图' })).not.toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Expand conversation' }));
+    expandConversation();
     expect(screen.getByRole('button', { name: 'New conversation' })).not.toBeNull();
   });
 
@@ -664,7 +753,7 @@ describe('ProjectAppShell', () => {
       pendingArbitration: [],
       moduleCandidates: [{
         id: 'module-candidate-1', run_id: 'run-1', module_id: 'module-api', name: 'API',
-        status: 'candidate', confidence: 0.91, evidence_id: 'evidence-module', metrics: {},
+        source: 'ai', status: 'candidate', confidence: 0.91, evidence_id: 'evidence-module', metrics: {},
         file_fingerprint: 'hash-1', is_execution_boundary: true,
         created_at: '2026-08-01T00:00:00Z', confirmed_at: null,
         files: [{ file_path: 'main.py', role: 'entrypoint', file_hash: 'hash-main', evidence: {} }],
@@ -685,22 +774,177 @@ describe('ProjectAppShell', () => {
     } as never);
 
     render(<ProjectAppShell />, { wrapper });
-    fireEvent.click(screen.getByRole('button', { name: 'AI candidates 2' }));
+    fireEvent.click(screen.getByRole('button', { name: '地图待确认 2' }));
 
     expect(screen.getByText('API')).not.toBeNull();
     expect(screen.getByText('save_project')).not.toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm module candidate' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认模块候选' }));
 
     await waitFor(() => {
       expect(confirmModule).toHaveBeenCalledWith('project-1', 'module-candidate-1', 'confirmed');
       expect(refetchModules).toHaveBeenCalledOnce();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reject interface candidate' }));
+    fireEvent.click(screen.getByRole('button', { name: '拒绝接口候选' }));
 
     await waitFor(() => {
       expect(rejectInterface).toHaveBeenCalledWith('project-1', 'interface-candidate-1', 'rejected');
       expect(refetchInterfaces).toHaveBeenCalledOnce();
     });
+  });
+
+  it('resolves pending map arbitration and refreshes project readiness', async () => {
+    const refetchArbitration = vi.fn().mockResolvedValue(undefined);
+    const refetchAnnotations = vi.fn().mockResolvedValue(undefined);
+    const refetchOverview = vi.fn().mockResolvedValue(undefined);
+    const refetchProjects = vi.fn().mockResolvedValue(undefined);
+    const resolveArbitration = vi.spyOn(projectMapApi, 'resolveArbitration').mockResolvedValue({
+      id: 'objection-1', status: 'resolved', decision: 'accepted', result_id: 'result-1',
+    });
+    vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime({
+      activeProject: {
+        ...activeProject,
+        scan_status: 'needs_arbitration',
+        can_chat: false,
+        can_edit_plan: false,
+        readiness_reason: 'pending_arbitration',
+      },
+      chatDisabled: true,
+      chatDisabledReason: 'pending_arbitration',
+      projectsQuery: { isLoading: false, isError: false, refetch: refetchProjects },
+    }) as never);
+    vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('completed', {
+      scan_status: 'needs_arbitration',
+    })) as never);
+    vi.mocked(useProjectMapLayers).mockReturnValue({
+      entities: [],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [{
+        id: 'objection-1',
+        objection_type: 'semantic_gap',
+        status: 'pending',
+        related_node_ids: ['node-1'],
+        evidence: { summary: '缺少可验证证据' },
+        suggested_resolution: { action: '补充地图证据' },
+        created_at: '2026-08-01T00:00:00Z',
+        resolved_at: null,
+      }],
+      moduleCandidates: [],
+      moduleInterfaceCandidates: [],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      arbitrationQuery: { refetch: refetchArbitration },
+      annotationsQuery: { refetch: refetchAnnotations },
+      overviewQuery: { refetch: refetchOverview },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
+    } as never);
+
+    render(<ProjectAppShell />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: '地图待确认 1' }));
+
+    expect(screen.getByText('semantic gap')).not.toBeNull();
+    expect(screen.getByText('证据：缺少可验证证据')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '接受地图注释' }));
+
+    await waitFor(() => {
+      expect(resolveArbitration).toHaveBeenCalledWith('project-1', 'objection-1', 'accepted');
+      expect(refetchArbitration).toHaveBeenCalledOnce();
+      expect(refetchAnnotations).toHaveBeenCalledOnce();
+      expect(refetchOverview).toHaveBeenCalledOnce();
+      expect(refetchProjects).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('optimistically removes an arbitration card and restores it when saving fails', async () => {
+    let rejectResolution: ((reason?: unknown) => void) | null = null;
+    const pendingResolution = new Promise<never>((_resolve, reject) => {
+      rejectResolution = reject;
+    });
+    const resolveArbitration = vi.spyOn(projectMapApi, 'resolveArbitration')
+      .mockReturnValue(pendingResolution);
+    vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime({
+      activeProject: {
+        ...activeProject,
+        scan_status: 'needs_arbitration',
+        can_chat: false,
+        can_edit_plan: false,
+        readiness_reason: 'pending_arbitration',
+      },
+      chatDisabled: true,
+      chatDisabledReason: 'pending_arbitration',
+    }) as never);
+    vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('completed', {
+      scan_status: 'needs_arbitration',
+    })) as never);
+    vi.mocked(useProjectMapLayers).mockReturnValue({
+      entities: [],
+      entitiesTruncated: false,
+      relations: [],
+      activeAnnotations: [],
+      blindSpots: [],
+      debtNodes: [],
+      pendingArbitration: [{
+        id: 'objection-optimistic',
+        objection_type: 'semantic_gap',
+        status: 'pending',
+        related_node_ids: [],
+        evidence: { summary: '待确认归属' },
+        suggested_resolution: {},
+        created_at: '2026-08-01T00:00:00Z',
+        resolved_at: null,
+      }],
+      moduleCandidates: [],
+      moduleInterfaceCandidates: [],
+      renderLimit: 200,
+      setRenderLimit: vi.fn(),
+      entitiesQuery: { isLoading: false, isError: false },
+      arbitrationQuery: { refetch: vi.fn() },
+      annotationsQuery: { refetch: vi.fn() },
+      overviewQuery: { refetch: vi.fn() },
+      moduleCandidatesQuery: { refetch: vi.fn() },
+      moduleInterfaceCandidatesQuery: { refetch: vi.fn() },
+    } as never);
+
+    render(<ProjectAppShell />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: '地图待确认 1' }));
+    fireEvent.click(screen.getByRole('button', { name: '接受地图注释' }));
+
+    await waitFor(() => {
+      expect(resolveArbitration).toHaveBeenCalledWith(
+        'project-1',
+        'objection-optimistic',
+        'accepted',
+      );
+      expect(screen.queryByText(/待确认归属/)).toBeNull();
+    });
+
+    await act(async () => {
+      rejectResolution?.(new Error('save failed'));
+      await pendingResolution.catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/待确认归属/)).not.toBeNull();
+      expect(screen.getByText('无法更新地图注释，请重试。')).not.toBeNull();
+    });
+  });
+
+  it('uses authoritative project readiness after arbitration even when the scan snapshot is stale', () => {
+    vi.mocked(useProjectRuntime).mockReturnValue(activeRuntime({
+      activeProject: { ...activeProject, scan_status: 'ready', can_chat: true, readiness_reason: null },
+    }) as never);
+    vi.mocked(useProjectScanJob).mockReturnValue(scanRuntime(scanJob('completed', {
+      scan_status: 'needs_arbitration',
+    })) as never);
+
+    render(<ProjectAppShell />, { wrapper });
+
+    expect(screen.getByRole('textbox')).toHaveProperty('disabled', false);
   });
 });

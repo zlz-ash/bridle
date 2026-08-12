@@ -192,6 +192,12 @@ CREATE INDEX IF NOT EXISTS mail_messages_delivery_idx
 ON mail_messages(status, next_retry_at, sequence_no);
 CREATE INDEX IF NOT EXISTS mail_messages_lease_idx
 ON mail_messages(status, lease_expires_at, sequence_no);
+CREATE INDEX IF NOT EXISTS mail_messages_target_delivery_idx
+ON mail_messages(target_address, status, next_retry_at, id);
+DROP INDEX IF EXISTS mail_messages_target_sequence_claim_idx;
+CREATE INDEX IF NOT EXISTS mail_messages_active_target_sequence_idx
+ON mail_messages(target_address, sequence_no)
+WHERE status IN ('pending', 'retry_wait', 'leased');
 """
 
 _MAIL_V2_GUARDS = f"""
@@ -535,6 +541,15 @@ def _migrate_mail_database(
             "CREATE INDEX IF NOT EXISTS mail_messages_lease_idx ON mail_messages("
             "status, lease_expires_at, sequence_no)"
         )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS mail_messages_target_delivery_idx "
+            "ON mail_messages(target_address, status, next_retry_at, id)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS mail_messages_target_sequence_claim_idx "
+            "ON mail_messages(target_address, sequence_no, status, next_retry_at, "
+            "lease_expires_at)"
+        )
         connection.executescript(_MAIL_V2_GUARDS)
         connection.execute("PRAGMA user_version = 2")
         connection.commit()
@@ -574,6 +589,7 @@ def initialize_project_store(
                 _initialize_new_mail_database(connection)
             elif mail_migrations is not None:
                 _migrate_mail_database(connection, mail_migrations)
+            connection.executescript(_MAIL_V2_INDEXES)
             connection.execute(
                 "INSERT OR IGNORE INTO metadata(key, value) VALUES ('store_kind', ?)",
                 (store_kind,),

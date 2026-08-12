@@ -3,11 +3,13 @@ import { Flow } from '../components/Flow';
 import { Header, type HeaderSession, type HeaderStats } from '../components/surfaces/Header';
 import { ConversationCard } from '../components/surfaces/ConversationCard';
 import { InputBar } from '../components/surfaces/InputBar';
+import { IslandPill, type IslandStatus } from '../components/surfaces/IslandPill';
 import { RightInspector, type InspectorTab } from '../components/surfaces/RightInspector';
 import { WorkspaceSwitcher, type WorkspaceEntry } from '../components/WorkspaceSwitcher';
 import { Badge, Button } from '../components/ds';
 import { Toast } from '../components/ds/Toast';
-import { computeLayout } from './computeLayout';
+import { computeLayout, type Layout } from './computeLayout';
+import { computeElkLayout } from './elkLayout';
 import { computeSemanticLayout } from './computeSemanticLayout';
 import { toTurnSubmissionFailure } from './turnSubmissionFailure';
 import { useProgressivePlanMap, useProjectRuntime } from '../hooks/useProjectRuntime';
@@ -16,8 +18,10 @@ import { useProjectScanJob } from '../hooks/useProjectScanJob';
 import { useSystemHealth } from '../hooks/useSystemHealth';
 import { projectMapApi } from '../api/endpoints';
 import type {
+  CodeEntity,
   MapScanJob,
   MapScanStatus,
+  ModuleCandidate,
   NodeRead,
   PlanMapNode,
   ProjectSession,
@@ -237,12 +241,12 @@ function ScanStatusNotice({
         : 'var(--border-subtle)';
   return (
     <div
+      className="bridle-scan-status"
       data-testid="scan-status"
       role={presentation.alert ? 'alert' : 'status'}
       aria-live={presentation.alert ? 'assertive' : 'polite'}
       aria-atomic="true"
       style={{
-        position: 'absolute', top: 18, left: 18, zIndex: 23,
         minWidth: 300, maxWidth: 440, padding: '11px 13px', borderRadius: 10,
         background: 'var(--surface-elevated)', border: `1px solid ${accent}`,
         boxShadow: 'var(--shadow-lg)', display: 'flex', alignItems: 'center', gap: 12,
@@ -373,6 +377,57 @@ function toInspectorNode(node: PlanMapNode, projectId: string): NodeRead {
   };
 }
 
+/** Adapt one visible semantic map item for the shared inspector without a plan-node request. */
+function toSemanticInspectorNode(
+  selectedId: string | null,
+  projectId: string,
+  entities: CodeEntity[],
+  moduleCandidates: ModuleCandidate[],
+): NodeRead | null {
+  if (!selectedId) return null;
+  const now = new Date(0).toISOString();
+  const module = moduleCandidates.find((candidate) => candidate.id === selectedId);
+  const entity = entities.find((candidate) => candidate.id === selectedId);
+  if (!module && !entity && !selectedId.startsWith('debt:')) return null;
+  const files = module
+    ? (module.files ?? []).map((file) => file.file_path)
+    : entity
+      ? [entity.path.split('::', 1)[0]]
+      : [];
+  const title = module?.name ?? entity?.name ?? selectedId.replace(/^debt:/, '');
+  const goal = module
+    ? `语义模块，包含 ${module.member_entity_ids?.length ?? files.length} 个实体，置信度 ${Math.round(module.confidence * 100)}%。`
+    : entity?.path ?? '静态分析发现的地图关联项。';
+  return {
+    id: selectedId,
+    plan_id: projectId,
+    plan_node_id: selectedId,
+    title,
+    goal,
+    node_type: module ? 'module' : entity?.kind ?? 'debt',
+    order: 0,
+    depends_on: [],
+    files,
+    tests: [],
+    test_details: [],
+    test_count: 0,
+    metrics: module?.metrics ?? entity?.payload ?? {},
+    constraints: {},
+    review_checks: [],
+    expected_outputs: {},
+    interfaces: {},
+    read_set: files,
+    write_set: [],
+    readonly_context: files,
+    conflict_contributions: [],
+    status: module
+      ? module.status === 'confirmed' ? 'ready' : 'pending'
+      : selectedId.startsWith('debt:') ? 'blocked' : 'ready',
+    created_at: module?.created_at ?? now,
+    updated_at: module?.confirmed_at ?? module?.created_at ?? now,
+  };
+}
+
 /** Render the project shell; runtime hook inputs exit as project-scoped map and chat UI. */
 export function ProjectAppShell() {
   const runtime = useProjectRuntime();
@@ -393,11 +448,21 @@ export function ProjectAppShell() {
   const [draft, setDraft] = useState('');
   const [candidateDecisionKey, setCandidateDecisionKey] = useState<string | null>(null);
   const [candidateDecisionError, setCandidateDecisionError] = useState<string | null>(null);
+  const [candidateDecisionNotice, setCandidateDecisionNotice] = useState<string | null>(null);
+  const [optimisticResolvedArbitrationIds, setOptimisticResolvedArbitrationIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const draftRef = useRef(draft);
   const activeSessionIdRef = useRef(runtime.activeSession?.id ?? null);
   const submissionRef = useRef(0);
   draftRef.current = draft;
   activeSessionIdRef.current = runtime.activeSession?.id ?? null;
+
+  useEffect(() => {
+    setOptimisticResolvedArbitrationIds(new Set());
+    setCandidateDecisionNotice(null);
+    setCandidateDecisionError(null);
+  }, [runtime.activeProject?.id]);
 
   useEffect(() => {
     localStorage.setItem(INSPECTOR_W_KEY, String(Math.round(inspectorW)));
@@ -477,9 +542,36 @@ export function ProjectAppShell() {
       showRawFacts,
     ],
   );
-  const layout = mapView === 'plan'
+  const semanticGraphLayout = useMemo<Layout>(() => ({
+    nodes: semanticLayout.nodes,
+    edges: semanticLayout.edges,
+    lane: semanticLayout.lane,
+  }), [semanticLayout.edges, semanticLayout.lane, semanticLayout.nodes]);
+  const baseLayout = mapView === 'plan'
     ? planLayout
-    : { nodes: semanticLayout.nodes, edges: semanticLayout.edges, lane: semanticLayout.lane };
+    : semanticGraphLayout;
+  const baseLayoutSnapshot = JSON.stringify(baseLayout);
+  const [layout, setLayout] = useState<Layout>(baseLayout);
+  useEffect(() => {
+    let current = true;
+    setLayout(baseLayout);
+    void computeElkLayout(baseLayout)
+      .then((next) => {
+        if (current) setLayout(next);
+      })
+      .catch((error: unknown) => {
+        console.info('[map-layout]', {
+          action: 'elk.fallback',
+          status: 'completed',
+          nodeCount: baseLayout.nodes.length,
+          edgeCount: baseLayout.edges.length,
+          errorCode: error instanceof Error ? error.name : 'unknown_error',
+        });
+      });
+    return () => {
+      current = false;
+    };
+  }, [baseLayoutSnapshot]);
   const counts = useMemo(() => ({
     total: layout.nodes.length,
     completed: planLayout.nodes.filter((node) => node.status === 'completed').length,
@@ -487,8 +579,15 @@ export function ProjectAppShell() {
     blocked: planLayout.nodes.filter((node) => node.status === 'blocked' || node.status === 'drifted').length,
   }), [layout.nodes.length, planLayout.nodes]);
   const selectedMapNode = planMap.nodes.find((node) => node.id === selected) ?? nodeDetail;
-  const selectedInspectorNode = selectedMapNode && runtime.activeProject && mapView === 'plan'
-    ? toInspectorNode(selectedMapNode, runtime.activeProject.id)
+  const selectedInspectorNode = runtime.activeProject
+    ? mapView === 'plan' && selectedMapNode
+      ? toInspectorNode(selectedMapNode, runtime.activeProject.id)
+      : toSemanticInspectorNode(
+          selected,
+          runtime.activeProject.id,
+          mapLayers.entities,
+          mapLayers.moduleCandidates,
+        )
     : null;
 
   const headerStats: HeaderStats = {
@@ -547,6 +646,7 @@ export function ProjectAppShell() {
     if (!runtime.activeProject) return;
     setCandidateDecisionKey(`module:${candidateId}`);
     setCandidateDecisionError(null);
+    setCandidateDecisionNotice(null);
     try {
       await projectMapApi.setModuleCandidateStatus(runtime.activeProject.id, candidateId, status);
       await mapLayers.moduleCandidatesQuery.refetch();
@@ -561,6 +661,7 @@ export function ProjectAppShell() {
     if (!runtime.activeProject) return;
     setCandidateDecisionKey(`interface:${candidateId}`);
     setCandidateDecisionError(null);
+    setCandidateDecisionNotice(null);
     try {
       await projectMapApi.setModuleInterfaceCandidateStatus(runtime.activeProject.id, candidateId, status);
       await mapLayers.moduleInterfaceCandidatesQuery.refetch();
@@ -571,50 +672,117 @@ export function ProjectAppShell() {
     }
   };
 
+  const decideArbitration = async (objectionId: string, decision: 'accepted' | 'rejected') => {
+    if (!runtime.activeProject) return;
+    const projectId = runtime.activeProject.id;
+    const startedAt = performance.now();
+    setCandidateDecisionKey(`arbitration:${objectionId}`);
+    setCandidateDecisionError(null);
+    setCandidateDecisionNotice(null);
+    setOptimisticResolvedArbitrationIds((current) => {
+      const next = new Set(current);
+      next.add(objectionId);
+      return next;
+    });
+    console.info('[map-decision]', {
+      action: 'arbitration.resolve', status: 'optimistic_applied', projectId, objectionId, decision,
+    });
+    try {
+      await projectMapApi.resolveArbitration(projectId, objectionId, decision);
+      setCandidateDecisionNotice(decision === 'accepted' ? '已接受地图注释。' : '已拒绝地图注释。');
+      console.info('[map-decision]', {
+        action: 'arbitration.resolve', status: 'completed', projectId, objectionId, decision,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      });
+      const refreshStartedAt = performance.now();
+      void Promise.allSettled([
+        mapLayers.arbitrationQuery.refetch(),
+        mapLayers.annotationsQuery.refetch(),
+        mapLayers.overviewQuery.refetch(),
+        runtime.projectsQuery.refetch(),
+      ]).then((results) => {
+        console.info('[map-decision]', {
+          action: 'arbitration.refresh',
+          status: results.some((result) => result.status === 'rejected') ? 'degraded' : 'completed',
+          projectId,
+          objectionId,
+          durationMs: Math.max(0, Math.round(performance.now() - refreshStartedAt)),
+        });
+      });
+    } catch (error) {
+      setOptimisticResolvedArbitrationIds((current) => {
+        const next = new Set(current);
+        next.delete(objectionId);
+        return next;
+      });
+      setCandidateDecisionError('无法更新地图注释，请重试。');
+      console.warn('[map-decision]', {
+        action: 'arbitration.resolve', status: 'rolled_back', projectId, objectionId, decision,
+        reason: error instanceof Error ? error.name : 'unknown_error',
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      });
+    } finally {
+      setCandidateDecisionKey(null);
+    }
+  };
+
   const reviewableModuleCandidates = mapLayers.moduleCandidates.filter(
     (candidate) => candidate.source === 'ai',
   );
   const pendingCandidateCount = reviewableModuleCandidates.filter(
     (candidate) => candidate.status === 'candidate',
+  ).length + mapLayers.moduleInterfaceCandidates.filter(
+    (candidate) => candidate.status === 'candidate',
   ).length;
+  const visiblePendingArbitration = useMemo(
+    () => mapLayers.pendingArbitration.filter(
+      (item) => !optimisticResolvedArbitrationIds.has(item.id),
+    ),
+    [mapLayers.pendingArbitration, optimisticResolvedArbitrationIds],
+  );
+  const pendingMapConfirmationCount = pendingCandidateCount + visiblePendingArbitration.length;
+  const needsMapConfirmation = pendingMapConfirmationCount > 0
+    || runtime.activeProject?.scan_status === 'needs_arbitration';
 
   const mapViewControls = (
     <>
-      <Button
-        size="sm"
-        variant={mapView === 'plan' ? 'primary' : 'ghost'}
-        onClick={() => setMapView('plan')}
-      >
-        计划地图
-      </Button>
-      <Button
-        size="sm"
-        variant={mapView === 'semantic' && !showRawFacts ? 'primary' : 'ghost'}
-        onClick={() => { setMapView('semantic'); setShowRawFacts(false); }}
-      >
-        语义模块
-      </Button>
-      <Button
-        size="sm"
-        variant={mapView === 'semantic' && showRawFacts ? 'primary' : 'ghost'}
-        onClick={() => { setMapView('semantic'); setShowRawFacts(true); }}
-      >
-        展开原始事实
-      </Button>
-      <span style={{ color: 'var(--text-cream-3)', fontSize: 12 }}>
-        {semanticLayout.viewMode === 'modules'
-          ? `${semanticLayout.semanticModuleCount} 个语义模块 · 覆盖 ${semanticLayout.totalEntityCount} 个实体`
-          : `${semanticLayout.totalEntityCount} 个原始实体 · 已渲染 ${semanticLayout.renderedCount}`}
-        {semanticLayout.renderTruncated ? ` / ${semanticLayout.totalEntityCount}` : ''}
-        {mapLayers.entitiesTruncated ? ' · 抓取上限' : ''}
-      </span>
-      {semanticLayout.viewMode === 'facts' && semanticLayout.renderTruncated ? (
+      <div className="bridle-map-layer-switch" role="group" aria-label="地图层级">
         <Button
           size="sm"
-          variant="ghost"
-          onClick={() => mapLayers.setRenderLimit((limit) => limit + 200)}
+          variant={mapView === 'plan' ? 'primary' : 'ghost'}
+          onClick={() => setMapView('plan')}
         >
-          显示更多节点
+          计划地图
+        </Button>
+        <Button
+          size="sm"
+          variant={mapView === 'semantic' && !showRawFacts ? 'primary' : 'ghost'}
+          onClick={() => { setMapView('semantic'); setShowRawFacts(false); }}
+        >
+          语义模块
+        </Button>
+        <Button
+          size="sm"
+          variant={mapView === 'semantic' && showRawFacts ? 'primary' : 'ghost'}
+          onClick={() => { setMapView('semantic'); setShowRawFacts(true); }}
+        >
+          查看原始事实
+        </Button>
+      </div>
+      {needsMapConfirmation ? (
+        <Button
+          className="bridle-map-pending"
+          size="sm"
+          variant="ghost"
+          aria-label={pendingMapConfirmationCount > 0
+            ? `地图待确认 ${pendingMapConfirmationCount}`
+            : '地图待确认'}
+          onClick={() => {
+            setInspectorOpen(true);
+            setTab('Issues');
+          }}
+        >
+          地图待确认{pendingMapConfirmationCount > 0 ? ` ${pendingMapConfirmationCount}` : ''}
         </Button>
       ) : null}
     </>
@@ -622,22 +790,21 @@ export function ProjectAppShell() {
 
   const actionBar = runtime.activeProject ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-      {mapViewControls}
-      {pendingCandidateCount > 0 ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            setInspectorOpen(true);
-            setTab('Issues');
-          }}
-        >
-          AI candidates {pendingCandidateCount}
-        </Button>
+      {needsMapConfirmation ? (
+        <div className="bridle-chat-map-gate" role="status">
+          <span>请先确认地图中的待确认项，再开始聊天。</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setInspectorOpen(true);
+              setTab('Issues');
+            }}
+          >
+            查看待确认
+          </Button>
+        </div>
       ) : null}
-      <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(false)}>
-        只看地图
-      </Button>
       <Button
         size="sm"
         variant="ghost"
@@ -721,7 +888,7 @@ export function ProjectAppShell() {
   const noProject = runtime.activeProject === null;
   const noSession = runtime.activeProject !== null && runtime.activeSession === null;
   const conversationVisible = runtime.activeProject !== null && historyOpen;
-  const scanChatReady = scan.isReady && runtime.activeProject?.can_chat === true;
+  const scanChatReady = runtime.activeProject?.can_chat === true;
   const currentScanPresentation = runtime.activeProject
     ? scanPresentation(
         scan.job,
@@ -730,6 +897,20 @@ export function ProjectAppShell() {
         scan.latestQuery.isError,
       )
     : null;
+  const showScanStatus = scan.job?.status !== 'completed'
+    || runtime.activeProject?.scan_status === 'stale';
+  const conversationIslandStatus: IslandStatus = runtime.activeTurn
+    ? { tone: 'running', text: TURN_STATUS_LABELS[runtime.activeTurn.status].label }
+    : submitFailure
+      ? { tone: 'failed', text: '对话发送失败，点击展开查看' }
+      : runtime.messages.length > 0
+        ? { tone: 'completed', text: `对话 · ${runtime.messages.length} 条消息` }
+        : { tone: 'idle', text: '展开对话' };
+  const currentLayerInfo = mapView === 'plan'
+    ? `计划地图 · 当前层 ${layout.nodes.length} 个节点`
+    : showRawFacts
+      ? `原始事实 · 当前层 ${semanticLayout.renderedCount} 个实体`
+      : `语义模块 · 当前层 ${semanticLayout.nodes.length} 个模块`;
   const scanMapAvailable = scan.job?.status === 'completed' || (
     scan.job?.status === 'failed'
     && ['structure_ready', 'semantic_scanning', 'ready', 'needs_arbitration'].includes(scan.job.scan_status)
@@ -737,7 +918,9 @@ export function ProjectAppShell() {
   const inputReason = noProject
     ? 'Open a project to chat'
     : !scanChatReady
-      ? currentScanPresentation?.detail ?? '请先完成项目扫描'
+      ? needsMapConfirmation
+        ? undefined
+        : currentScanPresentation?.detail ?? '请先完成项目扫描'
       : noSession
       ? 'Start a new conversation to chat'
       : runtime.activeTurn
@@ -784,9 +967,9 @@ export function ProjectAppShell() {
       />
 
       <div className="bridle-body">
-        <div className="bridle-canvas-zone">
+        <div className={`bridle-canvas-zone${showScanStatus ? ' bridle-canvas-zone--scan-notice' : ''}`}>
           <div className="bridle-dot-grid" />
-          {runtime.activeProject ? (
+          {runtime.activeProject && showScanStatus ? (
             <ScanStatusNotice
               job={scan.job}
               projectScanStatus={runtime.activeProject.scan_status}
@@ -805,29 +988,13 @@ export function ProjectAppShell() {
               onRetry={() => { void scan.retry().catch(() => undefined); }}
             />
           ) : null}
-          {runtime.activeProject && !conversationVisible ? (
-            <div
-              style={{
-                position: 'absolute',
-                top: 84,
-                left: 24,
-                right: 24,
-                zIndex: 19,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                padding: '8px 10px',
-                borderRadius: 12,
-                background: 'rgba(31, 28, 24, 0.78)',
-                backdropFilter: 'blur(12px)',
-              }}
-            >
+          {runtime.activeProject ? (
+            <div className="bridle-map-toolbar">
               {mapViewControls}
-              <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(true)}>
-                展开对话
-              </Button>
             </div>
+          ) : null}
+          {runtime.activeProject && !conversationVisible ? (
+            <IslandPill status={conversationIslandStatus} onExpand={() => setHistoryOpen(true)} />
           ) : null}
           {noProject ? (
             <div className="bridle-canvas-empty">Open a project to begin</div>
@@ -865,6 +1032,21 @@ export function ProjectAppShell() {
               {mapView === 'plan' ? 'This project map is empty' : 'No code entities indexed yet'}
             </div>
           )}
+
+          {runtime.activeProject && scanMapAvailable ? (
+            <div className="bridle-map-layer-info" role="status">
+              <span>{currentLayerInfo}</span>
+              {mapView === 'semantic' && showRawFacts && semanticLayout.renderTruncated ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => mapLayers.setRenderLimit((limit) => limit + 200)}
+                >
+                  显示更多
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
 
           {conversationVisible ? (
             <ConversationCard
@@ -945,13 +1127,15 @@ export function ProjectAppShell() {
           workspaceLabel={runtime.activeProject?.name ?? null}
           sessionId={runtime.activeSession?.id.slice(0, 8) ?? null}
           blindSpots={mapLayers.blindSpots}
-          pendingArbitrationCount={mapLayers.pendingArbitration.length}
+          pendingArbitration={visiblePendingArbitration}
           moduleCandidates={reviewableModuleCandidates}
-          moduleInterfaceCandidates={[]}
+          moduleInterfaceCandidates={mapLayers.moduleInterfaceCandidates}
           candidateDecisionKey={candidateDecisionKey}
           candidateDecisionError={candidateDecisionError}
+          candidateDecisionNotice={candidateDecisionNotice}
           onModuleCandidateDecision={(candidateId, status) => { void decideModuleCandidate(candidateId, status); }}
           onInterfaceCandidateDecision={(candidateId, status) => { void decideInterfaceCandidate(candidateId, status); }}
+          onArbitrationDecision={(objectionId, decision) => { void decideArbitration(objectionId, decision); }}
         />
       </div>
     </div>

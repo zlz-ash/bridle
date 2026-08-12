@@ -1,0 +1,40 @@
+{
+  "after_digest": "bdfcabf9dc131ad6601b5e310733b86d3150c46cf6871ff875e20194f3552bae",
+  "before_digest": "1b82a9ecd489f595d5bbeed9c8a07aaa9a714343820e0883cf56d4b651ed7b7f",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-EXECUTION-SPEC-ATOMIC-FREEZE",
+      "ci_job": "b01-container-tests",
+      "command": "b01-container-tests",
+      "covers": [
+        "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "AC-RUNTIME-EXECUTION-SNAPSHOT-001"
+      ],
+      "expected": "Candidate preparation failure leaves neither an active frozen contract nor any node execution_spec, and a concurrent dispatcher cannot observe a frozen contract before every code-change node has a ready execution_spec committed in the same transaction.",
+      "input": "Inject candidate preparation failure, then pause a successful freeze between contract/spec writes while a second database connection attempts dispatch.",
+      "level": "integration",
+      "mocked_components": [
+        "candidate preparation failure and transaction pause hooks",
+        "Provider response only"
+      ],
+      "preconditions": [],
+      "purpose": "Prove the frozen execution boundary is atomically visible and never leaves a dispatchable partial state.",
+      "real_components": [
+        "SQLite project database",
+        "ProjectPlanStore",
+        "CandidateService",
+        "AgentGateway"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "test_symbol": "test_contract_freeze_never_exposes_partial_execution_spec"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "69b5657c815b576f3f5679dcb43b531aa133aa15963bcbca955ceff828217457",
+  "receipt_path": ".ai-dev/history/commands/runtime-r2-contract-01-20260811.json",
+  "run_id": "runtime-r2-contract-01-20260811",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json"
+}

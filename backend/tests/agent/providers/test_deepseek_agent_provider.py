@@ -338,7 +338,7 @@ class TestDeepSeekAgentProvider:
                 }
 
         provider = DeepSeekAgentProvider(
-            client=Client(), model="m", registry=_registry(test_workspace),
+            client=Client(), model="deepseek-chat", registry=_registry(test_workspace),
         )
         with pytest.raises(DeepSeekProviderError) as exc:
             await provider.generate(_ctx(test_workspace))
@@ -387,7 +387,7 @@ class TestDeepSeekAgentProvider:
             tool_capabilities={"sandbox": snap},
         )
         provider = DeepSeekAgentProvider(
-            client=Client(), model="m", registry=_registry(test_workspace),
+            client=Client(), model="deepseek-chat", registry=_registry(test_workspace),
         )
         with pytest.raises(DeepSeekProviderError) as exc:
             await provider.generate(ctx)
@@ -422,7 +422,7 @@ class TestDeepSeekProviderValidation:
                 }
 
         provider = DeepSeekAgentProvider(
-            client=Client(), model="m", registry=_registry(test_workspace),
+            client=Client(), model="deepseek-chat", registry=_registry(test_workspace),
         )
         with pytest.raises(DeepSeekProviderError):
             await provider.generate(_ctx(test_workspace))
@@ -460,7 +460,7 @@ class TestDeepSeekProviderValidation:
                 }
 
         provider = DeepSeekAgentProvider(
-            client=Client(), model="m", registry=_registry(test_workspace),
+            client=Client(), model="deepseek-chat", registry=_registry(test_workspace),
         )
         with pytest.raises(DeepSeekProviderError) as exc:
             await provider.generate(_ctx(test_workspace))
@@ -855,7 +855,11 @@ class TestRepeatedSemanticToolResultBlocking:
     ) -> None:
         responses = [
             _tool_calls_response(
-                (f"progress-{index}", "read_project_map", {"mode": "overview"}),
+                (
+                    f"progress-{index}",
+                    "read_project_map",
+                    {"layer": "plan", "mode": "overview"},
+                ),
             )
             for index in range(1, 7)
         ]
@@ -1335,7 +1339,7 @@ class TestEmptyResponseDebug:
 
         provider = DeepSeekAgentProvider(
             client=Client(),
-            model="m",
+            model="deepseek-chat",
             registry=_registry(test_workspace),
         )
         proposal = await provider.generate(_ctx(test_workspace, role="planning"))
@@ -1481,29 +1485,24 @@ class TestContextWindowContracts:
             item for item in captured_requests[1]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
-        first_receipt = next(
+        first_later_result = next(
             item for item in captured_requests[2]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
-        second_receipt = next(
+        second_later_result = next(
             item for item in captured_requests[3]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
         full_payload = json.loads(full_result["content"])
-        receipt_payload = json.loads(first_receipt["content"])
         assert full_payload["unknown_payload"].startswith("unknown-1-")
-        assert receipt_payload == {
-            "cursor": "cursor-1",
-            "exit_code": 0,
-            "id": "result-1",
-            "path": "src/a.py",
-            "sha256": "sha-1",
-            "status": "completed",
-            "success": True,
-            "tool_name": "report_blocked",
-        }
-        assert first_receipt["content"] == second_receipt["content"]
-        assert "unknown_payload" not in receipt_payload
+        assert first_later_result["content"] == full_result["content"]
+        assert second_later_result["content"] == full_result["content"]
+        events = provider.drain_conversation_events()
+        assert [event["role"] for event in events] == [
+            "assistant", "tool", "assistant", "tool", "assistant", "tool",
+        ]
+        assert events[1]["tool_result"]["result"] == full_payload
+        assert provider.drain_conversation_events() == []
         assert recorder.generations[1]["input_summary"]["messages"] == captured_requests[1]["messages"]
         assert "unknown-1-" in json.dumps(
             recorder.generations[1]["input_summary"],
@@ -1563,32 +1562,21 @@ class TestContextWindowContracts:
             item for item in captured_requests[1]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
-        first_receipt = next(
+        first_later_result = next(
             item for item in captured_requests[2]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
-        second_receipt = next(
+        second_later_result = next(
             item for item in captured_requests[3]["messages"]
             if item.get("tool_call_id") == "call-1"
         )
         full_payload = json.loads(full_result["content"])
-        receipt_payload = json.loads(first_receipt["content"])
         assert full_payload["message"] == long_message
         assert full_payload["unknown_payload"].startswith("failed-unknown-1-")
-        assert receipt_payload == {
-            "category": "command",
-            "error_code": "command_failed",
-            "error_summary": long_message[:240],
-            "error_type": "ProcessError",
-            "exit_code": 17,
-            "retryable": False,
-            "status": "failed",
-            "success": False,
-            "tool_name": "report_blocked",
-        }
-        assert first_receipt["content"] == second_receipt["content"]
-        assert len(first_receipt["content"].encode("utf-8")) <= 512
-        assert "unknown_payload" not in receipt_payload
+        assert first_later_result["content"] == full_result["content"]
+        assert second_later_result["content"] == full_result["content"]
+        events = provider.drain_conversation_events()
+        assert events[1]["tool_result"]["result"] == full_payload
         assert recorder.generations[1]["input_summary"]["messages"] == captured_requests[1]["messages"]
         assert "failed-unknown-1-" in json.dumps(
             recorder.generations[1]["input_summary"],
@@ -1731,8 +1719,7 @@ class TestContextWindowContracts:
         actions = {action for action, _, _ in events}
         assert {
             "deepseek_memory_optimizer",
-            "deepseek_tool_result_consumed",
-            "deepseek_tool_result_replaced",
+            "deepseek_context_budget_checked",
             "deepseek_final_proposal_parsed",
             "deepseek_request_completed",
         } <= actions
@@ -1815,7 +1802,9 @@ class TestContextWindowContracts:
                                 "type": "function",
                                 "function": {
                                     "name": "read_project_map",
-                                    "arguments": json.dumps({"mode": "overview"}),
+                                    "arguments": json.dumps(
+                                        {"layer": "plan", "mode": "overview"}
+                                    ),
                                 },
                             }],
                         },
@@ -1898,7 +1887,9 @@ class TestContextWindowContracts:
                                 "type": "function",
                                 "function": {
                                     "name": "read_project_map",
-                                    "arguments": json.dumps({"mode": "overview"}),
+                                    "arguments": json.dumps(
+                                        {"layer": "plan", "mode": "overview"}
+                                    ),
                                 },
                             }],
                         },
@@ -1983,7 +1974,7 @@ class TestContextWindowContracts:
         assert "evicted only" in rendered
 
     @pytest.mark.asyncio
-    async def test_tool_results_are_full_once_then_replaced_by_receipt(
+    async def test_tool_result_remains_full_across_model_rounds_and_exports_events(
         self,
         test_workspace: Path,
     ) -> None:
@@ -2066,9 +2057,51 @@ class TestContextWindowContracts:
         second_tools = [item for item in captured[1] if item.get("role") == "tool"]
         third_tools = [item for item in captured[2] if item.get("role") == "tool"]
         assert "large-unknown-value" in second_tools[0]["content"]
-        assert "large-unknown-value" not in third_tools[0]["content"]
-        assert json.loads(third_tools[0]["content"])["id"] == "result-1"
+        assert third_tools[0]["content"] == second_tools[0]["content"]
         assert "large-unknown-value" in third_tools[1]["content"]
+        events = provider.drain_conversation_events()
+        assert [event["role"] for event in events] == [
+            "assistant", "tool", "assistant", "tool",
+        ]
+        assert events[0]["tool_calls"][0]["id"] == "call-1"
+        assert events[1]["tool_result"]["tool_call_id"] == "call-1"
+        assert events[1]["tool_result"]["result"]["payload"].startswith(
+            "large-unknown-value-"
+        )
+
+    @pytest.mark.asyncio
+    async def test_protected_context_over_budget_fails_before_model_request(
+        self,
+        test_workspace: Path,
+    ) -> None:
+        class RequestTokenizer:
+            def count_request(self, *, messages: list[dict], tools: list[dict]) -> int:
+                assert messages
+                assert isinstance(tools, list)
+                return 101
+
+        class Client:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def chat_completion(self, **kwargs):
+                self.calls += 1
+                return _completed_response()
+
+        client = Client()
+        provider = DeepSeekAgentProvider(
+            client=client,
+            model="deepseek-v4-flash",
+            registry=_registry(test_workspace),
+            request_tokenizer=RequestTokenizer(),
+            max_context_tokens=100,
+        )
+
+        with pytest.raises(DeepSeekProviderError) as exc_info:
+            await provider.generate(_ctx(test_workspace, role="planning"))
+
+        assert exc_info.value.error_code == "context_window_budget_exceeded"
+        assert client.calls == 0
 
     @pytest.mark.asyncio
     async def test_invalid_terminal_receives_repair_feedback_then_completed(

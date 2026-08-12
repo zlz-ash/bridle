@@ -155,6 +155,18 @@ class MappingInference(BaseModel):
     blind_spot_id: str | None = None
 
 
+class MappingBlindSpotDecision(BaseModel):
+    """One explicit map-relevance decision for an unresolved blind spot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    blind_spot_id: str = Field(min_length=1)
+    disposition: Literal["not_map_relevant", "needs_human"]
+    reason: str = Field(min_length=1)
+    evidence_entity_ids: list[str] = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
 class MappingProposalSchema(AgentProposalBase):
     """Mapping output merges indexed facts and may add evidence-grounded inferences."""
 
@@ -163,6 +175,7 @@ class MappingProposalSchema(AgentProposalBase):
     evidence_refs: list[MappingEvidence] = Field(default_factory=list)
     module_groups: list[MappingModuleGroup] = Field(default_factory=list)
     inferences: list[MappingInference] = Field(default_factory=list)
+    blind_spot_decisions: list[MappingBlindSpotDecision] = Field(default_factory=list)
 
 
 class ExecutingProposalSchema(AgentProposalBase):

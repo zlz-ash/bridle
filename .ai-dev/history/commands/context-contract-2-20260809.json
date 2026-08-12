@@ -1,0 +1,39 @@
+{
+  "after_digest": "50cb6dad55fd02f470439e32797fe23d5993dfc08cb400b21db28d2041f7dfb7",
+  "before_digest": "9d5a5a62b8092e74c7ce13e7cac958262f040718b9aca8a3b7fd102e4b190074",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-DEEPSEEK-TOKENIZER-OFFLINE",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "支持模型映射到明确资产版本并稳定计数；未知模型返回 tokenizer_model_unsupported；测试期间没有网络或 AI 调用。",
+      "input": "包含 system、user、assistant tool_calls、tool result 和 tools schema 的完整请求。",
+      "level": "component",
+      "mocked_components": [
+        "network access blocker"
+      ],
+      "preconditions": [
+        "tokenizer.json 与 tokenizer_config.json 来自 DeepSeek 官方离线包。",
+        "测试环境禁止网络访问且不构造模型 Provider。"
+      ],
+      "purpose": "证明生产计数器使用 DeepSeek 官方本地资产和 chat template，而不是字符比例估算。",
+      "real_components": [
+        "DeepSeekRequestTokenizer",
+        "official local tokenizer assets"
+      ],
+      "risk": "dependency",
+      "source_path": "backend/tests/agent/memory/test_short_term_memory.py",
+      "test_symbol": "test_official_deepseek_tokenizer_counts_chat_template_offline"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "4fce981457e743ed2f8ee1628fa3d0659b19d00b5ba37bea9cee554ae0a6ce71",
+  "receipt_path": ".ai-dev/history/commands/context-contract-2-20260809.json",
+  "run_id": "context-contract-2-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

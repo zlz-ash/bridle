@@ -1,0 +1,49 @@
+{
+  "acl_or_ownership_changed": false,
+  "counts": {
+    "bytes": 17271062,
+    "directories": 162,
+    "files": 267,
+    "top_level_targets": 12
+  },
+  "created_at": "2026-08-11T13:58:52.556147+00:00",
+  "deleted": {
+    "bytes": 17271062,
+    "directories": 162,
+    "files": 267,
+    "top_level_targets": 12
+  },
+  "error_code": null,
+  "failed_targets": [],
+  "kind": "runtime-cleanup",
+  "mode": "apply",
+  "readonly_attributes_cleared": 0,
+  "receipt_hash": "4f68676a651a27a832a2ef403c8394a7043573f2d728d9867fb6916503406dcc",
+  "receipt_path": ".ai-dev/history/runtime-cleanup/4f68676a651a27a832a2ef403c8394a7043573f2d728d9867fb6916503406dcc.json",
+  "remaining": {
+    "bytes": 0,
+    "directories": 0,
+    "files": 0,
+    "top_level_targets": 0
+  },
+  "roots": [
+    ".ai-dev/runtime/tmp",
+    ".ai-dev/runtime/scratch"
+  ],
+  "schema_version": 1,
+  "status": "cleaned",
+  "targets": [
+    ".ai-dev/runtime/tmp/codegraph-compat",
+    ".ai-dev/runtime/tmp/impact-transition-r3",
+    ".ai-dev/runtime/tmp/pipeline-okf3-green-remediation",
+    ".ai-dev/runtime/tmp/pytest",
+    ".ai-dev/runtime/tmp/remediation-contract",
+    ".ai-dev/runtime/tmp/remediation-r3",
+    ".ai-dev/runtime/tmp/remediation-transition",
+    ".ai-dev/runtime/tmp/remediation-transition-r3",
+    ".ai-dev/runtime/tmp/review-inputs",
+    ".ai-dev/runtime/tmp/reviewer-claims",
+    ".ai-dev/runtime/tmp/run-stage",
+    ".ai-dev/runtime/scratch/runtime-fix-confirmed-scope.md"
+  ]
+}

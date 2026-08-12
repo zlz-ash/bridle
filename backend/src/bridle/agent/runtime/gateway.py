@@ -7,8 +7,9 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,6 +19,7 @@ from bridle.agent.container.candidate_service import CandidateExecutionService, 
 from bridle.agent.container.container_service import ContainerBackendRegistry
 from bridle.agent.container.test_backend import ContainerProjectTestBackend
 from bridle.agent.container.test_command_compiler import TestCommandCompiler
+from bridle.agent.memory.deepseek_tokenizer import DeepSeekRequestTokenizer
 from bridle.agent.memory.short_term_memory import ShortTermMemory
 from bridle.agent.providers.agent_provider import AgentProviderBuilder
 from bridle.agent.runtime.agent_runtime import RuntimeHandle, RuntimeRole, RuntimeState
@@ -85,8 +87,14 @@ from bridle.observability.facade import ObservabilityFacade, get_observability
 from bridle.observability.schema import ObservabilityContext
 
 Provider = Callable[[str], Awaitable[str]]
-_TURN_GRANT_SECONDS = 300.0
 logger = logging.getLogger("bridle.agent.runtime.gateway")
+
+
+def _execution_spec_error_code(exc: Exception) -> str:
+    candidate = str(getattr(exc, "error_code", "") or str(exc))
+    if candidate.startswith(("candidate_", "module_", "execution_spec_")):
+        return candidate
+    return "execution_spec_invalid"
 
 
 def _authorization_attributes(**values: object) -> tuple[tuple[str, str], ...]:
@@ -283,10 +291,12 @@ class SessionMemoryWindowManager:
         budget: int = 4000,
         recent_window: int = 4,
         optimizer: Callable[[str, list[dict]], Awaitable[str]] | None = None,
+        token_counter: Callable[[list[dict]], int] | None = None,
     ) -> None:
         self._budget = budget
         self._recent_window = recent_window
         self._optimizer = optimizer
+        self._token_counter = token_counter
         self._states: dict[str, _SessionMemoryState] = {}
         self._turn_locks: dict[str, asyncio.Lock] = {}
 
@@ -309,6 +319,7 @@ class SessionMemoryWindowManager:
                     budget=self._budget,
                     recent_window=self._recent_window,
                     optimizer=self._optimizer,
+                    token_counter=self._token_counter,
                     run_id=session_id,
                 ),
                 lock=asyncio.Lock(),
@@ -340,18 +351,31 @@ class SessionMemoryWindowManager:
                     message.model_dump(mode="json")
                     for message in bounded_messages[start:]
                 ]
+                current_payload = next(
+                    (
+                        message
+                        for message in messages
+                        if message.get("id") == current_message.id
+                    ),
+                    current_message.model_dump(mode="json"),
+                )
+                historical_messages = [
+                    message
+                    for message in messages
+                    if message.get("id") != current_message.id
+                ]
                 state.memory.restore(
                     summary=(
                         checkpoint.summary
                         if checkpoint_in_boundary and checkpoint is not None
                         else ""
                     ),
-                    messages=[],
+                    messages=historical_messages,
                     anchor_message_id=anchor,
                 )
 
                 previous_anchor = state.memory.anchor_message_id
-                window = await state.memory.append(messages)
+                window = await state.memory.append([current_payload])
                 new_anchor = state.memory.anchor_message_id
                 if new_anchor is not None and new_anchor != previous_anchor:
                     await ProjectSessionService.update_memory_checkpoint(
@@ -368,7 +392,7 @@ class SessionMemoryWindowManager:
                     detail={
                         "cold_start": cold_start,
                         "bounded": True,
-                        "appended_count": len(messages),
+                        "appended_count": 1,
                         "window_count": len(window),
                         "checkpoint_advanced": new_anchor != previous_anchor,
                     },
@@ -504,20 +528,12 @@ def _prepare_child_execution_boundary(
     candidate_id: str,
     container_backends: ContainerBackendRegistry,
 ) -> _ChildExecutionBoundary:
-    """Prepare one attempt-owned candidate with the current node contract."""
+    """Load one node-owned candidate and bind it to the current test contract."""
     node_id = str(node["id"])
     readonly_files = store.contract_readonly_paths_for_node(node_id)
     allowed_files = sorted(
         set(node.get("files") or []) | set(readonly_files)
     )
-    module_snapshot = store.module_execution_snapshot(node_id)
-    if module_snapshot.get("error_code"):
-        raise ConflictError(
-            resource="module_boundary",
-            message="Module execution snapshot is incomplete",
-            error_code=str(module_snapshot["error_code"]),
-            details=module_snapshot.get("detail") or {},
-        )
     active_contract_row = store.get_active_test_contract(node_id)
     test_contract = (
         None
@@ -534,33 +550,45 @@ def _prepare_child_execution_boundary(
             ModificationState.IMPLEMENTING.value,
         }
     )
-    base_map_seq = (
-        test_contract.map_seq
-        if formal_contract_active and test_contract is not None
-        else store.latest_change_seq()
+    persisted_execution_spec = node.get("execution_spec")
+    base_map_seq = int(
+        (
+            persisted_execution_spec
+            if isinstance(persisted_execution_spec, dict)
+            else {}
+        ).get("base_map_seq", -1)
     )
-    setup = CandidateExecutionService(project_path).prepare_from_snapshot(
-        module_snapshot,
+    if (
+        formal_contract_active
+        and test_contract is not None
+        and test_contract.map_seq != base_map_seq
+    ):
+        raise ConflictError(
+            resource="child_attempt",
+            message="Execution contract changed after candidate materialization",
+            error_code="child_candidate_identity_mismatch",
+            details={"node_id": node_id, "candidate_id": candidate_id},
+        )
+    setup = CandidateExecutionService(project_path).load_execution_spec(
+        persisted_execution_spec,
+        expected_node_id=node_id,
         run_id=run_id,
-        base_map_seq=base_map_seq,
-        readonly_files=readonly_files,
-        candidate_id=candidate_id,
-        network_allowed=False,
     )
     if (
         setup.candidate_id != candidate_id
         or setup.request.candidate_id != candidate_id
         or Path(setup.workspace.candidate_rel).name != candidate_id
         or setup.boundary_fingerprint != setup.request.boundary_fingerprint
+        or tuple(setup.request.readonly_files) != tuple(readonly_files)
     ):
         raise ConflictError(
             resource="child_attempt",
             message="Child candidate identity changed during dispatch",
             error_code="child_candidate_identity_mismatch",
             details={"node_id": node_id, "candidate_id": candidate_id},
-        )
+    )
     allowed_files = sorted(set(allowed_files) | set(setup.workspace.write_set))
-    node_tests = list(module_snapshot.get("test_commands") or node.get("tests") or [])
+    node_tests = list(setup.request.tests or node.get("tests") or [])
     red_verification = bool(
         test_contract is not None
         and modification is not None
@@ -739,6 +767,7 @@ class _ParentRuntimeWorker:
         target: AgentAddress,
         trace_id: str,
     ) -> str:
+        started = time.perf_counter()
         for attempt in range(1, 4):
             acknowledged = self.mailbox.ack(
                 message_id,
@@ -757,6 +786,7 @@ class _ParentRuntimeWorker:
                     agent_id=self.address.agent_id,
                     generation=self.address.generation,
                     session_id=self.session_id,
+                    duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
                     error_code="mail_lost_lease",
                     detail={"attempt": attempt},
                 )
@@ -923,6 +953,7 @@ class _ParentRuntimeWorker:
                     continue
                 if active_job.sequence_no != claimed.sequence_no:
                     raise RuntimeError("runtime_mail_sequence_mismatch")
+                job_started = time.perf_counter()
                 try:
                     reply = await self._execute_job(active_job)
                 except _ParentJobCancelled:
@@ -956,39 +987,35 @@ class _ParentRuntimeWorker:
                         },
                     )
                 except Exception as exc:
-                    ack_status = await self._ack_with_retry(
-                        message_id=active_job.message_id,
-                        lease_token=claimed.lease_token,
+                    retry_result = self.mailbox.nack(
+                        active_job.message_id,
+                        claimed.lease_token,
                         target=claim_target,
-                        trace_id=active_job.trace_id,
                     )
-                    if ack_status == "deferred":
-                        self.mailbox.nack(
-                            active_job.message_id,
-                            claimed.lease_token,
-                            target=claim_target,
-                        )
+                    if retry_result.status != "lost_lease":
                         await self._restore_job(active_job)
                     else:
-                        if ack_status == "lost_lease":
-                            self._settled_message_ids.add(active_job.message_id)
-                    if ack_status != "deferred" and not active_job.future.done():
-                        get_logging_facade().warn_event(
-                            "runtime_input.failed",
-                            "failed",
-                            trace_id=active_job.trace_id,
-                            message_id=active_job.message_id,
-                            project_id=self.address.project_id,
-                            agent_id=self.address.agent_id,
-                            generation=self.address.generation,
-                            session_id=self.session_id,
-                            error_code=type(exc).__name__,
-                            detail={
-                                "attempt": claimed.attempt,
-                                "ack_status": ack_status,
-                                "error_type": type(exc).__name__,
-                            },
-                        )
+                        self._settled_message_ids.add(active_job.message_id)
+                    get_logging_facade().warn_event(
+                        "runtime_input.provider_failed",
+                        "retry" if retry_result.status != "lost_lease" else "deferred",
+                        trace_id=active_job.trace_id,
+                        message_id=active_job.message_id,
+                        project_id=self.address.project_id,
+                        agent_id=self.address.agent_id,
+                        generation=self.address.generation,
+                        session_id=self.session_id,
+                        duration_ms=max(
+                            0,
+                            int((time.perf_counter() - job_started) * 1000),
+                        ),
+                        error_code=type(exc).__name__,
+                        detail={
+                            "attempt": claimed.attempt,
+                            "mail_status": retry_result.status,
+                        },
+                    )
+                    if not active_job.future.done():
                         active_job.future.set_exception(exc)
                 else:
                     ack_status = await self._ack_with_retry(
@@ -1008,6 +1035,25 @@ class _ParentRuntimeWorker:
                         if ack_status == "lost_lease":
                             self._settled_message_ids.add(active_job.message_id)
                     if ack_status != "deferred" and not active_job.future.done():
+                        if (
+                            ack_status == "acked"
+                            and bool(getattr(reply, "_runtime_result_reused", False))
+                        ):
+                            get_logging_facade().info_event(
+                                "runtime_input.ack_reconciled",
+                                "completed",
+                                trace_id=active_job.trace_id,
+                                message_id=active_job.message_id,
+                                project_id=self.address.project_id,
+                                agent_id=self.address.agent_id,
+                                generation=self.address.generation,
+                                session_id=self.session_id,
+                                duration_ms=max(
+                                    0,
+                                    int((time.perf_counter() - job_started) * 1000),
+                                ),
+                                detail={"attempt": claimed.attempt},
+                            )
                         get_logging_facade().info_event(
                             "runtime_input.delivered",
                             "completed",
@@ -1017,6 +1063,10 @@ class _ParentRuntimeWorker:
                             agent_id=self.address.agent_id,
                             generation=self.address.generation,
                             session_id=self.session_id,
+                            duration_ms=max(
+                                0,
+                                int((time.perf_counter() - job_started) * 1000),
+                            ),
                             detail={"attempt": claimed.attempt, "ack_status": ack_status},
                         )
                         active_job.future.set_result(reply)
@@ -1765,6 +1815,9 @@ class AgentGateway:
         self._session_memory_manager: SessionMemoryWindowManager | None = (
             SessionMemoryWindowManager(
                 optimizer=self._provider_factory.create_memory_optimizer(),
+                token_counter=DeepSeekRequestTokenizer(
+                    model="deepseek-chat"
+                ).count_messages,
             )
         )
         self._runtime_components_lock = asyncio.Lock()
@@ -1791,6 +1844,9 @@ class AgentGateway:
         if self._session_memory_manager is None:
             self._session_memory_manager = SessionMemoryWindowManager(
                 optimizer=self._provider_factory.create_memory_optimizer(),
+                token_counter=DeepSeekRequestTokenizer(
+                    model="deepseek-chat"
+                ).count_messages,
             )
         return self._session_memory_manager
 
@@ -2157,9 +2213,24 @@ class AgentGateway:
                     error_code="execution_node_required",
                 )
             execution_node = store.get_node(node_id)
+            try:
+                candidate_id = CandidateExecutionService.candidate_id_from_execution_spec(
+                    execution_node.get("execution_spec"),
+                    expected_node_id=node_id,
+                )
+            except Exception as exc:
+                error_code = _execution_spec_error_code(exc)
+                raise ConflictError(
+                    resource="plan_node",
+                    message="Execution node has no valid materialized candidate",
+                    error_code=error_code,
+                    details={
+                        "node_id": node_id,
+                        "reason": error_code,
+                    },
+                ) from exc
             if execution_node["status"] != "running":
                 store.start_node(node_id)
-            candidate_id = f"cand-{secrets.token_hex(6)}"
         elif node_id is not None:
             raise ConflictError(
                 resource="project_session",
@@ -2507,6 +2578,7 @@ class AgentGateway:
                 error_code="project_unavailable_read_only",
             )
         facade = get_logging_facade()
+        child_sessions = self._sessions_for(db)
         runtime_trace_id = persisted_trace_id or f"runtime-turn-{secrets.token_hex(8)}"
         started = time.monotonic()
         facade.info_event(
@@ -2518,6 +2590,7 @@ class AgentGateway:
         )
         execution_node: dict | None = None
         candidate_setup = None
+        execution_attempt_id: str | None = None
         container_test_backend = None
         try:
             store = await ProjectMapService.store_for(db, session.project_id)
@@ -2603,14 +2676,6 @@ class AgentGateway:
             if execution_node is not None:
                 readonly_files = store.contract_readonly_paths_for_node(execution_node["id"])
                 allowed_files = sorted(set(allowed_files) | set(readonly_files))
-                module_snapshot = store.module_execution_snapshot(execution_node["id"])
-                if module_snapshot.get("error_code"):
-                    raise ConflictError(
-                        resource="module_boundary",
-                        message="Module execution snapshot is incomplete",
-                        error_code=str(module_snapshot["error_code"]),
-                        details=module_snapshot.get("detail") or {},
-                    )
                 active_contract_row = store.get_active_test_contract(
                     execution_node["id"]
                 )
@@ -2629,19 +2694,45 @@ class AgentGateway:
                         ModificationState.IMPLEMENTING.value,
                     }
                 )
-                candidate_base_map_seq = (
-                    test_contract.map_seq
-                    if formal_contract_active and test_contract is not None
-                    else store.latest_change_seq()
+                persisted_execution_spec = execution_node.get("execution_spec")
+                candidate_base_map_seq = int(
+                    (
+                        persisted_execution_spec
+                        if isinstance(persisted_execution_spec, dict)
+                        else {}
+                    ).get("base_map_seq", -1)
                 )
+                if (
+                    formal_contract_active
+                    and test_contract is not None
+                    and test_contract.map_seq != candidate_base_map_seq
+                ):
+                    raise ConflictError(
+                        resource="turn",
+                        message="Execution contract changed after candidate materialization",
+                        error_code="turn_snapshot_mismatch",
+                        details={"turn_id": turn_id, "node_id": node_id},
+                    )
                 candidate_service = CandidateExecutionService(session.project_path)
-                candidate_setup = candidate_service.prepare_from_snapshot(
-                    module_snapshot,
-                    run_id=session_id,
-                    base_map_seq=candidate_base_map_seq,
-                    readonly_files=readonly_files,
-                    candidate_id=candidate_id,
-                )
+                candidate_reuse_started = time.perf_counter()
+                try:
+                    candidate_setup = candidate_service.load_execution_spec(
+                        persisted_execution_spec,
+                        expected_node_id=execution_node["id"],
+                        run_id=session_id,
+                    )
+                except Exception as exc:
+                    error_code = _execution_spec_error_code(exc)
+                    raise ConflictError(
+                        resource="turn",
+                        message="Materialized execution candidate is invalid",
+                        error_code=error_code,
+                        details={
+                            "turn_id": turn_id,
+                            "node_id": execution_node["id"],
+                            "reason": error_code,
+                        },
+                    ) from exc
                 if (
                     persisted_candidate_id is None
                     or candidate_setup.candidate_id != persisted_candidate_id
@@ -2650,6 +2741,9 @@ class AgentGateway:
                     != persisted_candidate_id
                     or candidate_setup.boundary_fingerprint
                     != candidate_setup.request.boundary_fingerprint
+                    or candidate_setup.request.base_map_seq != candidate_base_map_seq
+                    or tuple(candidate_setup.request.readonly_files)
+                    != tuple(readonly_files)
                 ):
                     raise ConflictError(
                         resource="turn",
@@ -2658,17 +2752,35 @@ class AgentGateway:
                         details={"turn_id": turn_id, "node_id": node_id},
                     )
                 candidate_id = candidate_setup.candidate_id
+                execution_attempt = store.dispatch_child_agent(
+                    execution_node["id"],
+                    target_role="executing",
+                    parent_turn_id=turn_id,
+                    owner_session_id=session_id,
+                    dispatch_parameters={
+                        "candidate_id": candidate_id,
+                        "execution_owner": "session_turn",
+                    },
+                )
+                execution_attempt_id = str(execution_attempt["attempt_id"])
                 workspace_root = str(candidate_setup.workspace.project_dir)
                 allowed_files = sorted(set(allowed_files) | set(candidate_setup.workspace.write_set))
-                node_tests = list(module_snapshot.get("test_commands") or node_tests)
+                node_tests = list(candidate_setup.request.tests or node_tests)
                 facade.info_event(
-                    "candidate_created",
+                    "candidate_execution_spec.reused",
                     "completed",
                     session_id=session_id,
+                    duration_ms=max(
+                        0,
+                        int((time.perf_counter() - candidate_reuse_started) * 1000),
+                    ),
                     detail={
                         "project_id": session.project_id,
                         "node_id": execution_node["id"],
                         "candidate_id": candidate_id,
+                        "boundary_fingerprint": candidate_setup.boundary_fingerprint,
+                        "image_digest": candidate_setup.request.image_version,
+                        "result": "reused",
                         "module_id": candidate_setup.module_id,
                         "base_map_seq": candidate_base_map_seq,
                     },
@@ -2766,10 +2878,6 @@ class AgentGateway:
                 },
                 tool_capabilities=capabilities,
             )
-            turn_expires_at = datetime.now(UTC) + timedelta(
-                seconds=_TURN_GRANT_SECONDS
-            )
-
             async def read_project_map_for_role(
                 arguments: dict,
                 *,
@@ -2777,33 +2885,17 @@ class AgentGateway:
             ) -> dict:
                 """Read one bounded map view; tool arguments exit through the existing store queries."""
                 RuntimeRolePolicy.require(role, "read_project_map")
-                mode = str(arguments.get("mode", "overview"))
-                limit = max(1, min(int(arguments.get("limit", 50)), 200))
-                if mode == "overview":
-                    return store.overview()
-                if mode == "node":
-                    return store.get_node(str(arguments.get("node_id", "")))
-                if mode == "children":
-                    return store.children(
-                        parent_id=arguments.get("parent_id"),
-                        cursor=arguments.get("cursor"),
-                        limit=limit,
-                    )
-                if mode == "subgraph":
-                    depth = max(0, min(int(arguments.get("depth", 1)), 5))
-                    return store.subgraph(str(arguments.get("node_id", "")), depth=depth, limit=limit)
-                if mode == "search":
-                    return store.search(
-                        str(arguments.get("query", "")),
-                        cursor=arguments.get("cursor"),
-                        limit=limit,
-                    )
-                if mode == "execution":
-                    wait_id = str(arguments.get("wait_id", "")).strip()
-                    if not wait_id:
-                        raise ValueError("wait_id is required")
-                    return store.read_execution(wait_id)
-                raise ValueError("Unsupported project map read mode")
+                return store.read_map_layer(
+                    layer=str(arguments.get("layer", "")),
+                    mode=str(arguments.get("mode", "overview")),
+                    node_id=arguments.get("node_id"),
+                    wait_id=arguments.get("wait_id"),
+                    parent_id=arguments.get("parent_id"),
+                    query=arguments.get("query"),
+                    cursor=arguments.get("cursor"),
+                    limit=int(arguments.get("limit", 50)),
+                    depth=int(arguments.get("depth", 1)),
+                )
 
             async def read_project_map(arguments: dict) -> dict:
                 return await read_project_map_for_role(
@@ -2847,9 +2939,40 @@ class AgentGateway:
             async def dispatch_child_agent(arguments: dict) -> dict:
                 RuntimeRolePolicy.require(session.role, "dispatch_child_agent")
                 requested_node_id = str(arguments.get("node_id", "")).strip()
-                target_role = str(arguments.get("target_role", "mapping"))
+                target_role = str(arguments["target_role"])
                 if parent_handle is None:
                     raise RuntimeError("runtime_parent_required")
+                child_node = store.get_node(requested_node_id)
+                child_boundary_started = time.perf_counter()
+                child_candidate_id: str | None = None
+                child_boundary: _ChildExecutionBoundary | None = None
+                if target_role == "executing":
+                    try:
+                        child_candidate_id = (
+                            CandidateExecutionService.candidate_id_from_execution_spec(
+                                child_node.get("execution_spec"),
+                                expected_node_id=requested_node_id,
+                            )
+                        )
+                        child_boundary = _prepare_child_execution_boundary(
+                            store=store,
+                            project_path=session.project_path,
+                            run_id=f"dispatch-{turn_id}",
+                            node=child_node,
+                            candidate_id=child_candidate_id,
+                            container_backends=self._container_backend_registry,
+                        )
+                    except Exception as exc:
+                        error_code = _execution_spec_error_code(exc)
+                        raise ConflictError(
+                            resource="child_attempt",
+                            message="Execution node has no valid materialized candidate",
+                            error_code=error_code,
+                            details={
+                                "node_id": requested_node_id,
+                                "reason": error_code,
+                            },
+                        ) from exc
                 attempt = store.dispatch_child_agent(
                     requested_node_id,
                     target_role=target_role,
@@ -2857,7 +2980,7 @@ class AgentGateway:
                     owner_session_id=session_id,
                     dispatch_parameters={
                         **dict(arguments),
-                        "candidate_id": candidate_id,
+                        "candidate_id": child_candidate_id,
                     },
                 )
                 attempt_id = str(attempt["attempt_id"])
@@ -2872,88 +2995,55 @@ class AgentGateway:
 
                 generation = int(attempt["generation"])
                 child_agent_id = f"child-{attempt_id}"
-                child_node = store.get_node(str(attempt["node_id"]))
                 child_tool_names = RuntimeRolePolicy.allowed_tool_names(
                     target_role
                 )
                 child_allowed_files: list[str] = []
                 child_readonly_files: list[str] = []
                 child_tests: list[str] = []
-                child_candidate_id: str | None = None
                 child_test_backend: ContainerProjectTestBackend | None = None
                 child_workspace_root = session.project_path
                 child_module_id = str(
                     child_node.get("module_id") or child_node["id"]
                 )
                 child_boundary_fingerprint: str | None = None
-                child_setup_error: dict[str, object] | None = None
                 if target_role == "executing":
-                    child_candidate_id = (
-                        f"cand-{attempt_id.replace('-', '')[:12]}"
+                    if child_boundary is None:
+                        raise RuntimeError("child_execution_boundary_missing")
+                    child_allowed_files = list(child_boundary.allowed_files)
+                    child_readonly_files = list(child_boundary.readonly_files)
+                    child_tests = list(child_boundary.tests)
+                    child_test_backend = child_boundary.test_backend
+                    child_workspace_root = str(
+                        child_boundary.setup.workspace.project_dir
                     )
-                    try:
-                        child_boundary = _prepare_child_execution_boundary(
-                            store=store,
-                            project_path=session.project_path,
-                            run_id=attempt_id,
-                            node=child_node,
-                            candidate_id=child_candidate_id,
-                            container_backends=self._container_backend_registry,
-                        )
-                    except Exception as exc:
-                        api_error = getattr(exc, "api_error", None)
-                        child_setup_error = {
-                            "error_code": str(
-                                getattr(api_error, "code", type(exc).__name__)
-                            ),
-                            "message": str(exc),
-                        }
-                        error_detail = getattr(api_error, "details", None)
-                        if error_detail:
-                            child_setup_error["detail"] = dict(error_detail)
-                        facade.error_event(
-                            "runtime_child.candidate_setup",
-                            "failed",
-                            trace_id=runtime_trace_id,
-                            project_id=session.project_id,
-                            session_id=session_id,
-                            agent_id=child_agent_id,
-                            generation=generation,
-                            error_code=str(child_setup_error["error_code"]),
-                            detail={
-                                "attempt_id": attempt_id,
-                                "node_id": child_node["id"],
-                                "candidate_id": child_candidate_id,
-                            },
-                        )
-                    else:
-                        child_allowed_files = list(child_boundary.allowed_files)
-                        child_readonly_files = list(child_boundary.readonly_files)
-                        child_tests = list(child_boundary.tests)
-                        child_test_backend = child_boundary.test_backend
-                        child_workspace_root = str(
-                            child_boundary.setup.workspace.project_dir
-                        )
-                        child_module_id = child_boundary.setup.module_id
-                        child_boundary_fingerprint = (
-                            child_boundary.setup.boundary_fingerprint
-                        )
-                        facade.info_event(
-                            "candidate_created",
-                            "completed",
-                            trace_id=runtime_trace_id,
-                            project_id=session.project_id,
-                            session_id=session_id,
-                            agent_id=child_agent_id,
-                            generation=generation,
-                            detail={
-                                "attempt_id": attempt_id,
-                                "node_id": child_node["id"],
-                                "candidate_id": child_candidate_id,
-                                "module_id": child_module_id,
-                                "base_map_seq": child_boundary.base_map_seq,
-                            },
-                        )
+                    child_module_id = child_boundary.setup.module_id
+                    child_boundary_fingerprint = (
+                        child_boundary.setup.boundary_fingerprint
+                    )
+                    facade.info_event(
+                        "candidate_execution_spec.reused",
+                        "completed",
+                        trace_id=runtime_trace_id,
+                        project_id=session.project_id,
+                        session_id=session_id,
+                        agent_id=child_agent_id,
+                        generation=generation,
+                        duration_ms=max(
+                            0,
+                            int((time.perf_counter() - child_boundary_started) * 1000),
+                        ),
+                        detail={
+                            "attempt_id": attempt_id,
+                            "node_id": child_node["id"],
+                            "candidate_id": child_candidate_id,
+                            "boundary_fingerprint": child_boundary.setup.boundary_fingerprint,
+                            "image_digest": child_boundary.setup.request.image_version,
+                            "result": "reused",
+                            "module_id": child_module_id,
+                            "base_map_seq": child_boundary.base_map_seq,
+                        },
+                    )
                 child_grant = self._authorization_service.derive(
                     parent_handle.grant,
                     identity=AgentIdentity(
@@ -2978,7 +3068,7 @@ class AgentGateway:
                     ),
                     skill_grants=(),
                     budget_grant=BudgetGrant(),
-                    expires_at=turn_expires_at,
+                    expires_at=None,
                 )
                 child_authorization_context = RuntimeAuthorizationContext(
                     authorization_service=self._authorization_service,
@@ -3096,22 +3186,19 @@ class AgentGateway:
                             RuntimeState.RUNNING,
                             reason="child_provider_starting",
                         )
-                        if child_setup_error is not None:
-                            result = dict(child_setup_error)
-                        else:
-                            _owner_status, owner_active = await owner_parent_fact()
-                            claimed = store.mark_child_provider_started(
-                                attempt_id,
-                                owner_parent_active=owner_active,
-                            )
-                        if child_setup_error is None and not claimed:
+                        _owner_status, owner_active = await owner_parent_fact()
+                        claimed = store.mark_child_provider_started(
+                            attempt_id,
+                            owner_parent_active=owner_active,
+                        )
+                        if not claimed:
                             persisted_attempt = store.get_child_attempt(attempt_id)
                             status = str(persisted_attempt["status"])
                             result = {
                                 "error_code": "child_provider_start_rejected",
                                 "attempt_id": attempt_id,
                             }
-                        elif child_setup_error is None:
+                        else:
                             child_provider = self._provider_factory.create(
                                 child_context,
                                 tool_registry=child_registry,
@@ -3131,6 +3218,29 @@ class AgentGateway:
                                 },
                             )
                             proposal = await child_provider.generate(child_context)
+                            drain_events = getattr(
+                                child_provider,
+                                "drain_conversation_events",
+                                None,
+                            )
+                            conversation_events = (
+                                ()
+                                if not callable(drain_events)
+                                else tuple(drain_events())
+                            )
+                            async with child_sessions() as history_db:
+                                await ProjectTurnService.persist_agent_conversation_events(
+                                    history_db,
+                                    session_id=session_id,
+                                    agent_id=child_agent_id,
+                                    agent_generation=generation,
+                                    attempt_id=attempt_id,
+                                    final_content=str(proposal.summary),
+                                    conversation_events=conversation_events,
+                                    trace_id=runtime_trace_id,
+                                    message_id=result_message_id,
+                                    facade=facade,
+                                )
                             status = str(proposal.terminal_status)
                             result = {
                                 "proposal": proposal.model_dump(mode="json"),
@@ -3501,9 +3611,10 @@ class AgentGateway:
             provider_names: list[str] = []
             turn_registry: AgentToolRegistry | None = None
             terminal_status = "completed"
+            turn_conversation_events: list[dict[str, Any]] = []
 
             async def generate_reply(provider_content: str) -> str:
-                nonlocal terminal_status
+                nonlocal terminal_status, turn_conversation_events
                 await parent_ready.wait()
                 if turn_registry is None:
                     raise RuntimeError("runtime_turn_registry_required")
@@ -3515,6 +3626,11 @@ class AgentGateway:
                     tool_registry=turn_registry,
                 )
                 provider_names.append(provider.name)
+                if execution_attempt_id is not None:
+                    store.mark_child_provider_started(
+                        execution_attempt_id,
+                        owner_parent_active=True,
+                    )
                 provider_started = await ProjectTurnService.mark_provider_started(
                     db,
                     turn_id,
@@ -3525,6 +3641,22 @@ class AgentGateway:
                 # the independently-owned result session never shares that scope.
                 await db.rollback()
                 proposal = await provider.generate(provider_context)
+                drain_events = getattr(provider, "drain_conversation_events", None)
+                turn_conversation_events = (
+                    list(drain_events())
+                    if callable(drain_events)
+                    else []
+                )
+                facade.info_event(
+                    "turn.conversation_events_collected",
+                    "completed",
+                    trace_id=runtime_trace_id,
+                    session_id=session_id,
+                    detail={
+                        "provider": provider.name,
+                        "event_count": len(turn_conversation_events),
+                    },
+                )
                 terminal_status = proposal.terminal_status
                 facade.info_event(
                     "agent_terminal_decision",
@@ -3584,7 +3716,7 @@ class AgentGateway:
                 ),
                 skill_grants=(),
                 budget_grant=BudgetGrant(),
-                expires_at=turn_expires_at,
+                expires_at=None,
             )
             turn_error: BaseException | None = None
             child_cleanup_error: BaseException | None = None
@@ -3727,7 +3859,11 @@ class AgentGateway:
                 raise turn_error
             if child_cleanup_error is not None:
                 raise child_cleanup_error
-            if candidate_setup is not None and execution_node is not None:
+            if (
+                candidate_setup is not None
+                and execution_node is not None
+                and terminal_status == "completed"
+            ):
                 workflow = ModificationWorkflow(store)
                 current = workflow.current(execution_node["id"])
                 if (
@@ -3772,6 +3908,19 @@ class AgentGateway:
                             ),
                         },
                     )
+            elif candidate_setup is not None and execution_node is not None:
+                facade.info_event(
+                    "candidate_submission_skipped",
+                    "skipped",
+                    session_id=session_id,
+                    error_code="candidate_terminal_not_completed",
+                    detail={
+                        "project_id": session.project_id,
+                        "node_id": execution_node["id"],
+                        "candidate_id": candidate_setup.candidate_id,
+                        "terminal_status": terminal_status,
+                    },
+                )
             if prepared_result is None:
                 raise RuntimeError("runtime_turn_prepared_result_missing")
             assistant, completed_turn = await ProjectTurnService.persist_terminal_result(
@@ -3779,8 +3928,20 @@ class AgentGateway:
                 turn_id,
                 content=prepared_result.content,
                 target_status=terminal_status,
+                conversation_events=turn_conversation_events,
             )
             self._publish_turn(completed_turn)
+            if execution_attempt_id is not None:
+                store.persist_child_result(
+                    execution_attempt_id,
+                    result_message_id=f"turn:{turn_id}",
+                    status=terminal_status,
+                    result={
+                        "candidate_id": candidate_id,
+                        "terminal_status": terminal_status,
+                        "turn_id": turn_id,
+                    },
+                )
             facade.info_event(
                 "runtime_parent.input_handled",
                 "completed",
@@ -3826,6 +3987,26 @@ class AgentGateway:
             )
             return assistant, terminal_status
         except Exception as exc:
+            if execution_attempt_id is not None:
+                try:
+                    store.persist_child_result(
+                        execution_attempt_id,
+                        result_message_id=f"turn:{turn_id}",
+                        status="failed",
+                        result={
+                            "error_code": type(exc).__name__,
+                            "turn_id": turn_id,
+                        },
+                    )
+                except Exception as result_exc:
+                    facade.error_event(
+                        "runtime_execution.attempt_finalize",
+                        "failed",
+                        trace_id=runtime_trace_id,
+                        session_id=session_id,
+                        error_code=type(result_exc).__name__,
+                        detail={"attempt_id": execution_attempt_id},
+                    )
             facade.info_event(
                 "project_agent_turn",
                 "failed",

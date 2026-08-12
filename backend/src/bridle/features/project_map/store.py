@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from bridle.agent.container.candidate_service import CandidateExecutionService
 from bridle.api.errors import ConflictError, NotFoundError, ValidationError
 from bridle.features.project_map.boundary_service import BoundaryService
 from bridle.features.project_map.indexer.blind_spot_detector import BlindSpotDetector
@@ -238,6 +239,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_child_attempts_node_generation
 CREATE UNIQUE INDEX IF NOT EXISTS ux_child_attempts_node_active
     ON child_attempts(node_id)
     WHERE status NOT IN ('completed', 'blocked', 'failed', 'interrupted', 'cancelled');
+CREATE INDEX IF NOT EXISTS ix_child_attempts_owner_status_generation
+    ON child_attempts(owner_session_id, status, generation);
 CREATE TABLE IF NOT EXISTS child_attempt_results (
     attempt_id TEXT PRIMARY KEY,
     result_message_id TEXT NOT NULL UNIQUE,
@@ -1310,11 +1313,16 @@ class ProjectPlanStore:
                         "blind_spots": len(blind_rows),
                     }
                 )
+            legacy_cleanup = {"objections": 0, "annotations": 0}
             with self._connect() as connection:
                 self._set_map_status(
                     connection,
                     "scanning_structure",
                     reason="deterministic_scan_started",
+                )
+                legacy_cleanup = self._supersede_pending_semantic_scan_arbitration(
+                    connection,
+                    reason="replaced_by_explicit_ai_blind_spot_classification",
                 )
                 self._replace_code_map(connection, entities, index.relations + scip.relations)
                 self._replace_scip_data(connection, scip)
@@ -1334,6 +1342,14 @@ class ProjectPlanStore:
                 self._set_metadata(connection, "semantic_scan_routed", "0")
                 self._set_metadata(connection, "semantic_scan_deferred", "0")
                 self._set_metadata(connection, "semantic_scan_remaining", "0")
+            self._log(
+                "project_map_arbitration_cleanup",
+                "completed",
+                detail={
+                    "reason": "replaced_by_explicit_ai_blind_spot_classification",
+                    **legacy_cleanup,
+                },
+            )
             self._raise_if_scan_cancelled(cancel_requested)
             result = {
                 "scan_status": "structure_ready",
@@ -1369,6 +1385,53 @@ class ProjectPlanStore:
                 "error_code": "structure_scan_failed",
                 **self.readiness("failed"),
             }
+
+    def _supersede_pending_semantic_scan_arbitration(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        reason: str,
+    ) -> dict[str, int]:
+        """Retain legacy review history while removing it from the pending queue."""
+        rows = connection.execute(
+            "SELECT mo.id, sa.id AS annotation_id "
+            "FROM map_objections mo "
+            "JOIN semantic_annotations sa ON sa.id = mo.annotation_id "
+            "WHERE mo.status = 'pending' AND sa.status = 'pending' "
+            "AND sa.model = 'semantic_scan'"
+        ).fetchall()
+        if not rows:
+            return {"objections": 0, "annotations": 0}
+        objection_ids = [str(row["id"]) for row in rows]
+        annotation_ids = [str(row["annotation_id"]) for row in rows]
+        objection_placeholders = ",".join("?" for _ in objection_ids)
+        annotation_placeholders = ",".join("?" for _ in annotation_ids)
+        connection.execute(
+            f"UPDATE map_objections SET status = 'superseded', "
+            f"resolved_at = CURRENT_TIMESTAMP WHERE id IN ({objection_placeholders})",
+            objection_ids,
+        )
+        connection.execute(
+            f"UPDATE semantic_annotations SET status = 'stale' "
+            f"WHERE id IN ({annotation_placeholders})",
+            annotation_ids,
+        )
+        cleanup_id = "arbitration-cleanup-" + uuid.uuid4().hex
+        self._record_change(
+            connection,
+            "map_arbitration_cleanup",
+            cleanup_id,
+            "supersede",
+            {
+                "reason": reason,
+                "objection_count": len(objection_ids),
+                "annotation_count": len(annotation_ids),
+            },
+        )
+        return {
+            "objections": len(objection_ids),
+            "annotations": len(annotation_ids),
+        }
 
     def refresh_code_paths(self, rel_paths: list[str]) -> dict[str, Any]:
         """Refresh changed or deleted paths; rebuilds cross-file edges without full rescan."""
@@ -1519,7 +1582,13 @@ class ProjectPlanStore:
                 self._assert_patch_mutable(connection, patch)
                 changed = self._apply_patch(connection, patch)
                 self._validate_graph(connection)
-            result = {"changed_node_ids": sorted(changed), "change_seq": self._latest_change_seq()}
+            change_seq = self._latest_change_seq()
+            result = {
+                "changed_node_ids": sorted(changed),
+                "change_seq": change_seq,
+                "materialized_execution_node_ids": [],
+                "execution_spec_errors": {},
+            }
             self._log(
                 "project_plan_patch",
                 "completed",
@@ -1767,6 +1836,7 @@ class ProjectPlanStore:
                 duration_ms=self._elapsed_ms(started),
             )
             raise
+
         except Exception as exc:
             remaining = 0
             committed = False
@@ -1803,6 +1873,64 @@ class ProjectPlanStore:
                     duration_ms=self._elapsed_ms(started),
                 )
             raise
+
+    def _prepare_execution_specs(
+        self,
+        node_ids: Iterable[str],
+        *,
+        base_map_seq: int,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+        """Prepare node-owned candidate references without changing database visibility."""
+        prepared: dict[str, dict[str, Any]] = {}
+        errors: dict[str, str] = {}
+        candidate_service = CandidateExecutionService(
+            self.project_root,
+            facade=self._facade,
+        )
+        for node_id in sorted(set(node_ids)):
+            started = time.perf_counter()
+            node = self.get_node(node_id)
+            if node.get("node_type") != "code_change":
+                continue
+            try:
+                snapshot = self.module_execution_snapshot(node_id)
+                if snapshot.get("error_code"):
+                    raise ValueError(str(snapshot["error_code"]))
+                setup = candidate_service.prepare_from_snapshot(
+                    snapshot,
+                    run_id=f"node-{hashlib.sha256(node_id.encode('utf-8')).hexdigest()[:16]}",
+                    base_map_seq=base_map_seq,
+                    readonly_files=self.contract_readonly_paths_for_node(node_id),
+                    network_allowed=False,
+                )
+                spec = CandidateExecutionService.execution_spec(
+                    setup,
+                    materialized_at=datetime.now(UTC).isoformat(),
+                )
+                prepared[node_id] = {
+                    "execution_spec": spec,
+                    "started": started,
+                    "log_detail": {
+                        "candidate_id": setup.candidate_id,
+                        "boundary_fingerprint": setup.boundary_fingerprint,
+                        "image_digest": spec["image_digest"],
+                        "result": "ready",
+                        "module_id": setup.module_id,
+                        "read_count": len(setup.request.read_set),
+                        "write_count": len(setup.request.write_set),
+                    },
+                }
+            except Exception as exc:
+                error_code = str(getattr(exc, "error_code", type(exc).__name__))
+                errors[node_id] = error_code
+                self._log(
+                    "candidate_execution_spec.materialize",
+                    "failed",
+                    node_id=node_id,
+                    detail={"error_code": error_code},
+                    duration_ms=self._elapsed_ms(started),
+                )
+        return prepared, errors
 
     def _try_acquire_semantic_scan_lock(self) -> bool:
         """Atomically claim pending semantic scan work; only one caller succeeds."""
@@ -2235,6 +2363,103 @@ class ProjectPlanStore:
                 "change_seq": self._latest_change_seq(connection),
             }
 
+    def read_map_layer(
+        self,
+        *,
+        layer: str,
+        mode: str = "overview",
+        node_id: str | None = None,
+        wait_id: str | None = None,
+        parent_id: str | None = None,
+        query: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+        depth: int = 1,
+    ) -> dict[str, Any]:
+        """Read one explicit map layer; validated bounded input returns only that layer."""
+        if layer not in {"plan", "semantic", "code"}:
+            raise ValidationError(
+                resource="project_map_query",
+                message="layer must be plan, semantic, or code",
+            )
+        if layer != "plan" and mode in {"children", "subgraph", "execution"}:
+            raise ValidationError(
+                resource="project_map_query",
+                message="children, subgraph, and execution modes require the plan layer",
+            )
+
+        page_limit = self._bounded_limit(limit)
+        if layer == "plan":
+            if mode == "overview":
+                result: Any = self.overview()
+                result.pop("code_entity_count", None)
+            elif mode == "node":
+                result = self.get_node(str(node_id or ""))
+            elif mode == "children":
+                result = self.children(parent_id=parent_id, cursor=cursor, limit=page_limit)
+            elif mode == "subgraph":
+                result = self.subgraph(
+                    str(node_id or ""),
+                    depth=max(0, min(int(depth), 5)),
+                    limit=page_limit,
+                )
+            elif mode == "search":
+                result = self.search(str(query or ""), cursor=cursor, limit=page_limit)
+            elif mode == "execution":
+                result = self.read_execution(str(wait_id or "").strip())
+            else:
+                raise ValidationError(
+                    resource="project_map_query",
+                    message="Unsupported project map read mode",
+                )
+        elif layer == "code":
+            if mode == "overview":
+                result = {
+                    "code_entity_count": self._count("code_entities"),
+                    **self.list_code_entities(cursor=cursor, limit=page_limit),
+                }
+            elif mode == "node":
+                result = self.get_code_entity(str(node_id or ""))
+            elif mode == "search":
+                result = self.search_code_entities(
+                    str(query or ""),
+                    cursor=cursor,
+                    limit=page_limit,
+                )
+            else:
+                raise ValidationError(
+                    resource="project_map_query",
+                    message="Unsupported project map read mode for code layer",
+                )
+        else:
+            if mode == "overview":
+                result = {
+                    "semantic_module_count": self._active_semantic_module_count(),
+                    "semantic_edge_count": self._active_semantic_edge_count(),
+                    "semantic_annotation_count": self._count("semantic_annotations"),
+                    **self.list_semantic_nodes(cursor=cursor, limit=page_limit),
+                }
+            elif mode == "node":
+                result = self.get_semantic_node(
+                    str(node_id or ""),
+                    cursor=cursor,
+                    limit=page_limit,
+                )
+            elif mode == "search":
+                result = self.list_semantic_nodes(
+                    query=str(query or ""),
+                    cursor=cursor,
+                    limit=page_limit,
+                )
+            else:
+                raise ValidationError(
+                    resource="project_map_query",
+                    message="Unsupported project map read mode for semantic layer",
+                )
+
+        payload = result if isinstance(result, dict) else {"result": result}
+        return {"layer": layer, "mode": mode, **payload}
+
     def children(
         self,
         *,
@@ -2359,6 +2584,53 @@ class ProjectPlanStore:
             "has_more": next_cursor is not None,
         }
 
+    def get_code_entity(self, entity_id: str) -> dict[str, Any]:
+        """Read one static-analysis code entity by stable ID."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM code_entities WHERE id = ?",
+                (entity_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(resource="code_entity", details={"entity_id": entity_id})
+        return self._code_entity_from_row(row)
+
+    def search_code_entities(
+        self,
+        query: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Search only static-analysis code entities with a stable bounded cursor."""
+        page_limit = self._bounded_limit(limit)
+        path_cursor, id_cursor = self._decode_path_cursor(cursor)
+        pattern = f"%{query.lower()}%"
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM code_entities "
+                "WHERE (path > ? OR (path = ? AND id > ?)) "
+                "AND (LOWER(id) LIKE ? OR LOWER(path) LIKE ? OR LOWER(kind) LIKE ? "
+                "OR LOWER(name) LIKE ? OR LOWER(payload) LIKE ?) "
+                "ORDER BY path, id LIMIT ?",
+                (
+                    path_cursor,
+                    path_cursor,
+                    id_cursor,
+                    pattern,
+                    pattern,
+                    pattern,
+                    pattern,
+                    pattern,
+                    page_limit + 1,
+                ),
+            ).fetchall()
+        items = [self._code_entity_from_row(row) for row in rows[:page_limit]]
+        next_cursor = None
+        if len(rows) > page_limit and items:
+            next_cursor = self._encode_cursor([items[-1]["path"], items[-1]["id"]])
+        return {"items": items, "next_cursor": next_cursor, "has_more": next_cursor is not None}
+
     def list_code_relations(
         self,
         *,
@@ -2439,19 +2711,195 @@ class ProjectPlanStore:
                 "FROM semantic_annotations WHERE id > ? ORDER BY id LIMIT ?",
                 (id_cursor, page_limit + 1),
             ).fetchall()
-        items = [
-            {
-                "id": str(row[0]),
-                "source_id": str(row[1]),
-                "summary": str(row[2]),
-                "evidence": json.loads(row[3] or "{}"),
-                "model": str(row[4]),
-                "confidence": float(row[5]),
-                "file_hash": str(row[6]),
-                "status": str(row[7]),
-            }
-            for row in rows[:page_limit]
-        ]
+        items = [self._semantic_annotation_from_row(row) for row in rows[:page_limit]]
+        next_cursor = items[-1]["id"] if len(rows) > page_limit and items else None
+        return {"items": items, "next_cursor": next_cursor, "has_more": next_cursor is not None}
+
+    def get_semantic_annotation(self, annotation_id: str) -> dict[str, Any]:
+        """Read one AI semantic annotation by stable ID."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT id, source_id, summary, evidence, model, confidence, file_hash, status "
+                "FROM semantic_annotations WHERE id = ?",
+                (annotation_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                resource="semantic_annotation",
+                details={"annotation_id": annotation_id},
+            )
+        return self._semantic_annotation_from_row(row)
+
+    def list_semantic_nodes(
+        self,
+        *,
+        query: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Page semantic modules, edges, then annotations under one total limit."""
+        page_limit = self._bounded_limit(limit)
+        cursor_values = self._decode_cursor(cursor)
+        if cursor_values:
+            if (
+                len(cursor_values) != 2
+                or cursor_values[0] not in {"module", "edge", "annotation"}
+                or not isinstance(cursor_values[1], str)
+            ):
+                raise ValidationError(resource="cursor", message="Invalid semantic cursor")
+            start_kind, start_id = str(cursor_values[0]), str(cursor_values[1])
+        else:
+            start_kind, start_id = "module", ""
+        pattern = f"%{(query or '').lower()}%"
+        entries: list[tuple[str, sqlite3.Row]] = []
+
+        with self._connect() as connection:
+            if start_kind == "module":
+                module_rows = connection.execute(
+                    "SELECT * FROM module_candidates WHERE status != 'stale' AND id > ? "
+                    "AND (LOWER(id) LIKE ? OR LOWER(module_id) LIKE ? OR LOWER(name) LIKE ? "
+                    "OR LOWER(status) LIKE ? OR LOWER(metrics) LIKE ? OR EXISTS ("
+                    "SELECT 1 FROM semantic_module_members smm "
+                    "WHERE smm.candidate_id = module_candidates.id "
+                    "AND LOWER(smm.entity_id) LIKE ?)) "
+                    "ORDER BY id LIMIT ?",
+                    (
+                        start_id,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        page_limit + 1,
+                    ),
+                ).fetchall()
+                entries.extend(("module", row) for row in module_rows)
+
+            if start_kind != "annotation" and len(entries) <= page_limit:
+                edge_start = start_id if start_kind == "edge" else ""
+                edge_rows = connection.execute(
+                    "SELECT edge.* FROM module_edges edge "
+                    "JOIN module_candidates source ON source.id = edge.source_candidate_id "
+                    "JOIN module_candidates target ON target.id = edge.target_candidate_id "
+                    "WHERE source.status != 'stale' AND target.status != 'stale' "
+                    "AND edge.id > ? AND (LOWER(edge.id) LIKE ? "
+                    "OR LOWER(edge.source_module) LIKE ? OR LOWER(edge.target_module) LIKE ? "
+                    "OR LOWER(edge.kind) LIKE ? OR LOWER(edge.evidence) LIKE ?) "
+                    "ORDER BY edge.id LIMIT ?",
+                    (
+                        edge_start,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        page_limit + 1 - len(entries),
+                    ),
+                ).fetchall()
+                entries.extend(("edge", row) for row in edge_rows)
+
+            if len(entries) <= page_limit:
+                annotation_start = start_id if start_kind == "annotation" else ""
+                annotation_rows = connection.execute(
+                    "SELECT id, source_id, summary, evidence, model, confidence, file_hash, status "
+                    "FROM semantic_annotations WHERE id > ? "
+                    "AND (LOWER(id) LIKE ? OR LOWER(source_id) LIKE ? OR LOWER(summary) LIKE ? "
+                    "OR LOWER(evidence) LIKE ? OR LOWER(status) LIKE ?) "
+                    "ORDER BY id LIMIT ?",
+                    (
+                        annotation_start,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        pattern,
+                        page_limit + 1 - len(entries),
+                    ),
+                ).fetchall()
+                entries.extend(("annotation", row) for row in annotation_rows)
+
+            selected = entries[:page_limit]
+            items: list[dict[str, Any]] = []
+            edges: list[dict[str, Any]] = []
+            for kind, row in selected:
+                if kind == "module":
+                    items.append(self._semantic_module_from_row(connection, row))
+                elif kind == "edge":
+                    edges.append(self._semantic_edge_from_row(row))
+                else:
+                    items.append(
+                        {
+                            "node_type": "annotation",
+                            **self._semantic_annotation_from_row(row),
+                        }
+                    )
+
+        next_cursor = None
+        if len(entries) > page_limit and selected:
+            last_kind, last_row = selected[-1]
+            next_cursor = self._encode_cursor([last_kind, last_row["id"]])
+        return {
+            "items": items,
+            "edges": edges,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
+        }
+
+    def get_semantic_node(
+        self,
+        node_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Read one semantic module or supplemental annotation by its stable ID."""
+        with self._connect() as connection:
+            module_row = connection.execute(
+                "SELECT * FROM module_candidates WHERE status != 'stale' AND id = ?",
+                (node_id,),
+            ).fetchone()
+            if module_row is not None:
+                item = self._semantic_module_from_row(connection, module_row)
+                details = self._semantic_module_details(
+                    connection,
+                    node_id,
+                    cursor=cursor,
+                    limit=limit,
+                )
+                return {**item, **details}
+        annotation = self.get_semantic_annotation(node_id)
+        return {"node_type": "annotation", **annotation}
+
+    def search_semantic_annotations(
+        self,
+        query: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Search only AI semantic annotations with a stable bounded cursor."""
+        page_limit = self._bounded_limit(limit)
+        id_cursor = cursor or ""
+        pattern = f"%{query.lower()}%"
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, source_id, summary, evidence, model, confidence, file_hash, status "
+                "FROM semantic_annotations WHERE id > ? "
+                "AND (LOWER(id) LIKE ? OR LOWER(source_id) LIKE ? OR LOWER(summary) LIKE ? "
+                "OR LOWER(evidence) LIKE ? OR LOWER(status) LIKE ?) "
+                "ORDER BY id LIMIT ?",
+                (
+                    id_cursor,
+                    pattern,
+                    pattern,
+                    pattern,
+                    pattern,
+                    pattern,
+                    page_limit + 1,
+                ),
+            ).fetchall()
+        items = [self._semantic_annotation_from_row(row) for row in rows[:page_limit]]
         next_cursor = items[-1]["id"] if len(rows) > page_limit and items else None
         return {"items": items, "next_cursor": next_cursor, "has_more": next_cursor is not None}
 
@@ -3444,13 +3892,19 @@ class ProjectPlanStore:
 
     def _collect_blind_spots(self, rel_paths: list[str], nontest_files: set[str]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
+        python_package_roots = BlindSpotDetector.python_package_roots(nontest_files)
         for rel_path in rel_paths:
             if rel_path not in nontest_files:
                 continue
             target = self.project_root.joinpath(*rel_path.split("/"))
             if not target.is_file():
                 continue
-            result = self._blind_spots.scan_file(target, rel_path, nontest_files=nontest_files)
+            result = self._blind_spots.scan_file(
+                target,
+                rel_path,
+                nontest_files=nontest_files,
+                python_package_roots=python_package_roots,
+            )
             for spot in result.spots:
                 row = BlindSpotDetector.to_row(spot)
                 rows.append(row)
@@ -3664,6 +4118,8 @@ class ProjectPlanStore:
         file_path: str,
         summary: str,
         evidence: dict[str, Any],
+        model: str = "semantic_scan",
+        confidence: float = 0.35,
     ) -> None:
         """Atomically route one blind spot into a pending annotation and arbitration item."""
         file_hash = self._file_content_hash(file_path)
@@ -3678,8 +4134,8 @@ class ProjectPlanStore:
                 source_id,
                 summary,
                 json.dumps(evidence, ensure_ascii=False),
-                "semantic_scan",
-                0.35,
+                model,
+                confidence,
                 file_hash,
                 "pending",
             ),
@@ -3693,20 +4149,22 @@ class ProjectPlanStore:
                 "semantic_annotation",
                 json.dumps([source_id], ensure_ascii=False),
                 json.dumps(evidence, ensure_ascii=False),
-                json.dumps({"summary": summary, "confidence": 0.35}, ensure_ascii=False),
+                json.dumps({"summary": summary, "confidence": confidence}, ensure_ascii=False),
                 annotation_id,
             ),
         )
-        connection.execute(
-            "UPDATE map_blind_spots SET status = 'routed' WHERE id = ?",
+        cursor = connection.execute(
+            "UPDATE map_blind_spots SET status = 'routed' WHERE id = ? AND status = 'open'",
             (spot_id,),
         )
+        if cursor.rowcount != 1:
+            raise ValueError(f"semantic blind spot review routing lost atomicity: {spot_id}")
         self._record_change(
             connection,
             "semantic_annotation",
             annotation_id,
             "record",
-            {"source_id": source_id, "model": "semantic_scan", "status": "pending"},
+            {"source_id": source_id, "model": model, "status": "pending"},
         )
         self._record_change(
             connection,
@@ -3985,6 +4443,9 @@ class ProjectPlanStore:
         started = time.perf_counter()
         groups = list(proposal.get("module_groups") or [])
         inferences = [dict(item) for item in proposal.get("inferences") or []]
+        blind_spot_decisions = [
+            dict(item) for item in proposal.get("blind_spot_decisions") or []
+        ]
         expected_spot_owners = {
             str(spot_id): str(owner_id)
             for spot_id, owner_id in (expected_blind_spot_owners or {}).items()
@@ -3998,6 +4459,7 @@ class ProjectPlanStore:
                 "expected_entity_count": len(expected_entity_ids),
                 "group_count": len(groups),
                 "inference_count": len(inferences),
+                "blind_spot_decision_count": len(blind_spot_decisions),
             },
         )
         try:
@@ -4024,7 +4486,7 @@ class ProjectPlanStore:
                 )
                 if duplicate_modules:
                     raise ValueError(f"duplicate semantic module IDs: {duplicate_modules}")
-                for item in [*groups, *inferences]:
+                for item in [*groups, *inferences, *blind_spot_decisions]:
                     evidence_ids = {str(value) for value in item.get("evidence_entity_ids", [])}
                     invalid_evidence = evidence_ids - actual_ids
                     if invalid_evidence:
@@ -4092,6 +4554,51 @@ class ProjectPlanStore:
                             f"{spot_id} expected {spot_path}, received {source_path}"
                         )
                     resolved_spot_ids.add(spot_id)
+
+                decision_ids = [
+                    str(decision["blind_spot_id"])
+                    for decision in blind_spot_decisions
+                ]
+                duplicate_decisions = sorted(
+                    spot_id for spot_id in set(decision_ids) if decision_ids.count(spot_id) > 1
+                )
+                if duplicate_decisions:
+                    raise ValueError(
+                        f"duplicate semantic blind spot decisions: {duplicate_decisions}"
+                    )
+                decision_id_set = set(decision_ids)
+                overlap = resolved_spot_ids & decision_id_set
+                classified_spot_ids = resolved_spot_ids | decision_id_set
+                expected_spot_ids = set(expected_spot_owners)
+                missing_spot_ids = expected_spot_ids - classified_spot_ids
+                unexpected_spot_ids = classified_spot_ids - expected_spot_ids
+                if overlap or missing_spot_ids or unexpected_spot_ids:
+                    detail = {
+                        "missing_ids": sorted(missing_spot_ids),
+                        "duplicate_ids": sorted(overlap),
+                        "unexpected_ids": sorted(unexpected_spot_ids),
+                    }
+                    raise ValueError(
+                        "semantic blind spot classification coverage mismatch: "
+                        f"{json.dumps(detail)}"
+                    )
+                for decision in blind_spot_decisions:
+                    spot_id = str(decision["blind_spot_id"])
+                    owner_id = expected_spot_owners[spot_id]
+                    evidence_ids = {
+                        str(value) for value in decision.get("evidence_entity_ids", [])
+                    }
+                    if owner_id not in evidence_ids:
+                        raise ValueError(
+                            "semantic blind spot owner must be evidence: "
+                            f"{spot_id} expected {owner_id}"
+                        )
+                    spot_row = connection.execute(
+                        "SELECT file_path, status FROM map_blind_spots WHERE id = ?",
+                        (spot_id,),
+                    ).fetchone()
+                    if spot_row is None or str(spot_row["status"]) != "open":
+                        raise ValueError(f"semantic blind spot is not open: {spot_id}")
                 if normalized_spot_ids:
                     self._log(
                         "semantic_ai_map_source_normalized",
@@ -4300,11 +4807,75 @@ class ProjectPlanStore:
                                 f"{inference['blind_spot_id']}"
                             )
 
+                dismissed_blind_spots = 0
+                human_review_blind_spots = 0
+                for decision in blind_spot_decisions:
+                    spot_id = str(decision["blind_spot_id"])
+                    disposition = str(decision["disposition"])
+                    owner_id = expected_spot_owners[spot_id]
+                    if disposition == "not_map_relevant":
+                        cursor = connection.execute(
+                            "UPDATE map_blind_spots "
+                            "SET status = 'dismissed', resolved_at = CURRENT_TIMESTAMP "
+                            "WHERE id = ? AND status = 'open'",
+                            (spot_id,),
+                        )
+                        if cursor.rowcount != 1:
+                            raise ValueError(
+                                "semantic blind spot dismissal lost atomicity: " f"{spot_id}"
+                            )
+                        dismissed_blind_spots += 1
+                        self._record_change(
+                            connection,
+                            "map_blind_spot",
+                            spot_id,
+                            "dismiss",
+                            {
+                                "disposition": disposition,
+                                "reason": str(decision["reason"]),
+                                "model": model,
+                                "confidence": float(decision["confidence"]),
+                                "evidence_entity_ids": list(
+                                    decision["evidence_entity_ids"]
+                                ),
+                                "correlation_id": correlation_id,
+                                "job_id": job_id,
+                            },
+                        )
+                        continue
+                    source_path = (
+                        str(entity_by_id[owner_id]["path"])
+                        .replace("\\", "/")
+                        .split("::", 1)[0]
+                    )
+                    review_evidence = {
+                        "source": "ai",
+                        "blind_spot_id": spot_id,
+                        "disposition": disposition,
+                        "evidence_entity_ids": list(decision["evidence_entity_ids"]),
+                        "correlation_id": correlation_id,
+                        "job_id": job_id,
+                    }
+                    self._route_blind_spot_to_review(
+                        connection,
+                        spot_id=spot_id,
+                        source_id=owner_id,
+                        file_path=source_path,
+                        summary=str(decision["reason"]),
+                        evidence=review_evidence,
+                        model=model,
+                        confidence=float(decision["confidence"]),
+                    )
+                    human_review_blind_spots += 1
+
                 result_payload = {
                     "module_candidates": len(groups),
                     "inferences": len(inferences),
                     "expected_entity_count": len(coverage.expected_ids),
                     "covered_entity_count": len(coverage.covered_ids),
+                    "resolved_blind_spots": len(resolved_spot_ids),
+                    "dismissed_blind_spots": dismissed_blind_spots,
+                    "human_review_blind_spots": human_review_blind_spots,
                 }
                 connection.execute(
                     "UPDATE semantic_map_runs SET status = 'ready', payload = ?, completed_at = CURRENT_TIMESTAMP "
@@ -4548,6 +5119,7 @@ class ProjectPlanStore:
                     message="Test contract content hash does not match its version",
                     details={"node_id": node_id, "contract_version": contract_version},
                 )
+            prepared: dict[str, dict[str, Any]] = {}
             with self._connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 existing = connection.execute(
@@ -4570,53 +5142,133 @@ class ProjectPlanStore:
                             error_code="test_contract_version_invalidated",
                             details={"node_id": node_id, "contract_version": contract_version},
                         )
+                    node_row = connection.execute(
+                        "SELECT payload FROM plan_nodes WHERE id = ? AND archived = 0",
+                        (node_id,),
+                    ).fetchone()
+                    if node_row is None:
+                        raise ConflictError(
+                            resource="test_contract",
+                            message="Execution node disappeared during contract replay",
+                            error_code="execution_spec_node_missing",
+                            details={"node_id": node_id},
+                        )
+                    node_payload = json.loads(str(node_row["payload"]))
+                    if node_payload.get("execution_spec_status") != "ready":
+                        raise ConflictError(
+                            resource="test_contract",
+                            message="Frozen test contract has no ready execution specification",
+                            error_code="execution_spec_not_ready",
+                            details={"node_id": node_id},
+                        )
+                    try:
+                        CandidateExecutionService.candidate_id_from_execution_spec(
+                            node_payload.get("execution_spec"),
+                            expected_node_id=node_id,
+                        )
+                    except ValueError as exc:
+                        reason = str(exc)
+                        raise ConflictError(
+                            resource="test_contract",
+                            message="Frozen test contract execution specification is invalid",
+                            error_code=(
+                                reason
+                                if reason.startswith("execution_spec_")
+                                else "execution_spec_invalid"
+                            ),
+                            details={"node_id": node_id, "reason": reason},
+                        ) from exc
                     result = {
                         "node_id": node_id,
                         "contract_version": contract_version,
                         "state": "frozen",
                         "applied": False,
                     }
-                    self._log(
-                        "test_contract_freeze",
-                        "reused",
-                        node_id=node_id,
-                        duration_ms=self._elapsed_ms(started),
-                        detail=result,
+                else:
+                    active = connection.execute(
+                        "SELECT contract_version FROM test_contracts "
+                        "WHERE node_id = ? AND state = 'frozen'",
+                        (node_id,),
+                    ).fetchone()
+                    if active is not None:
+                        raise ConflictError(
+                            resource="test_contract",
+                            message="Another frozen test contract must be invalidated first",
+                            error_code="test_contract_active_conflict",
+                            details={
+                                "node_id": node_id,
+                                "contract_version": str(active["contract_version"]),
+                            },
+                        )
+                    prepared, preparation_errors = self._prepare_execution_specs(
+                        {node_id},
+                        base_map_seq=int(snapshot["map_seq"]),
                     )
-                    return result
-                active = connection.execute(
-                    "SELECT contract_version FROM test_contracts "
-                    "WHERE node_id = ? AND state = 'frozen'",
-                    (node_id,),
-                ).fetchone()
-                if active is not None:
-                    raise ConflictError(
-                        resource="test_contract",
-                        message="Another frozen test contract must be invalidated first",
-                        error_code="test_contract_active_conflict",
-                        details={
-                            "node_id": node_id,
-                            "contract_version": str(active["contract_version"]),
-                        },
+                    if preparation_errors:
+                        reason = str(
+                            preparation_errors.get(node_id) or "execution_spec_invalid"
+                        )
+                        raise ConflictError(
+                            resource="test_contract",
+                            message="Test contract could not prepare its execution boundary",
+                            error_code=(
+                                reason
+                                if reason.startswith(
+                                    ("candidate_", "module_", "execution_spec_")
+                                )
+                                else "execution_spec_materialization_failed"
+                            ),
+                            details={"node_id": node_id, "reason": reason},
+                        )
+                    connection.execute(
+                        "INSERT INTO test_contracts"
+                        "(node_id, contract_version, snapshot, state) VALUES (?, ?, ?, 'frozen')",
+                        (node_id, contract_version, serialized),
                     )
-                connection.execute(
-                    "INSERT INTO test_contracts"
-                    "(node_id, contract_version, snapshot, state) VALUES (?, ?, ?, 'frozen')",
-                    (node_id, contract_version, serialized),
+                    self._record_change(
+                        connection,
+                        "test_contract",
+                        f"{node_id}:{contract_version}",
+                        "freeze",
+                        {"node_id": node_id, "contract_version": contract_version},
+                    )
+                    result = {
+                        "node_id": node_id,
+                        "contract_version": contract_version,
+                        "state": "frozen",
+                        "applied": True,
+                    }
+                    for prepared_node_id, preparation in prepared.items():
+                        cursor = connection.execute(
+                            "UPDATE plan_nodes SET payload = "
+                            "json_remove(json_set(payload, '$.execution_spec', json(?), "
+                            "'$.execution_spec_status', 'ready'), '$.execution_spec_error') "
+                            "WHERE id = ? AND archived = 0",
+                            (
+                                json.dumps(
+                                    preparation["execution_spec"],
+                                    ensure_ascii=False,
+                                ),
+                                prepared_node_id,
+                            ),
+                        )
+                        if cursor.rowcount != 1:
+                            raise ConflictError(
+                                resource="test_contract",
+                                message="Execution node disappeared during contract freeze",
+                                error_code="execution_spec_node_missing",
+                                details={"node_id": prepared_node_id},
+                            )
+            materialized = sorted(prepared)
+            result["materialized_execution_node_ids"] = materialized
+            for prepared_node_id, preparation in prepared.items():
+                self._log(
+                    "candidate_execution_spec.materialize",
+                    "completed",
+                    node_id=prepared_node_id,
+                    detail=preparation["log_detail"],
+                    duration_ms=self._elapsed_ms(float(preparation["started"])),
                 )
-                self._record_change(
-                    connection,
-                    "test_contract",
-                    f"{node_id}:{contract_version}",
-                    "freeze",
-                    {"node_id": node_id, "contract_version": contract_version},
-                )
-            result = {
-                "node_id": node_id,
-                "contract_version": contract_version,
-                "state": "frozen",
-                "applied": True,
-            }
             self._log(
                 "test_contract_freeze",
                 "completed",
@@ -5603,6 +6255,60 @@ class ProjectPlanStore:
                     )
                 attempt = self._child_attempt_from_row(active)
             else:
+                if target_role == "executing":
+                    node_row = connection.execute(
+                        "SELECT node_type, payload FROM plan_nodes "
+                        "WHERE id = ? AND archived = 0",
+                        (node_id,),
+                    ).fetchone()
+                    if node_row is None:
+                        raise NotFoundError(
+                            resource="plan_node",
+                            details={"node_id": node_id},
+                        )
+                    try:
+                        if str(node_row["node_type"]) == "code_change":
+                            execution_spec = json.loads(node_row["payload"]).get(
+                                "execution_spec"
+                            )
+                            spec_candidate_id = (
+                                CandidateExecutionService.candidate_id_from_execution_spec(
+                                    execution_spec,
+                                    expected_node_id=node_id,
+                                )
+                            )
+                        else:
+                            spec_candidate_id = None
+                    except Exception as exc:
+                        error_code = str(
+                            getattr(exc, "error_code", "") or str(exc)
+                        )
+                        if not error_code.startswith(
+                            ("candidate_", "module_", "execution_spec_")
+                        ):
+                            error_code = "execution_spec_invalid"
+                        raise ConflictError(
+                            resource="child_attempt",
+                            message="Execution node has no valid materialized candidate",
+                            error_code=error_code,
+                            details={
+                                "node_id": node_id,
+                                "reason": error_code,
+                            },
+                        ) from exc
+                    dispatched_candidate_id = str(
+                        (dispatch_parameters or {}).get("candidate_id") or ""
+                    )
+                    if (
+                        spec_candidate_id is not None
+                        and dispatched_candidate_id != spec_candidate_id
+                    ):
+                        raise ConflictError(
+                            resource="child_attempt",
+                            message="Dispatch candidate does not match the plan node",
+                            error_code="execution_spec_candidate_mismatch",
+                            details={"node_id": node_id},
+                        )
                 previous = connection.execute(
                     "SELECT attempt_id, generation FROM child_attempts "
                     "WHERE node_id = ? ORDER BY generation DESC LIMIT 1",
@@ -6494,6 +7200,152 @@ class ProjectPlanStore:
             "module_interface_candidates": interface_count,
         }
 
+    def _semantic_module_from_row(
+        self,
+        connection: sqlite3.Connection,
+        row: sqlite3.Row,
+    ) -> dict[str, Any]:
+        item = self._module_candidate_from_row(row)
+        evidence_row = connection.execute(
+            "SELECT kind FROM semantic_evidence_bundles WHERE id = ?",
+            (item["evidence_id"],),
+        ).fetchone()
+        member_count = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM semantic_module_members WHERE candidate_id = ?",
+                (item["id"],),
+            ).fetchone()[0]
+        )
+        file_count = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM module_candidate_files WHERE candidate_id = ?",
+                (item["id"],),
+            ).fetchone()[0]
+        )
+        edge_count = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM module_edges "
+                "WHERE source_candidate_id = ? OR target_candidate_id = ?",
+                (item["id"], item["id"]),
+            ).fetchone()[0]
+        )
+        item.update(
+            {
+                "node_type": "module",
+                "source": (
+                    "ai" if evidence_row and evidence_row["kind"] == "ai_merge" else "static"
+                ),
+                "member_count": member_count,
+                "file_count": file_count,
+                "edge_count": edge_count,
+            }
+        )
+        return item
+
+    def _semantic_module_details(
+        self,
+        connection: sqlite3.Connection,
+        module_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        page_limit = self._bounded_limit(limit)
+        cursor_values = self._decode_cursor(cursor)
+        if cursor_values:
+            if (
+                len(cursor_values) != 2
+                or cursor_values[0] not in {"member", "file", "edge"}
+                or not isinstance(cursor_values[1], str)
+            ):
+                raise ValidationError(resource="cursor", message="Invalid semantic detail cursor")
+            start_kind, start_id = str(cursor_values[0]), str(cursor_values[1])
+        else:
+            start_kind, start_id = "member", ""
+        entries: list[tuple[str, sqlite3.Row]] = []
+
+        if start_kind == "member":
+            rows = connection.execute(
+                "SELECT entity_id AS id, entity_id, evidence FROM semantic_module_members "
+                "WHERE candidate_id = ? AND entity_id > ? ORDER BY entity_id LIMIT ?",
+                (module_id, start_id, page_limit + 1),
+            ).fetchall()
+            entries.extend(("member", row) for row in rows)
+
+        if start_kind != "edge" and len(entries) <= page_limit:
+            file_start = start_id if start_kind == "file" else ""
+            rows = connection.execute(
+                "SELECT file_path AS id, file_path, role, file_hash, evidence "
+                "FROM module_candidate_files WHERE candidate_id = ? AND file_path > ? "
+                "ORDER BY file_path LIMIT ?",
+                (module_id, file_start, page_limit + 1 - len(entries)),
+            ).fetchall()
+            entries.extend(("file", row) for row in rows)
+
+        if len(entries) <= page_limit:
+            edge_start = start_id if start_kind == "edge" else ""
+            rows = connection.execute(
+                "SELECT edge.* FROM module_edges edge "
+                "JOIN module_candidates source ON source.id = edge.source_candidate_id "
+                "JOIN module_candidates target ON target.id = edge.target_candidate_id "
+                "WHERE source.status != 'stale' AND target.status != 'stale' "
+                "AND (edge.source_candidate_id = ? OR edge.target_candidate_id = ?) "
+                "AND edge.id > ? ORDER BY edge.id LIMIT ?",
+                (module_id, module_id, edge_start, page_limit + 1 - len(entries)),
+            ).fetchall()
+            entries.extend(("edge", row) for row in rows)
+
+        selected = entries[:page_limit]
+        members = [
+            {
+                "entity_id": row["entity_id"],
+                "evidence": json.loads(row["evidence"] or "{}"),
+            }
+            for kind, row in selected
+            if kind == "member"
+        ]
+        files = [
+            {
+                "file_path": row["file_path"],
+                "role": row["role"],
+                "file_hash": row["file_hash"],
+                "evidence": json.loads(row["evidence"] or "{}"),
+            }
+            for kind, row in selected
+            if kind == "file"
+        ]
+        edges = [
+            self._semantic_edge_from_row(row)
+            for kind, row in selected
+            if kind == "edge"
+        ]
+        next_cursor = None
+        if len(entries) > page_limit and selected:
+            last_kind, last_row = selected[-1]
+            next_cursor = self._encode_cursor([last_kind, last_row["id"]])
+        return {
+            "members": members,
+            "member_entity_ids": [member["entity_id"] for member in members],
+            "files": files,
+            "edges": edges,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
+        }
+
+    @staticmethod
+    def _semantic_edge_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "run_id": row["run_id"],
+            "source_candidate_id": row["source_candidate_id"],
+            "target_candidate_id": row["target_candidate_id"],
+            "source_module": row["source_module"],
+            "target_module": row["target_module"],
+            "kind": row["kind"],
+            "weight": float(row["weight"]),
+            "evidence": json.loads(row["evidence"] or "{}"),
+        }
+
     @staticmethod
     def _module_candidate_from_row(row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -7188,6 +8040,37 @@ class ProjectPlanStore:
                 (row["id"],),
             ).fetchall()
         ]
+        execution_row = connection.execute(
+            "SELECT a.attempt_id, a.target_role, a.generation, a.status, "
+            "a.provider_request_state, a.started_at, a.finished_at, "
+            "r.result_status FROM child_attempts AS a "
+            "LEFT JOIN child_attempt_results AS r ON r.attempt_id = a.attempt_id "
+            "WHERE a.node_id = ? ORDER BY "
+            "CASE WHEN status NOT IN "
+            "('completed', 'blocked', 'failed', 'interrupted', 'cancelled') "
+            "THEN 0 ELSE 1 END, generation DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        current_execution = (
+            None
+            if execution_row is None
+            else {
+                "attempt_id": str(execution_row["attempt_id"]),
+                "target_role": str(execution_row["target_role"]),
+                "generation": int(execution_row["generation"]),
+                "status": str(execution_row["status"]),
+                "provider_request_state": str(
+                    execution_row["provider_request_state"]
+                ),
+                "result_status": (
+                    None
+                    if execution_row["result_status"] is None
+                    else str(execution_row["result_status"])
+                ),
+                "started_at": execution_row["started_at"],
+                "finished_at": execution_row["finished_at"],
+            }
+        )
         return {
             **payload,
             "id": row["id"],
@@ -7198,6 +8081,7 @@ class ProjectPlanStore:
             "title": row["title"],
             "goal": row["goal"],
             "depends_on": dependencies,
+            "current_execution": current_execution,
         }
 
     @staticmethod
@@ -7239,6 +8123,20 @@ class ProjectPlanStore:
         }
 
     @staticmethod
+    def _semantic_annotation_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        """Deserialize one semantic annotation row into its public dictionary."""
+        return {
+            "id": str(row["id"]),
+            "source_id": str(row["source_id"]),
+            "summary": str(row["summary"]),
+            "evidence": json.loads(row["evidence"] or "{}"),
+            "model": str(row["model"]),
+            "confidence": float(row["confidence"]),
+            "file_hash": str(row["file_hash"]),
+            "status": str(row["status"]),
+        }
+
+    @staticmethod
     def _record_change(
         connection: sqlite3.Connection,
         entity_type: str,
@@ -7267,10 +8165,34 @@ class ProjectPlanStore:
 
     def _count(self, table: str) -> int:
         """Count a known table; internal table-name input returns its row count."""
-        if table not in {"code_entities", "plan_nodes"}:
+        if table not in {
+            "code_entities",
+            "module_candidates",
+            "plan_nodes",
+            "semantic_annotations",
+        }:
             raise ValueError("Unsupported count table")
         with self._connect() as connection:
             return int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+    def _active_semantic_module_count(self) -> int:
+        with self._connect() as connection:
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM module_candidates WHERE status != 'stale'"
+                ).fetchone()[0]
+            )
+
+    def _active_semantic_edge_count(self) -> int:
+        with self._connect() as connection:
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM module_edges edge "
+                    "JOIN module_candidates source ON source.id = edge.source_candidate_id "
+                    "JOIN module_candidates target ON target.id = edge.target_candidate_id "
+                    "WHERE source.status != 'stale' AND target.status != 'stale'"
+                ).fetchone()[0]
+            )
 
     def _latest_change_seq(self, connection: sqlite3.Connection | None = None) -> int:
         """Read the current event sequence; optional connection input returns an integer watermark."""

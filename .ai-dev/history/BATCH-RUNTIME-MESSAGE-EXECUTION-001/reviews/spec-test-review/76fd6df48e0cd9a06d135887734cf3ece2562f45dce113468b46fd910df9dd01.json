@@ -1,0 +1,588 @@
+{
+  "active_requirement_ids": [
+    "AC-RUNTIME-AGENT-HISTORY-NODE-001",
+    "AC-RUNTIME-EXECUTION-SNAPSHOT-001",
+    "AC-RUNTIME-GRANT-MAILBOX-001",
+    "REQ-RUNTIME-AGENT-HISTORY-NODE-001",
+    "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+    "REQ-RUNTIME-GRANT-MAILBOX-001"
+  ],
+  "author_id": "codex-primary-20260811",
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "created_at": "2026-08-11T12:05:05.074945+00:00",
+  "evidence_snapshot": [
+    {
+      "path": ".ai-dev/history/run-stage/5493f24b6c721940c3d8cd2d0193ac0ff0a185de08bfee54cf73c539401110f8.json",
+      "sha256": "909dedecc0af0cd4b8580ee674defee1c361266106f2e68b6bf7a5d376afe679",
+      "size": 16885
+    },
+    {
+      "path": ".ai-dev/history/run-stage/65f3a12a05dd6937efe8db41f4a4eb46f2d5c29a4726f16f939a6cde990b068a.json",
+      "sha256": "874bb62379765a32cbf2c3ff28b198eae90ee3fcd1c5d15e0ef7ba995ea4ef48",
+      "size": 53702
+    },
+    {
+      "path": ".ai-dev/history/run-stage/99c392f664d4bcbf6acad3c4cac022a1d4bbd196b494e87809da5d96b99b1200.json",
+      "sha256": "617bc9e8ff5953fffe7a14d7825feae267c94869c6a02323530dd410bd7731a1",
+      "size": 17544
+    },
+    {
+      "path": ".ai-dev/project-docs/requirements.json",
+      "sha256": "05b6fb17878fe12fd1c33dcec398299c96ba8bbcabecd7a6365d636ab95ec816",
+      "size": 21569
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/plan.json",
+      "sha256": "ae149b307cfa53c0a2f0998bffdd4eaecbf81468eec59e3000453d5e3014aa6b",
+      "size": 16083
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-RUNTIME-MESSAGE-EXECUTION-001/test-contract.json",
+      "sha256": "5a1a670c9dda8d2fca1255303b841b4ba89105f26f917d49718294de4c8ba87b",
+      "size": 22238
+    },
+    {
+      "path": ".ai-dev/runtime/system/impact/be8a15dc785c2435c9fc22c651b6584f6dc048954d13281d80d5d6ce8674731d.json",
+      "sha256": "60af88df98f833ff1a99551f4cb28a698f2f417b59cf67966750e412f037e8cd",
+      "size": 3041905
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/478de20359014bcd0e5c0ec9f1df38353dd067ede9ccb0265f4c2f8af6a2e28d/stderr.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/478de20359014bcd0e5c0ec9f1df38353dd067ede9ccb0265f4c2f8af6a2e28d/stdout.log",
+      "sha256": "b819b7e5677dcfe4421af82ca0eb48ba30e8fd239366fb20041dfda937b978cf",
+      "size": 99
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/49f7ccb664df207173c24bb8ebd62967457a3db47b5d48e9aff03db332f28063/stderr.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/49f7ccb664df207173c24bb8ebd62967457a3db47b5d48e9aff03db332f28063/stdout.log",
+      "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "size": 19
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/a5ac2b70350a8b330db3af22d451f393b5d00f0d48ee60a5d3e76d907f0ee6db/stderr.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "path": ".ai-dev/runtime/system/logs/run-stage/a5ac2b70350a8b330db3af22d451f393b5d00f0d48ee60a5d3e76d907f0ee6db/stdout.log",
+      "sha256": "053967004b88fcf68800be602c4e3e138cabb7f0d53014631a6244ce9057a27a",
+      "size": 111
+    },
+    {
+      "path": ".ai-dev/runtime/tmp/pipeline-okf3-green-remediation/scripts/pipeline_runtime/command_catalog.py",
+      "sha256": "e6098e3bb76eee00d053d79fc74edf6b687bcb46b55391f5258791f2b3b4db94",
+      "size": 24971
+    },
+    {
+      "path": ".ai-dev/traceability/impact-graph.json",
+      "sha256": "b2045ded2df0614852b9f06c7bb1b4006b22d6983a364a648807cf928af49e4a",
+      "size": 65140
+    },
+    {
+      "path": ".ai-dev/traceability/test-manifest.json",
+      "sha256": "34301fe35ad3a75a795a48c0dd4afb508b90ceccf028b79e129a43a8eda29f3d",
+      "size": 9273
+    },
+    {
+      "path": "pipeline-commands.json",
+      "sha256": "53c0f60fb495defe16ff0b43104ba1e23854975f7471a768d4e7645950ef4363",
+      "size": 58231
+    }
+  ],
+  "evidence_snapshot_hash": "1d2d5262b82d7314eb71cbad751f33312f29d3aa4b87b101d83e758bd9e601b1",
+  "finding_ids": [
+    "5e2eb8a640e6ba56a0c75243d13e1953b3c84164b53a066987ac4dd187dcb990"
+  ],
+  "findings": [
+    {
+      "fingerprint": "5e2eb8a640e6ba56a0c75243d13e1953b3c84164b53a066987ac4dd187dcb990",
+      "fix": "仅为 backend/tests/agent/runtime/test_authorization.py 补充 REQ-RUNTIME-GRANT-MAILBOX-001 与 AC-RUNTIME-GRANT-MAILBOX-001 的 test-manifest 映射，并在 impact-graph 增加对应测试节点及 grant work-item 测试边；不改业务实现或测试逻辑",
+      "id": "GRANT-AUTHORIZATION-TRACEABILITY-MISSING",
+      "impact": "CASE-GRANT-GENERATION-LIFETIME 已由 72 项回归执行并通过，但 test_authorization.py 没有 test-manifest 条目或 impact-graph 测试边；未来按需求驱动的选测与影响分析可能漏掉最直接的 generation grant 生命周期测试",
+      "line": 1,
+      "path": ".ai-dev/traceability/test-manifest.json",
+      "priority": "P2",
+      "test": "断言 test-manifest 中 authorization 条目唯一且 covers 两个 grant ID，impact-graph 存在对应 test 节点和 TASK-RUNTIME-GRANT-MAILBOX-001 的 verified-by 边；随后重算 impact 并重跑 6、72、正式 20 目标 lint",
+      "title": "授权生命周期契约测试未登记到测试清单与影响图"
+    }
+  ],
+  "fresh_context": true,
+  "kind": "source-bound-review",
+  "permissions": [
+    "read",
+    "report"
+  ],
+  "review_hash": "76fd6df48e0cd9a06d135887734cf3ece2562f45dce113468b46fd910df9dd01",
+  "review_path": ".ai-dev/history/BATCH-RUNTIME-MESSAGE-EXECUTION-001/reviews/spec-test-review/76fd6df48e0cd9a06d135887734cf3ece2562f45dce113468b46fd910df9dd01.json",
+  "reviewer_id": "spec-test-reviewer-20260811-r9-be8a",
+  "schema_version": 1,
+  "source_snapshot": [
+    {
+      "path": "backend/pyproject.toml",
+      "sha256": "19afa1615cf81ad51e2d823ed056c17b328f9b2c55664f879d4d7f09be8a1209",
+      "size": 1182
+    },
+    {
+      "path": "backend/src/bridle/agent/container/candidate_path_guard.py",
+      "sha256": "61024fc4ec6332d6ba64196f97d15b221a6aabfc24dd95a0d967e59be0eff857",
+      "size": 6737
+    },
+    {
+      "path": "backend/src/bridle/agent/container/candidate_service.py",
+      "sha256": "8d954fa81688cb2f69382100ad374f12d2330c47e388fd72ed7f41a39b94e1fc",
+      "size": 21742
+    },
+    {
+      "path": "backend/src/bridle/agent/container/workspace.py",
+      "sha256": "bfe5a92f87748a09bed9b437b1d2b521a7bc914c1be4e46d396f486819954cab",
+      "size": 12282
+    },
+    {
+      "path": "backend/src/bridle/agent/context/template.py",
+      "sha256": "258e783c9d12dc08bb164c7b04aa5030df39e4a2d0f5e8f25ccf4f72141ae6cd",
+      "size": 12505
+    },
+    {
+      "path": "backend/src/bridle/agent/memory/assets/__init__.py",
+      "sha256": "16ab4642e1d4a0573ec627991230058d5f3cf9c91f6d1c89920ba81ea158f674",
+      "size": 51
+    },
+    {
+      "path": "backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer.json",
+      "sha256": "ecb6f9fc369894346f0511f4074ca75cee5cd5f3b06d02f1ba35fcd39f8e121d",
+      "size": 7847602
+    },
+    {
+      "path": "backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer_config.json",
+      "sha256": "144a6d92b6012baeb4f2ac41d48ed3458e758f977a0fb5caf75ff07698fc844c",
+      "size": 3585
+    },
+    {
+      "path": "backend/src/bridle/agent/memory/deepseek_tokenizer.py",
+      "sha256": "ec06120c76f5e5b0f4c4d08aa0bd3b9c63d4f671dc31806cabff84c3df21e66c",
+      "size": 4726
+    },
+    {
+      "path": "backend/src/bridle/agent/memory/short_term_memory.py",
+      "sha256": "41399db88cf530de39771f26a5722f0dc8a2f681b5b7946d018ec4a002bb184e",
+      "size": 9637
+    },
+    {
+      "path": "backend/src/bridle/agent/providers/deepseek_agent_provider.py",
+      "sha256": "d1df18c2f6d34583956c148fb38771e1963dbd2c37e5f061850bd026c476afee",
+      "size": 44827
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/gateway.py",
+      "sha256": "e627cc5053b30865a7441bd657142df4adbf3800c35a8c07253f65746006ae42",
+      "size": 168936
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/parent_child_runtime.py",
+      "sha256": "a1218f1529c35b46a222640726a2716b646eacca71f6f4e7601ec1376df7bead",
+      "size": 24517
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/persistent_mailbox.py",
+      "sha256": "1860935f23a9d6dec9f6caf00e58c8202b6ab59e5bdaf678f3c477c92b8348b0",
+      "size": 30141
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/project_storage.py",
+      "sha256": "8f552634e63adf136c1c482cd9caf1d5521c4f6316ea9f21f34e47efa0789623",
+      "size": 27413
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/schemas.py",
+      "sha256": "130134faa0fbc8fae4a1f0c8e2c3e90a6d7085f805a62e469a944f250ccc88f0",
+      "size": 8305
+    },
+    {
+      "path": "backend/src/bridle/agent/runtime/verification_orchestrator.py",
+      "sha256": "4a4d2213d935f6318ce7526ba272e33252bd9c6512932aa6bcdf62a127778946",
+      "size": 28301
+    },
+    {
+      "path": "backend/src/bridle/agent/tools/catalog.py",
+      "sha256": "7e86e82b2489c474b5f71955599c4c92b9b40788d373ddd217f72fa5a074e308",
+      "size": 12564
+    },
+    {
+      "path": "backend/src/bridle/agent/tools/registry.py",
+      "sha256": "b8c1f8289f77e0e027f4c41419e425ef8a5a6f90fa033d50ac3ad084bd1ec4ba",
+      "size": 27503
+    },
+    {
+      "path": "backend/src/bridle/app.py",
+      "sha256": "65a39287529c2003c878bba821e51905aefbe8ad3b973b0e5482649fd9a7fcbc",
+      "size": 56632
+    },
+    {
+      "path": "backend/src/bridle/database.py",
+      "sha256": "a16bc47d7b39383077379052f1337f9255f13881c17a5dab21d0f35831d0dcbc",
+      "size": 4838
+    },
+    {
+      "path": "backend/src/bridle/features/project_map/indexer/blind_spot_detector.py",
+      "sha256": "1828ce3fff5e2ae54f0479d48eed62ae9262e5ce8f7e94a42f8a97360986d056",
+      "size": 9530
+    },
+    {
+      "path": "backend/src/bridle/features/project_map/indexer/treesitter_indexer.py",
+      "sha256": "c8a8900c98134ece4c855a396e0b3338adf21771b0cc40c9a73af7fb7df40ca8",
+      "size": 20551
+    },
+    {
+      "path": "backend/src/bridle/features/project_map/semantic_scan_service.py",
+      "sha256": "b1a40d5c05a5f49439bda982ad90c49d7156fc2062af181aaad7fe083837e52c",
+      "size": 1697
+    },
+    {
+      "path": "backend/src/bridle/features/project_map/store.py",
+      "sha256": "4b36771691d525f6a98194e5ccb374e42a3d1c77c918b24d6dc3b237fb0164d7",
+      "size": 369039
+    },
+    {
+      "path": "backend/src/bridle/features/sessions/controller.py",
+      "sha256": "cefb2d013696bce1d828b58e5143404ad8b2b0c4bb9c85b80ada859f882f524f",
+      "size": 5191
+    },
+    {
+      "path": "backend/src/bridle/features/sessions/service.py",
+      "sha256": "e36202e075068fcb1fccf471b30e50851a1758809005b733f0ab4c48d70e0637",
+      "size": 13088
+    },
+    {
+      "path": "backend/src/bridle/features/sessions/turn_service.py",
+      "sha256": "8bc9e3ad69c51175e11a094a3deaed5c77033f5a3c94f2246e1173a2f94b2bd7",
+      "size": 58056
+    },
+    {
+      "path": "backend/src/bridle/models/__init__.py",
+      "sha256": "b396d108c217a8881811221dcdc511b4dac818d29413247d5f8b2db7c27e737c",
+      "size": 986
+    },
+    {
+      "path": "backend/src/bridle/models/project_message.py",
+      "sha256": "1f1b50225c494e5de59e5bee7a7b45e2192479fb0eab66c39fb75838d9b8f3d2",
+      "size": 4725
+    },
+    {
+      "path": "backend/tests/agent/container/test_candidate_contract.py",
+      "sha256": "8eab9bd781d2866b939313588aec77f3def87228b6d0f173dcbf879ee74e8a37",
+      "size": 12664
+    },
+    {
+      "path": "backend/tests/agent/context/test_context_template.py",
+      "sha256": "4cc87ceb57a9d52cea3d217478a7c758671073b965e0e46eb2afced29d9702d3",
+      "size": 15619
+    },
+    {
+      "path": "backend/tests/agent/memory/test_short_term_memory.py",
+      "sha256": "aa3d21d8657e9e98cda7e80ff6cb8e7f01c64537a7c65174023274f16178001c",
+      "size": 12743
+    },
+    {
+      "path": "backend/tests/agent/providers/test_deepseek_agent_provider.py",
+      "sha256": "a80e780380d2587e8494f759fb6634b858dcf722bca32d00f6925b75abfb9bcf",
+      "size": 80132
+    },
+    {
+      "path": "backend/tests/agent/providers/test_role_contracts.py",
+      "sha256": "53c98af00333bcee82806b6dcf051ccbca7cbb11f01cd5a78cd862033bd5b645",
+      "size": 20563
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_authorization.py",
+      "sha256": "9e6d23143b6e05158b440932475d2c795a74d711c53b840db4f8e90d96493107",
+      "size": 45227
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_dynamic_session_memory.py",
+      "sha256": "a154769758b21be29a7dcaeb8081c1d4d5842c0011ca380034cb74ae84521e2e",
+      "size": 7617
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_parent_child_same_turn.py",
+      "sha256": "5a8242fcb5646d3868f5939be06bd8453f83aaa1b864b895f480dfd7a3836d50",
+      "size": 20643
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_persistent_mailbox.py",
+      "sha256": "74cf7cb6fb405572e54369ad638764c7094f2b888ffa2f6503ab6c1bdc2cc319",
+      "size": 41493
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_real_child_provider.py",
+      "sha256": "cbde5ea5c8e569732ae64f53f557201b7a2d0f7bcaae7ce9def007320bf307f7",
+      "size": 25438
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "sha256": "d007c8de5b0c55ce508a0b4c1c8efe2af5c3bdee1a43831c58b176a8375d258d",
+      "size": 70380
+    },
+    {
+      "path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "sha256": "40ced51985788181ec4d52756e151cb0a5207a62225326c6107edd922d0ea266",
+      "size": 170127
+    },
+    {
+      "path": "backend/tests/agent/tools/test_agent_tool_registry.py",
+      "sha256": "ae9b498bf14d3f30dda1909ae907b3105297d71dba24473db20df78fb89b6ced",
+      "size": 23262
+    },
+    {
+      "path": "backend/tests/agent/tools/test_tool_catalog.py",
+      "sha256": "37cad89708e97851a8361f23d6e7aa06da91edf583802d0a050e6f040a579611",
+      "size": 9804
+    },
+    {
+      "path": "backend/tests/agent/tools/test_tool_result_receipts.py",
+      "sha256": "03a8f2c8ee1717ad9a9db2d0d88ca4cf5c0d55b6ad568a01dd356adff0ca5978",
+      "size": 310
+    },
+    {
+      "path": "backend/tests/features/project_map/test_blind_spots.py",
+      "sha256": "ab878ba843662fb6041651f979e4384b2e34f8973ba39750fb79213a2c37c354",
+      "size": 18596
+    },
+    {
+      "path": "backend/tests/features/project_map/test_child_attempt_store.py",
+      "sha256": "1f4d4f55fe076963222503c231635408e73404903b10109775a60edb80b9ba6a",
+      "size": 21475
+    },
+    {
+      "path": "backend/tests/features/project_map/test_map_query_tools.py",
+      "sha256": "fa83be23d6d7add41b6733af774860eaac28aa73b78a60c18845335d120ff252",
+      "size": 14455
+    },
+    {
+      "path": "backend/tests/features/project_map/test_semantic_module_candidates.py",
+      "sha256": "b4617353020adc10175d87cc652d7b1509edd7a61613fd3441337e47dc9d1d4f",
+      "size": 26577
+    },
+    {
+      "path": "backend/tests/features/projects/test_map_scan_jobs.py",
+      "sha256": "64091cc07dafe53f9cccc707ddcbccb2fcc94a8170a4d9e9e2295f1fc20dc4cc",
+      "size": 54666
+    },
+    {
+      "path": "backend/tests/features/sessions/test_turn_service.py",
+      "sha256": "45e81fd81edd8770d34385930e342f9c7943fc7ab323716689351da7b9d51fca",
+      "size": 40871
+    },
+    {
+      "path": "backend/tests/live/test_controlled_real_api_chain.py",
+      "sha256": "c9de04e231bb9d29ad20e003569c00bd45d399f8f662560e490832637be01142",
+      "size": 33202
+    },
+    {
+      "path": "docs/agent测评综述.md",
+      "sha256": "11a9e797c34a9ae7af0e2e333d94434d75293ad81f66c9feb9a5d558f3053932",
+      "size": 7490
+    },
+    {
+      "path": "docs/project/api_spec.md",
+      "sha256": "faaebab94cdc72763573c49a0851f574c700e8542ef5078a36277d0eeadd7b89",
+      "size": 8482
+    },
+    {
+      "path": "docs/project/architecture.md",
+      "sha256": "2a66322fdef8df9e7de3b1c1cc2d338e3bd99e097f00b436c860ce4baa3c428c",
+      "size": 18855
+    },
+    {
+      "path": "frontend/package-lock.json",
+      "sha256": "c60bc0c6ce111882517ccea61ebad0fd06972bb08897724e0aee6c34a5bccb32",
+      "size": 113180
+    },
+    {
+      "path": "frontend/package.json",
+      "sha256": "9b9501c8d85b0328d8b7632d25adeca674ea5d1ffeb4198186356d1f0e26013e",
+      "size": 808
+    },
+    {
+      "path": "frontend/src/api/endpoints.ts",
+      "sha256": "eaddf7e45370a02abf14548beaecc9e46d0e414ad58c6382db027a5ce94100d3",
+      "size": 8462
+    },
+    {
+      "path": "frontend/src/api/types.ts",
+      "sha256": "f2bfa31ceefcf594e24fe1391534775a05ed3f2f5beabb953ca9d8ef77a582be",
+      "size": 8754
+    },
+    {
+      "path": "frontend/src/components/Flow.tsx",
+      "sha256": "5635cadaf9a49e24cbd08c63914d0ec969d645931e57633eecef0fe8347be3c8",
+      "size": 13427
+    },
+    {
+      "path": "frontend/src/components/ds/styles.css",
+      "sha256": "0f37002065ff8e12fccc9a5292a079d1d0dd5d7efbe90fa60e2deac0d4beb1cc",
+      "size": 26279
+    },
+    {
+      "path": "frontend/src/components/surfaces/RightInspector.tsx",
+      "sha256": "86f57ca9bdebcb0062eba833cc005353a30717dabacd6dd780797f4932f780a6",
+      "size": 26900
+    },
+    {
+      "path": "frontend/src/components/surfaces/__tests__/RightInspector.pagination.test.tsx",
+      "sha256": "c88f6ec25e416b60fd619f05f7b23b67a325beb566c6e1d5500717a0ffabb318",
+      "size": 1692
+    },
+    {
+      "path": "frontend/src/layout/ProjectAppShell.tsx",
+      "sha256": "2cb426b80dea74a972b2ab48e15c046a58047c4bc1128a28e455a41a72df459f",
+      "size": 43994
+    },
+    {
+      "path": "frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+      "sha256": "794bcac361055cca75e832f359a35c636014789526dc8046016a1d554727a8bd",
+      "size": 39590
+    },
+    {
+      "path": "frontend/src/layout/__tests__/computeSemanticLayout.test.ts",
+      "sha256": "efd898b5f9b4279f3b641ab78b205b877f3a7522daba085f2a322a6c38d86ffe",
+      "size": 4932
+    },
+    {
+      "path": "frontend/src/layout/__tests__/elkLayout.test.ts",
+      "sha256": "d1961e088a5cc60048bd947e3adfe8b273df312cdb1d435358b0056ebe2510d2",
+      "size": 2170
+    },
+    {
+      "path": "frontend/src/layout/computeLayout.ts",
+      "sha256": "ddad1106c318339c6e804f5c2f54e9009ea52ab98082889180c9adc97f999d71",
+      "size": 4398
+    },
+    {
+      "path": "frontend/src/layout/computeSemanticLayout.ts",
+      "sha256": "d8cc4ba632f7ae20d4cc789e04e453ff863f6b7b558a1b7be8e6f555323284ba",
+      "size": 7463
+    },
+    {
+      "path": "frontend/src/layout/elkLayout.ts",
+      "sha256": "e3422ea10f41c05db8eb59ea3b1dfc303290f619c5ef9ef3cf11571cbb81bcd5",
+      "size": 4936
+    },
+    {
+      "path": "frontend/src/styles.css",
+      "sha256": "9be9b3d2e3488e795f4c2c3c1e1a33a52907a072274d855dad0e67266a1d05dd",
+      "size": 31603
+    },
+    {
+      "path": "pipeline-commands.json",
+      "sha256": "53c0f60fb495defe16ff0b43104ba1e23854975f7471a768d4e7645950ef4363",
+      "size": 58231
+    }
+  ],
+  "source_snapshot_hash": "23759808c09163f4540d9d6d68d6db525901cb235475d4aa848a5456850ff85b",
+  "stage": "spec-test-review",
+  "status": "current",
+  "traceability_hash": "a6c31b29dba6420f0b29a56a3af64b287efd000ccfa384e16e8aaedc49dccd32",
+  "traceability_matrix": {
+    "rows": [
+      {
+        "classification": "covered",
+        "evidence": [
+          "18/18 test-contract",
+          "72/72 本地验证"
+        ],
+        "implementation": [
+          "store.py 原子冻结与 canonical execution_spec",
+          "candidate_service.py 和 gateway.py 复用物化规格"
+        ],
+        "requirement_id": "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "tests": [
+          "首次物化、重放无副作用、并发一次物化、非法/缺失规格、候选漂移"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          "原子窗口与重放契约测试",
+          "6/6 目标回归"
+        ],
+        "implementation": [
+          "合同插入与 plan_nodes.execution_spec 同事务",
+          "重放在 prepare 前短路"
+        ],
+        "requirement_id": "AC-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "tests": [
+          "真实 INSERT/UPDATE 窗口并发 dispatch、失败无残留、候选文件/output 不覆盖"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          "18/18 test-contract",
+          "72/72 本地验证"
+        ],
+        "implementation": [
+          "generation grant 无固定 300 秒",
+          "mailbox committed/ack/retry/lost-lease"
+        ],
+        "requirement_id": "REQ-RUNTIME-GRANT-MAILBOX-001",
+        "tests": [
+          "wall-time、provider 不重放、退避、租约丢失、恢复",
+          "authorization 生命周期测试待补 manifest 映射"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          "72/72 本地验证"
+        ],
+        "implementation": [
+          "active-status partial index 与显式 claim 谓词"
+        ],
+        "requirement_id": "AC-RUNTIME-GRANT-MAILBOX-001",
+        "tests": [
+          "大量 delivered 历史、pending 尾部、真实 EXPLAIN 命中索引",
+          "authorization 生命周期测试待补 manifest 映射"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          "18/18 test-contract",
+          "72/72 本地验证"
+        ],
+        "implementation": [
+          "统一 project_messages 和 conversation receipt",
+          "真实 child/mapping/sidecar 持久化接线"
+        ],
+        "requirement_id": "REQ-RUNTIME-AGENT-HISTORY-NODE-001",
+        "tests": [
+          "真实 child history、并发 exactly-once、重放与冲突"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          "72/72 本地验证",
+          "20 目标 lint 通过"
+        ],
+        "implementation": [
+          "消息迁移索引、current_execution 精确八字段和 result_status"
+        ],
+        "requirement_id": "AC-RUNTIME-AGENT-HISTORY-NODE-001",
+        "tests": [
+          "五类 EXPLAIN、活动/终态执行、完整脱敏日志"
+        ]
+      }
+    ],
+    "schema_version": 1
+  },
+  "verdict": "changes_requested"
+}

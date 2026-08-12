@@ -351,7 +351,8 @@ class PersistentMailbox:
                 row = connection.execute(
                     """
                     SELECT * FROM mail_messages
-                    WHERE target_address = ? AND (
+                    WHERE target_address = ?
+                    AND status IN ('pending', 'retry_wait', 'leased') AND (
                         status = 'pending'
                         OR (status = 'retry_wait' AND next_retry_at <= ?)
                         OR (status = 'leased' AND lease_expires_at <= ?)

@@ -1,0 +1,161 @@
+{
+  "active_requirement_ids": [
+    "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+    "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+  ],
+  "author_id": "codex-primary-root",
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "created_at": "2026-08-12T10:10:01.188741+00:00",
+  "evidence_snapshot": [
+    {
+      "path": ".ai-dev/history/run-stage/95d00d8b871fd5087111af10fbce927a4422ff8fef3b878cea45b347a60dd0b8.json",
+      "sha256": "b62fb9d0e6b9fa30264a2d05daa67010f337905523dc403a78274446ee499839",
+      "size": 8639
+    },
+    {
+      "path": ".ai-dev/history/run-stage/f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb.json",
+      "sha256": "2b89af20dc4b5ace289c955d0b998a1207c0bad8d8e7b6c5f0e692e0a7301a71",
+      "size": 8143
+    },
+    {
+      "path": ".ai-dev/project-docs/requirements.json",
+      "sha256": "93afaf9ff2d5b86be96054c241399785af8ab74e6a2daada355cd8146623bf69",
+      "size": 25981
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/plan.json",
+      "sha256": "df2e2ea2f3a98093bbaa2aa3064263ff8607f0cdefe8432469654d0b1e6b8ede",
+      "size": 9328
+    },
+    {
+      "path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/test-contract.json",
+      "sha256": "450f0bf18e65429099e51498e2341f413ff837277981a96faaa1eddd9fbe2a49",
+      "size": 2214
+    },
+    {
+      "path": ".ai-dev/runtime/system/evidence/inputs/BATCH-PLAN-NODE-SEMANTICS-001/implementation-boundary-confirmed.json",
+      "sha256": "b2fa2e64400ac0577496f29ef64af804299f83aff524cc4ff48c86f3cba8a623",
+      "size": 2694
+    },
+    {
+      "path": ".ai-dev/runtime/system/impact/a3b69e2c30f6e4f55cc8a49e7857aa4015a5eebb12ad14a6d45d9a7eaabb61dd.json",
+      "sha256": "b19402edb8bdc6832b4ef3e8026a7dea005a9e9608941081ad53e65995150938",
+      "size": 2901294
+    },
+    {
+      "path": ".ai-dev/traceability/impact-graph.json",
+      "sha256": "f8ef6dd8122e8f2dfcdd80a3b5976941e96bc17334d5b037c05074b41ea5bdab",
+      "size": 69017
+    },
+    {
+      "path": ".ai-dev/traceability/test-manifest.json",
+      "sha256": "6d80ca9113a810d17cd82399b1edbfb250407677e268f7f7bfb914ccd7b6faef",
+      "size": 9723
+    }
+  ],
+  "evidence_snapshot_hash": "2ba64526d93f0f32e03247441306717670277195d7933d1e1b548671c9aea854",
+  "finding_ids": [
+    "P2-NEGATIVE-ASSERTIONS-OVERFIT-KNOWN-EXAMPLES",
+    "P2-TRACEABILITY-RECEIPT-LINKS-MISSING",
+    "P2-VERIFICATION-TARGETS-DO-NOT-SATISFY-CONTRACT"
+  ],
+  "findings": [
+    {
+      "category": "test-contract",
+      "finding_id": "P2-VERIFICATION-TARGETS-DO-NOT-SATISFY-CONTRACT",
+      "fingerprint": "bc4dd2404273ebfbe3960f7ef8834215952b9c21e38f7924a63d692e8c8a7921",
+      "line": 4,
+      "path": "pipeline-commands.json",
+      "recommended_test": "将 plan-node-semantics-tests 改为执行 test_context_template.py 整文件，并新增规划角色终态协议静态测试，逐项断言严格 JSON 字段及 completed、blocked、report_blocked 语义。",
+      "severity": "P2",
+      "summary": "六个验证目标未执行测试合同规定的整文件回归，也未锁定规划角色终态语义。"
+    },
+    {
+      "category": "test-contract",
+      "finding_id": "P2-NEGATIVE-ASSERTIONS-OVERFIT-KNOWN-EXAMPLES",
+      "fingerprint": "ae43d727ab0237e8d87dc2bb7b819e5194e7df6d3027bc7e4111751de44c8c5d",
+      "line": 82,
+      "path": "backend/tests/agent/context/test_context_template.py",
+      "recommended_test": "把能力节点语义段界定为稳定合同片段，精确断言完整通用内容且不允许在片段中附加固定数量或具体项目功能示例。",
+      "severity": "P2",
+      "summary": "禁止具体示例和固定节点数量的负向测试过拟合三个已知字符串。"
+    },
+    {
+      "category": "traceability",
+      "finding_id": "P2-TRACEABILITY-RECEIPT-LINKS-MISSING",
+      "fingerprint": "eca6b4fc6db67545ea90105f6fc00ef6e6dc44d59e984fd260a8812ddee8b35d",
+      "line": 249,
+      "path": ".ai-dev/traceability/impact-graph.json",
+      "recommended_test": "为本批最新 GREEN/LOCAL receipt 增加 evidence 节点及从测试命令到回执的 evidenced-by 边，并验证两个需求均能沿图到达实际执行证据。",
+      "severity": "P2",
+      "summary": "追踪图未连接本批实际 GREEN 和 LOCAL 回执。"
+    }
+  ],
+  "fresh_context": true,
+  "kind": "source-bound-review",
+  "permissions": [
+    "read",
+    "report"
+  ],
+  "review_hash": "828fc262df499b0d674c976237d6a0cc7414a4ee40203628ff030accbc1f4df4",
+  "review_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/reviews/spec-test-review/828fc262df499b0d674c976237d6a0cc7414a4ee40203628ff030accbc1f4df4.json",
+  "reviewer_id": "spec-test-reviewer-plan-node-semantics-20260812-r1",
+  "schema_version": 1,
+  "source_snapshot": [
+    {
+      "path": "backend/src/bridle/agent/context/template.py",
+      "sha256": "277776f72bfe74eb109568312f4536149b2f68af84e88b45ce957fc197e3785c",
+      "size": 13291
+    },
+    {
+      "path": "backend/tests/agent/context/test_context_template.py",
+      "sha256": "cbd1b3a57750ae4e24d37a155a835ba9ce219fbb203bdd620dea1d4518973d6d",
+      "size": 16782
+    },
+    {
+      "path": "pipeline-commands.json",
+      "sha256": "a4e6791a81f3fec4ddf17728f9bf65472bfb80e9da9d58e36ce9319ceebe5338",
+      "size": 59508
+    }
+  ],
+  "source_snapshot_hash": "ce43a1920d6026d062bb4c29fc329fc06c690a18efb8730e4ae0a52ac5debaca",
+  "stage": "spec-test-review",
+  "status": "current",
+  "traceability_hash": "8be085896e7f69b4c2b86e4723a45e5c113656615c90366a275707164ff9e3ca",
+  "traceability_matrix": {
+    "rows": [
+      {
+        "classification": "covered",
+        "evidence": [
+          ".ai-dev/history/run-stage/f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb.json",
+          ".ai-dev/history/run-stage/95d00d8b871fd5087111af10fbce927a4422ff8fef3b878cea45b347a60dd0b8.json"
+        ],
+        "implementation": [
+          "backend/src/bridle/agent/context/template.py:21"
+        ],
+        "requirement_id": "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "tests": [
+          "backend/tests/agent/context/test_context_template.py:67",
+          "pipeline-commands.json:4"
+        ]
+      },
+      {
+        "classification": "covered",
+        "evidence": [
+          ".ai-dev/history/run-stage/f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb.json",
+          ".ai-dev/history/run-stage/95d00d8b871fd5087111af10fbce927a4422ff8fef3b878cea45b347a60dd0b8.json"
+        ],
+        "implementation": [
+          "backend/src/bridle/agent/context/template.py:21"
+        ],
+        "requirement_id": "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "tests": [
+          "backend/tests/agent/context/test_context_template.py:67",
+          "pipeline-commands.json:4"
+        ]
+      }
+    ],
+    "schema_version": 1
+  },
+  "verdict": "changes_requested"
+}

@@ -1,0 +1,39 @@
+{
+  "after_digest": "4a1b558c1b858b1a328957ca5336b67869f7342d2db8a53ad129bbee2997fe71",
+  "before_digest": "029b8d48f05593b90a5a2b099417be08a1dd47ef3b1382ad489d5c107f6a7720",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-CLOSED-TURN-COMPACTION",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "只删除最旧完整闭合轮次并重新计数；当前 user/tool_call/tool_result 字节级不变；checkpoint 仍指向完整历史。",
+      "input": "多个旧闭合轮次加当前 user、assistant tool_call、tool result，fake tokenizer 首次计数超过阈值。",
+      "level": "unit",
+      "mocked_components": [
+        "request tokenizer"
+      ],
+      "preconditions": [
+        "fake tokenizer 返回可控的逐轮 token 计数。",
+        "当前轮次标记为受保护。"
+      ],
+      "purpose": "证明动态短期窗口只淘汰完整旧轮次，不拆分当前用户输入和未闭合工具链。",
+      "real_components": [
+        "ShortTermMemory",
+        "SessionMemoryWindowManager"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/agent/memory/test_short_term_memory.py",
+      "test_symbol": "test_token_budget_compacts_only_complete_old_turns"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "e5a12b38f90dd80e9e64aa2eb368f1540d4285c85cfb118c9c5f146cdfe46856",
+  "receipt_path": ".ai-dev/history/commands/context-contract-4-20260809.json",
+  "run_id": "context-contract-4-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

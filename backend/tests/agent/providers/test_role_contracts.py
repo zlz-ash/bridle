@@ -52,7 +52,7 @@ ROLE_TOOLS: dict[RuntimeRole, set[str]] = {
 
 ROLE_PROMPT_MARKERS: dict[RuntimeRole, tuple[str, ...]] = {
     "planning": ("planning", "orchestration_summary", "child_attempt_ids"),
-    "mapping": ("mapping", "annotations", "evidence_refs"),
+    "mapping": ("mapping", "annotations", "evidence_refs", "blind_spot_decisions"),
     "executing": ("executing", "file_patches", "tests_to_run"),
     "sidecar": ("sidecar", "findings", "evidence_refs"),
 }
@@ -447,6 +447,9 @@ def test_context_builder_uses_four_independent_role_prompts(
             "inferences",
             "source_id",
             "blind_spot_id",
+            "blind_spot_decisions",
+            "not_map_relevant",
+            "needs_human",
         )
     )
     assert "smallest coherent architecture-level modules" in mapping_prompt
@@ -454,6 +457,14 @@ def test_context_builder_uses_four_independent_role_prompts(
     assert "no predetermined module count" in mapping_prompt
     assert "must not be standalone modules" in mapping_prompt
     assert "independently usable public boundary" in mapping_prompt
+    assert "sole product objective is to generate and complete a navigable project map" in mapping_prompt
+    assert "do not re-analyze source code for facts that static analysis has already established" in mapping_prompt
+    assert "only analyze code when a supplied map uncertainty or blind spot" in mapping_prompt
+    assert "minimum code relevant to that uncertainty" in mapping_prompt
+    assert "never search for or report bugs" in mapping_prompt
+    assert "create code issues" in mapping_prompt
+    assert "only when an ambiguity affects the project map" in mapping_prompt
+    assert "not map arbitration" in mapping_prompt
 
 
 @pytest.mark.asyncio

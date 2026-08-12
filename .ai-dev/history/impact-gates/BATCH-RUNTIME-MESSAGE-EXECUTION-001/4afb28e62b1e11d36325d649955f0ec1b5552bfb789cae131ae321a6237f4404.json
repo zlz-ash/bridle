@@ -1,0 +1,85 @@
+{
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/agent/providers/test_role_contracts.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:backend/tests/live/test_controlled_real_api_chain.py",
+        "untraced-changed-file:frontend/src/components/surfaces/__tests__/RightInspector.pagination.test.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/computeSemanticLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/__tests__/elkLayout.test.ts"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "6361aa37b1f5a79ac9b715216c01bed10e5413dca73304c424be99bdbfc0b3c4",
+  "gate_hash": "4afb28e62b1e11d36325d649955f0ec1b5552bfb789cae131ae321a6237f4404",
+  "head_sha": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "impact_fingerprint": "53cb44dbd10500dfd9c7746520600b860a2232e7bd2151be21f0003b10597f03",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "4596123e0bdc8291e9556f25689864e9f7e21bf0debe4b7aea2ed69e41e3eba5",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "79aa81edc8d5ebf9c5d373be59383da97d80c9e255950ffab553ce96f0777312"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-RUNTIME-MESSAGE-EXECUTION-001/4afb28e62b1e11d36325d649955f0ec1b5552bfb789cae131ae321a6237f4404.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/tests/agent/providers/test_role_contracts.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:backend/tests/live/test_controlled_real_api_chain.py",
+        "untraced-changed-file:frontend/src/components/surfaces/__tests__/RightInspector.pagination.test.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/computeSemanticLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/__tests__/elkLayout.test.ts"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

@@ -1,0 +1,20 @@
+{
+  "batch_id": "BATCH-FRONTEND-PROJECT-FLOW-001",
+  "blockers": [],
+  "checkpoint": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "gate_hash": "64129032b25636e090d5530460c292408da18a8db54fc3d9e1cd5331bf512171",
+  "head_sha": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "impact_fingerprint": "5638b1d6fc23f60685be0acd90ea5845ff7978393b0a4427aab06432c7bfe3ae",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "57978425a04cdc3af8e15fd14370c9af698cab51d5bf4cd57d5c8fca01fad8d1",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "ee0e7d4b46c1aeca22c97e053633dab4e2abb896d72141de1beaa8d359c10d10"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-FRONTEND-PROJECT-FLOW-001/64129032b25636e090d5530460c292408da18a8db54fc3d9e1cd5331bf512171.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "targeted"
+}

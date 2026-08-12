@@ -185,6 +185,18 @@ flowchart LR
 | Frontend Hooks | 协调地图分页、水位、重试、取消和运行时数据。 | `frontend/src/hooks` |
 | UI / Layout | 组合地图、workspace、会话输入和检查器。 | `frontend/src/components`, `frontend/src/layout` |
 
+### 5.1 Agent 三层地图读取合同
+
+Agent 通过 `read_project_map` 读取项目地图时必须显式选择 `layer`，不得依赖默认层，也不得在某层无结果时静默回退到另一层：
+
+| `layer` | 权威数据 | 用途 |
+|---|---|---|
+| `plan` | `plan_nodes`、`plan_edges` 与节点执行快照 | 查询用户计划、任务拆解、依赖和执行状态。 |
+| `semantic` | `module_candidates`、`semantic_module_members`、`module_edges`，并辅以 `semantic_annotations` | 查询 AI 或静态事实形成的模块语义、成员、模块关系、推断与补充标注。 |
+| `code` | `code_entities`、`code_relations` | 查询静态分析生成的文件、类型、函数、变量和结构关系。 |
+
+三层都支持有界的 `overview`、`node` 和 `search`；`children`、`subgraph`、`execution` 保持为 `plan` 层能力。不支持的 `layer`/`mode` 组合必须明确拒绝。用户输入包含具体文件、类型、函数或变量时优先查询 `code`；架构或模块概念查询 `semantic`；任务拆解与执行状态查询 `plan`。
+
 ## 6. Runtime View
 
 ### 6.1 打开 Workspace

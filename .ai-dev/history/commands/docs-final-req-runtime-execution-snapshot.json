@@ -1,0 +1,22 @@
+{
+  "after_digest": "3a0387e5eec96326fd1bd2b904da0b4cb761c6f3b686e5d289c53ea7e2fdf39d",
+  "before_digest": "350f14bf79537b24f65934d56efddcee86bcddf2db5272832fe59e2f48fd57ea",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "evidence": {
+      "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+      "receipt_paths": [
+        ".ai-dev/history/run-stage/000ab0ee062d9214d670a466a872d3464edb9de8cf8a35a6f84c05d5b0b0d04c.json",
+        ".ai-dev/history/run-stage/3e556cd8834ff3c500dae8ec0dcccab9d51cf767f98471887a729e1842e62105.json",
+        ".ai-dev/history/run-stage/fd494e5971b0a98e68c2cfaca0680c8fa8c99bac248e276c60044607cce9d9fe.json"
+      ]
+    },
+    "item_id": "REQ-RUNTIME-EXECUTION-SNAPSHOT-001",
+    "op": "complete_item"
+  },
+  "receipt_hash": "1c6cb6ac021d0f8d6bff7183d5b3b4ae06bb98d8c474a3315ba5b04bef69c91d",
+  "receipt_path": ".ai-dev/history/commands/docs-final-req-runtime-execution-snapshot.json",
+  "run_id": "docs-final-req-runtime-execution-snapshot",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

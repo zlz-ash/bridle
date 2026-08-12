@@ -1,0 +1,26 @@
+{
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "evidence_snapshot_hash": "7a85939439c6f403b7d924d35a3a677ed1e984f5194aee1264d22bdcb57d1cbb",
+  "finding_ids": [
+    "PLAN-NODE-CURRENT-EXECUTION-RESULT-MISSING",
+    "RUNTIME-AGENT-HISTORY-NOT-WIRED",
+    "RUNTIME-EXECUTION-SPEC-ERRORS-COLLAPSED",
+    "RUNTIME-EXECUTION-SPEC-PREMATURE-MATERIALIZATION",
+    "RUNTIME-LOG-CONTRACT-UNVERIFIED",
+    "RUNTIME-QUERY-PLAN-CONTRACT-NOT-TESTED",
+    "RUNTIME-TRACEABILITY-IDS-ABSENT",
+    "RUNTIME-WALL-TIME-EVIDENCE-MISSING"
+  ],
+  "invalidated_at": "2026-08-11T03:55:23.056976+00:00",
+  "invalidated_review_hash": "8f5d148cf939b7edb69d466f54488b573f5681f99d19d4d1187dffc908a785b8",
+  "invalidation_hash": "accc9688ab5c97a0891e7fac51235a78ec99f3d9effcefb449d22a7b76daeaeb",
+  "invalidation_path": ".ai-dev/history/BATCH-RUNTIME-MESSAGE-EXECUTION-001/review-invalidations/accc9688ab5c97a0891e7fac51235a78ec99f3d9effcefb449d22a7b76daeaeb.json",
+  "kind": "review-invalidation",
+  "previous_evidence_snapshot_hash": "7a85939439c6f403b7d924d35a3a677ed1e984f5194aee1264d22bdcb57d1cbb",
+  "previous_source_snapshot_hash": "bdb9628e7763f26aa7b77d122f6c6c01ab833004dd12d8679fc4f6e16fc6b48c",
+  "reason": "remediation:f123e348efe5726f11e478940d5eb76d19f15a11e818e19a2b290414296434f6",
+  "schema_version": 1,
+  "source_snapshot_hash": "bdb9628e7763f26aa7b77d122f6c6c01ab833004dd12d8679fc4f6e16fc6b48c",
+  "stage": "spec-test-review",
+  "status": "stale"
+}

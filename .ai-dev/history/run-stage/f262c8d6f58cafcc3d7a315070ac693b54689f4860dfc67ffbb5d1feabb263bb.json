@@ -1,0 +1,122 @@
+{
+  "argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp=.ai-dev/runtime/system/pytest/plan-node-semantics-tests",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_describes_three_project_map_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_routes_children_by_final_deliverable",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_contains_context_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_preserves_original_fields",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_proposal_output_format_in_system"
+  ],
+  "cache_status": "executed",
+  "cleanup_failures": [],
+  "command_digest": "b02ac5ad785c3c98c2a12af923bc15fd98e57ceac62c04353df9d5450bb5c6a4",
+  "command_id": "plan-node-semantics-tests",
+  "contract_binding": {
+    "analysis_hash": "2d69f1c7ad754a787eaf68bd147113e6690bb133d9e8f82eabffdf65c5bce92d",
+    "binding_hash": "d585db31db0169a8722ff184e817369316acf46b00e3d5f953c301e0bf786a88",
+    "candidate_hash": "8eba913cfa5590fcd5a49176366be7f16d3ac9fade61af00620c7b87b9cd0699",
+    "confirmation_checkpoint": "8a3e3dc4bc46a02e4967a47ea0135c98ba568e082de7e95692d43160e89d29e0",
+    "confirmation_ref": "chat:ash-approved-plan-node-semantics-2026-08-12",
+    "default_profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+    "kind": "pipeline-contract-binding",
+    "profile_hash": "4248c75e495596cbaed22324a0b6e6148618404a22c0f114c00ac675cb99cf19",
+    "profile_receipt_hash": "cc2be01fc0bf23d540419ade2b0b42143b9e87e458cbf482661c31da927ffbe2",
+    "requirements_baseline_hash": "7c323b177c05a2599e7dbb61aaa17fecee60a90237182776ffa518be8ec0d807",
+    "requirements_receipt_hash": "4b728fae1951ddc4dca75c2765273db6cb8ac19187b0eb3b1e5736449c57a9c5",
+    "schema_version": 1
+  },
+  "contract_status": "bound",
+  "cwd": ".",
+  "duration_seconds": 2.082964,
+  "effective_argv": [
+    "D:\\代码仓\\Bridle-dev\\.venv\\Scripts\\python.exe",
+    "C:\\Users\\Think\\.codex\\plugins\\cache\\pipeline-local\\project-development-pipeline\\0.2.0+codex.20260811.okf3\\scripts\\pipeline_runtime\\pytest_windows_entry.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp=.ai-dev/runtime/system/pytest/plan-node-semantics-tests",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_describes_three_project_map_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_routes_children_by_final_deliverable",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_contains_context_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_preserves_original_fields",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_proposal_output_format_in_system"
+  ],
+  "ended_at": "2026-08-12T08:25:54.578274+00:00",
+  "environment_allowlist_digest": "ffeb046c92077ff033be9b33303df2d3639c7da4732a705d7d2b62c149d5594d",
+  "evidence_key": "f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb",
+  "execution_identity": {
+    "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+    "dependency_hashes": {},
+    "input_hashes": {
+      "command_entry": "aec0cd8639420a247317eea1d79a989a96c233134d8400a669867996cc39a1a2",
+      "development_profile": "4248c75e495596cbaed22324a0b6e6148618404a22c0f114c00ac675cb99cf19",
+      "development_profile_confirmation": "cc2be01fc0bf23d540419ade2b0b42143b9e87e458cbf482661c31da927ffbe2",
+      "environment_allowlist": "ffeb046c92077ff033be9b33303df2d3639c7da4732a705d7d2b62c149d5594d",
+      "pipeline_contract": "d585db31db0169a8722ff184e817369316acf46b00e3d5f953c301e0bf786a88",
+      "requirements_baseline": "7c323b177c05a2599e7dbb61aaa17fecee60a90237182776ffa518be8ec0d807",
+      "requirements_confirmation": "4b728fae1951ddc4dca75c2765273db6cb8ac19187b0eb3b1e5736449c57a9c5",
+      "scope_snapshot": "687bb640308d8c2f34ac9072d155a08a6ba98d14470ed1aa8974ffae970b61f9"
+    },
+    "policy_version": "pipeline-commands/v1",
+    "scope_hash": "9036781f4c972e482a5a71953ee2fa05cf05ac51882b96b7a632836d9d2741d4",
+    "stage": "green-tests",
+    "tool_version": "0.1.0+codex.20260802075609"
+  },
+  "executor_called": true,
+  "executor_identity": "pipeline-runtime/subprocess-shell-false",
+  "exit_code": 0,
+  "kind": "run-stage",
+  "pytest_policy": {
+    "basetemp": ".ai-dev/runtime/tmp/pytest/e1503e0c7e07",
+    "cacheprovider_disabled": true,
+    "windows_inherited_acl_entry": true
+  },
+  "receipt_hash": "93bdb229c620db3ec2e099039ca2ea2c6a3e03acbf819cdf9eba1b35f4f3125b",
+  "receipt_path": ".ai-dev/history/run-stage/f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb.json",
+  "run_key": "f262c8d6f58cafcc3d7a315070ac693b54689f4860dfc67ffbb5d1feabb263bb",
+  "schema_version": 1,
+  "selected_targets": [
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_describes_three_project_map_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_routes_children_by_final_deliverable",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_contains_context_layers",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_preserves_original_fields",
+    "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_proposal_output_format_in_system"
+  ],
+  "stage": "green-tests",
+  "started_at": "2026-08-12T08:25:52.506617+00:00",
+  "status": "passed",
+  "stderr_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_path": ".ai-dev/runtime/system/logs/run-stage/6157f2fa519e7644ff6788ab628cb2f1befb66ec8c18c0da58d096adc45bade0/stderr.log",
+  "stdout_hash": "7548474fb14d06939e7c5c04118884c7575e481e66341dcb60a44054161cc931",
+  "stdout_path": ".ai-dev/runtime/system/logs/run-stage/6157f2fa519e7644ff6788ab628cb2f1befb66ec8c18c0da58d096adc45bade0/stdout.log",
+  "strict_incremental_gate": {
+    "reason": "pytest declares explicit test targets",
+    "scope": "targeted",
+    "status": "not-applicable",
+    "targets": [
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes",
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_describes_three_project_map_layers",
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_routes_children_by_final_deliverable",
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_contains_context_layers",
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_user_payload_preserves_original_fields",
+      "backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_proposal_output_format_in_system"
+    ]
+  },
+  "test_summary": {
+    "counts": {
+      "passed": 6
+    },
+    "framework": "pytest",
+    "observed_tests": 6
+  },
+  "timed_out": false
+}

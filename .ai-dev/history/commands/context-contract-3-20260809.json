@@ -1,0 +1,39 @@
+{
+  "after_digest": "029b8d48f05593b90a5a2b099417be08a1dd47ef3b1382ad489d5c107f6a7720",
+  "before_digest": "50cb6dad55fd02f470439e32797fe23d5993dfc08cb400b21db28d2041f7dfb7",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-TOOL-EVENT-PERSISTENCE",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "消息顺序为 user、assistant(tool_calls)、tool(tool_result)、final assistant；工具事件与终态同事务提交；幂等重放不重复写入。",
+      "input": "对 completed 与 blocked Turn 分别提交两组 tool_call/tool_result 事件，并对同一 turn/attempt 重放。",
+      "level": "integration",
+      "mocked_components": [],
+      "preconditions": [
+        "使用真实临时 SQLite 数据库。",
+        "每次断言前重新打开数据库会话。"
+      ],
+      "purpose": "证明原始工具链属于持久聊天历史，且终态重放不会生成重复事件。",
+      "real_components": [
+        "ProjectTurnService",
+        "ProjectSessionService",
+        "ProjectMessageRecord",
+        "SQLite"
+      ],
+      "risk": "concurrency",
+      "source_path": "backend/tests/features/sessions/test_turn_service.py",
+      "test_symbol": "test_terminal_result_persists_tool_events_atomically_and_idempotently"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "30156cf38db7a65693096ba57e830bbafb9ed8f3f40a58767dd087ac794712a6",
+  "receipt_path": ".ai-dev/history/commands/context-contract-3-20260809.json",
+  "run_id": "context-contract-3-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

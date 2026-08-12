@@ -1,0 +1,20 @@
+{
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "blockers": [],
+  "checkpoint": "6361aa37b1f5a79ac9b715216c01bed10e5413dca73304c424be99bdbfc0b3c4",
+  "gate_hash": "2c11338b0aff5ce4a58fe839f003d9e1a5968fdcc9d02819c12d3a40f1aef2ec",
+  "head_sha": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "impact_fingerprint": "fa13cf882a0b9ee6e38f0ca0db07d9b12bfa2dbf7ec7d3a0a6006188f1ff59a1",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "4596123e0bdc8291e9556f25689864e9f7e21bf0debe4b7aea2ed69e41e3eba5",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "79aa81edc8d5ebf9c5d373be59383da97d80c9e255950ffab553ce96f0777312"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-RUNTIME-MESSAGE-EXECUTION-001/2c11338b0aff5ce4a58fe839f003d9e1a5968fdcc9d02819c12d3a40f1aef2ec.json",
+  "remediation_work_items": [],
+  "schema_version": 1,
+  "status": "targeted"
+}

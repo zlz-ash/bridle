@@ -16,6 +16,7 @@ import type {
   InterfaceContractArtifactPage,
   MapScanJob,
   MapArbitrationPage,
+  MapArbitrationResolution,
   ModuleCandidate,
   ModuleCandidatePage,
   ModuleInterfaceCandidate,
@@ -183,4 +184,13 @@ export const projectMapApi = {
   arbitration: (projectId: string) =>
     apiClient.get<MapArbitrationPage>(`/projects/${projectId}/map/arbitration`)
       .then((response) => response.data),
+  resolveArbitration: (
+    projectId: string,
+    objectionId: string,
+    decision: 'accepted' | 'rejected',
+  ) =>
+    apiClient.post<MapArbitrationResolution>(
+      `/projects/${projectId}/map/arbitration/${objectionId}/resolve`,
+      { decision, resolution: {}, actor: 'human' },
+    ).then((response) => response.data),
 };

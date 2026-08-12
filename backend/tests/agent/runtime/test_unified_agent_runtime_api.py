@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import AsyncGenerator
@@ -15,10 +16,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import bridle.agent.container.backend as container_backend_module
+import bridle.agent.container.candidate_service as candidate_service_module
 import bridle.agent.runtime.gateway as gateway_module
+import bridle.features.project_map.store as project_map_store_module
 import bridle.logging.facade as logging_facade_module
 import bridle.observability.facade as observability_facade_module
 from bridle.agent.container.boundary import compute_boundary_fingerprint
+from bridle.agent.container.candidate_path_guard import existing_candidate_root
 from bridle.agent.container.candidate_service import CandidateExecutionService
 from bridle.agent.container.image_identity import require_immutable_image_reference
 from bridle.agent.context.template import ContextTemplateBuilder
@@ -29,6 +33,7 @@ from bridle.agent.providers.deepseek_agent_provider import (
 from bridle.agent.runtime.host import AgentRuntimeHost
 from bridle.agent.runtime.mailbox import MailboxResult
 from bridle.agent.runtime.modification_workflow import (
+    ModificationEvent,
     ModificationState,
     ModificationWorkflow,
 )
@@ -40,6 +45,7 @@ from bridle.agent.runtime.schemas import (
     SidecarProposalSchema,
 )
 from bridle.agent.tools.registry import AgentToolRegistry
+from bridle.api.errors import ConflictError
 from bridle.database import configure_sqlite_engine
 from bridle.features.project_map.patch_schemas import PlanPatchSchema
 from bridle.features.project_map.store import ProjectPlanStore
@@ -178,10 +184,41 @@ async def _open_ready_project(client, root: Path) -> dict:
     return project
 
 
+def _materialize_execution_node(
+    store: ProjectPlanStore,
+    node_id: str,
+) -> dict:
+    snapshot = store.module_execution_snapshot(node_id)
+    workflow = ModificationWorkflow(store)
+    contract = freeze_contract_for_candidate_identity(
+        workflow,
+        node_id,
+        project_root=store.project_root,
+        test_commands=list(snapshot["test_commands"]),
+        test_paths=[item["path"] for item in snapshot["test_entities"]],
+        map_seq=store.latest_change_seq(),
+        boundary_fingerprint=compute_boundary_fingerprint(
+            module_id=str(snapshot["module_id"]),
+            implementation_entities=list(snapshot["implementation_entities"]),
+            test_entities=list(snapshot["test_entities"]),
+            interfaces=list(snapshot.get("interfaces") or []),
+            readonly_files=[],
+            test_dir=snapshot.get("test_dir"),
+        ),
+        image_version=TEST_AGENT_IMAGE_DIGEST,
+    )
+    advance_to_implementing(workflow, node_id, contract)
+    execution_spec = store.get_node(node_id)["execution_spec"]
+    assert execution_spec is not None
+    return execution_spec
+
+
 async def _open_execution_ready_session(
     client,
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    before_freeze=None,
 ) -> tuple[dict, dict, ProjectPlanStore]:
     source = root / "src" / "atomic.py"
     source.parent.mkdir(parents=True)
@@ -243,8 +280,27 @@ async def _open_execution_ready_session(
     )
     assert planned.status_code == 201, planned.text
     store = ProjectPlanStore(root, project_id=project["id"])
+    assert store.get_node("atomic-node").get("execution_spec") is None
+    planning_map_seq = store.latest_change_seq()
+    store.patch(
+        PlanPatchSchema.model_validate(
+            {
+                "add_nodes": [
+                    {
+                        "id": "unrelated-node",
+                        "title": "Unrelated",
+                        "goal": "Advance the map after planning",
+                        "node_type": "research",
+                    }
+                ]
+            }
+        )
+    )
+    assert store.latest_change_seq() > planning_map_seq
     snapshot = store.module_execution_snapshot("atomic-node")
     workflow = ModificationWorkflow(store)
+    if before_freeze is not None:
+        before_freeze(store, snapshot)
     contract = freeze_contract_for_candidate_identity(
         workflow,
         "atomic-node",
@@ -262,6 +318,8 @@ async def _open_execution_ready_session(
         ),
         image_version=TEST_AGENT_IMAGE_DIGEST,
     )
+    materialized = store.get_node("atomic-node")["execution_spec"]
+    assert materialized["base_map_seq"] == contract.map_seq
     advance_to_implementing(workflow, "atomic-node", contract)
     changed = await client.post(
         f"/api/v1/sessions/{session['id']}/role",
@@ -269,6 +327,673 @@ async def _open_execution_ready_session(
     )
     assert changed.status_code == 200, changed.text
     return project, session, store
+
+
+@pytest.mark.asyncio
+async def test_contract_freeze_never_exposes_partial_execution_spec(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_prepare = CandidateExecutionService.prepare_from_snapshot
+    original_record_change = ProjectPlanStore._record_change
+    failed_store: dict[str, ProjectPlanStore] = {}
+
+    def install_failure(store: ProjectPlanStore, _snapshot: dict) -> None:
+        failed_store["store"] = store
+
+        def fail_prepare(*_args, **_kwargs):
+            raise ValueError("candidate_preparation_failed")
+
+        monkeypatch.setattr(
+            CandidateExecutionService,
+            "prepare_from_snapshot",
+            fail_prepare,
+        )
+
+    failed_root = test_workspace / "atomic-freeze-failure"
+    failed_root.mkdir()
+    with pytest.raises(ConflictError):
+        await _open_execution_ready_session(
+            client,
+            failed_root,
+            monkeypatch,
+            before_freeze=install_failure,
+        )
+
+    failed = failed_store["store"]
+    assert failed.get_active_test_contract("atomic-node") is None
+    failed_node = failed.get_node("atomic-node")
+    assert failed_node.get("execution_spec") is None
+    assert failed_node.get("execution_spec_status") is None
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        original_prepare,
+    )
+    observed_visibility: list[tuple[bool, bool]] = []
+    dispatch_blocked: list[bool] = []
+    dispatch_results: list[dict] = []
+    dispatch_errors: list[Exception] = []
+    dispatch_workers: list[threading.Thread] = []
+    dispatch_started = threading.Event()
+    dispatch_finished = threading.Event()
+    prepared_candidate_id: dict[str, str] = {}
+
+    def install_visibility_probe(store: ProjectPlanStore, _snapshot: dict) -> None:
+        def prepare_with_capture(service, snapshot, *args, **kwargs):
+            setup = original_prepare(service, snapshot, *args, **kwargs)
+            prepared_candidate_id["value"] = setup.candidate_id
+            return setup
+
+        def record_change_with_probe(
+            connection,
+            entity_type: str,
+            entity_id: str,
+            operation: str,
+            payload: dict | None = None,
+        ) -> None:
+            original_record_change(
+                connection,
+                entity_type,
+                entity_id,
+                operation,
+                payload,
+            )
+            if entity_type != "test_contract" or operation != "freeze":
+                return
+            observer = ProjectPlanStore(
+                store.project_root,
+                project_id=store.project_id,
+            )
+            observed_visibility.append((
+                observer.get_active_test_contract("atomic-node") is None,
+                observer.get_node("atomic-node").get("execution_spec_status") is None,
+            ))
+
+            def attempt_dispatch() -> None:
+                dispatch_started.set()
+                try:
+                    dispatch_results.append(
+                        observer.dispatch_child_agent(
+                            "atomic-node",
+                            target_role="executing",
+                            parent_turn_id="atomic-freeze-observer-turn",
+                            owner_session_id="atomic-freeze-observer-session",
+                            dispatch_parameters={
+                                "candidate_id": prepared_candidate_id["value"],
+                            },
+                        )
+                    )
+                except Exception as exc:
+                    dispatch_errors.append(exc)
+                finally:
+                    dispatch_finished.set()
+
+            worker = threading.Thread(target=attempt_dispatch)
+            dispatch_workers.append(worker)
+            worker.start()
+            assert dispatch_started.wait(timeout=5)
+            dispatch_blocked.append(not dispatch_finished.wait(timeout=0.2))
+
+        monkeypatch.setattr(
+            CandidateExecutionService,
+            "prepare_from_snapshot",
+            prepare_with_capture,
+        )
+        monkeypatch.setattr(
+            ProjectPlanStore,
+            "_record_change",
+            staticmethod(record_change_with_probe),
+        )
+
+    success_root = test_workspace / "atomic-freeze-success"
+    success_root.mkdir()
+    _project, _session, success = await _open_execution_ready_session(
+        client,
+        success_root,
+        monkeypatch,
+        before_freeze=install_visibility_probe,
+    )
+
+    assert dispatch_finished.wait(timeout=5)
+    for worker in dispatch_workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    assert observed_visibility == [(True, True)]
+    assert dispatch_blocked == [True]
+    assert dispatch_errors == []
+    assert len(dispatch_results) == 1
+    assert success.get_active_test_contract("atomic-node") is not None
+    assert success.get_node("atomic-node")["execution_spec_status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_same_contract_replay_preserves_materialized_candidate(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "idempotent-contract-replay"
+    root.mkdir()
+    _project, _session, store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+    before_spec = store.get_node("atomic-node")["execution_spec"]
+    active = store.get_active_test_contract("atomic-node")
+    assert active is not None
+    candidate = existing_candidate_root(
+        root,
+        str(before_spec["module_id"]),
+        str(before_spec["candidate_id"]),
+    )
+    child_change = candidate / "project" / "src" / "atomic.py"
+    child_change.write_text("VALUE = 2\n", encoding="utf-8")
+    child_output = candidate / "output" / "child-progress.txt"
+    child_output.write_text("in progress\n", encoding="utf-8")
+
+    def reject_rebuild(*_args, **_kwargs):
+        raise AssertionError("same contract replay rebuilt its candidate")
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        reject_rebuild,
+    )
+    replay = ModificationWorkflow(store).freeze_test_contract(
+        "atomic-node",
+        contract_version=str(active["contract_version"]),
+        snapshot=dict(active["snapshot"]),
+    )
+
+    assert replay["applied"] is False
+    assert replay["materialized_execution_node_ids"] == []
+    assert store.get_node("atomic-node")["execution_spec"] == before_spec
+    assert child_change.read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert child_output.read_text(encoding="utf-8") == "in progress\n"
+
+
+def test_concurrent_first_contract_freeze_materializes_candidate_once(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "concurrent-contract-freeze"
+    root.mkdir()
+    source = root / "src" / "atomic.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    test_file = root / "tests" / "test_atomic.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_atomic():\n    assert True\n", encoding="utf-8")
+    store = ProjectPlanStore(root, project_id="concurrent-contract-freeze")
+    store.initialize()
+    store.patch(
+        PlanPatchSchema.model_validate(
+            {
+                "add_nodes": [
+                    {
+                        "id": "atomic-node",
+                        "title": "Atomic node",
+                        "goal": "Freeze one candidate under concurrency",
+                        "node_type": "code_change",
+                        "module_id": "atomic-module",
+                        "files": ["src/atomic.py"],
+                        "tests": ["pytest tests/test_atomic.py -q"],
+                    }
+                ]
+            }
+        )
+    )
+    store.rescan()
+    snapshot = store.module_execution_snapshot("atomic-node")
+    map_seq = store.latest_change_seq()
+    boundary_fingerprint = compute_boundary_fingerprint(
+        module_id=str(snapshot["module_id"]),
+        implementation_entities=list(snapshot["implementation_entities"]),
+        test_entities=list(snapshot["test_entities"]),
+        interfaces=list(snapshot.get("interfaces") or []),
+        readonly_files=[],
+        test_dir=snapshot.get("test_dir"),
+    )
+    ModificationWorkflow(store).apply(
+        "atomic-node",
+        event=ModificationEvent.START,
+        event_id="setup:atomic-node:start",
+    )
+
+    original_prepare = CandidateExecutionService.prepare_from_snapshot
+    prepare_lock = threading.Lock()
+    first_prepare_started = threading.Event()
+    second_prepare_started = threading.Event()
+    release_prepare = threading.Event()
+    prepare_calls = 0
+
+    def counted_prepare(service, candidate_snapshot, *args, **kwargs):
+        nonlocal prepare_calls
+        with prepare_lock:
+            prepare_calls += 1
+            if prepare_calls == 1:
+                first_prepare_started.set()
+            else:
+                second_prepare_started.set()
+        assert release_prepare.wait(timeout=5)
+        return original_prepare(service, candidate_snapshot, *args, **kwargs)
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        counted_prepare,
+    )
+    start = threading.Barrier(2)
+    results: list[object] = []
+    failures: list[BaseException] = []
+
+    def freeze_once() -> None:
+        try:
+            reopened = ProjectPlanStore.open_existing(root)
+            start.wait(timeout=5)
+            results.append(
+                freeze_contract_for_candidate_identity(
+                    ModificationWorkflow(reopened),
+                    "atomic-node",
+                    project_root=root,
+                    test_commands=list(snapshot["test_commands"]),
+                    test_paths=[item["path"] for item in snapshot["test_entities"]],
+                    map_seq=map_seq,
+                    boundary_fingerprint=boundary_fingerprint,
+                    image_version=TEST_AGENT_IMAGE_DIGEST,
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - asserted in parent thread
+            failures.append(exc)
+
+    workers = [threading.Thread(target=freeze_once) for _index in range(2)]
+    for worker in workers:
+        worker.start()
+    assert first_prepare_started.wait(timeout=5)
+    second_prepare_started.wait(timeout=0.5)
+    release_prepare.set()
+    for worker in workers:
+        worker.join(timeout=10)
+
+    assert not failures
+    assert all(not worker.is_alive() for worker in workers)
+    assert len(results) == 2
+    assert prepare_calls == 1
+    contract_versions = {result.contract_version for result in results}
+    assert len(contract_versions) == 1
+    assert store.get_test_contract("atomic-node", contract_versions.pop()) is not None
+
+
+@pytest.mark.asyncio
+async def test_execution_spec_lifecycle_logs_are_complete_and_redacted(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="bridle")
+    sink = _EventSink()
+    facade = LoggingFacade(sinks=[sink])
+    monkeypatch.setattr(
+        project_map_store_module,
+        "get_logging_facade",
+        lambda: facade,
+    )
+    monkeypatch.setattr(
+        candidate_service_module,
+        "get_logging_facade",
+        lambda: facade,
+    )
+    monkeypatch.setattr(gateway_module, "get_logging_facade", lambda: facade)
+    root = test_workspace / "execution-spec-log-contract"
+    root.mkdir()
+    _project, session, _store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+
+    class _BlockedExecutingProvider:
+        name = "execution-spec-log-provider"
+
+        async def generate(self, context):
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="blocked",
+                reason="log contract probe",
+                summary="log contract probe",
+            )
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        lambda *_args, **_kwargs: _BlockedExecutingProvider(),
+    )
+    result = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "exercise execution-spec logs", "node_id": "atomic-node"},
+    )
+    assert result.status_code == 201, result.text
+
+    changed = await client.post(
+        f"/api/v1/sessions/{session['id']}/role",
+        json={"role": "planning", "actor": "user", "confirmed": True},
+    )
+    assert changed.status_code == 200, changed.text
+
+    class _DispatchExecutingProvider:
+        name = "execution-spec-child-log-provider"
+
+        def __init__(self, registry: AgentToolRegistry) -> None:
+            self._registry = registry
+
+        async def generate(self, context):
+            assert context.role == "planning"
+            dispatched = await _execute_tool(
+                self._registry,
+                "dispatch_child_agent",
+                {"node_id": "atomic-node", "target_role": "executing"},
+                tool_call_id="execution-spec-log-dispatch-child",
+            )
+            attempt_id = str(dispatched["attempt_id"])
+            for delivery_attempt in range(1, 4):
+                awaited = await self._registry.execute(
+                    "await_child_result",
+                    {"attempt_id": attempt_id},
+                    tool_call_id=(
+                        "execution-spec-log-await-child-"
+                        f"{delivery_attempt}"
+                    ),
+                )
+                if str(awaited.get("attempt_id", "")) == attempt_id:
+                    break
+                if not awaited.get("retryable") or delivery_attempt == 3:
+                    raise RuntimeError(
+                        str(awaited.get("error_code") or "child_result_delivery_failed")
+                    )
+            return PlanningProposalSchema(
+                role="planning",
+                terminal_status="completed",
+                reason="",
+                summary="execution child log probe completed",
+                orchestration_summary="execution child log probe completed",
+                child_attempt_ids=[attempt_id],
+            )
+
+    def create_provider(context=None, **kwargs):
+        assert context is not None
+        if context.role == "planning":
+            return _DispatchExecutingProvider(kwargs["tool_registry"])
+        return _BlockedExecutingProvider()
+
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        create_provider,
+    )
+    child_result = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "dispatch execution child for log coverage"},
+    )
+    assert child_result.status_code == 201, child_result.text
+
+    lifecycle = [
+        event for event in sink.events
+        if event.action in {
+            "candidate_execution_spec.materialize",
+            "candidate_execution_spec.load",
+            "candidate_execution_spec.reused",
+        } and event.status == "completed"
+    ]
+    actions = [event.action for event in lifecycle]
+    assert "candidate_execution_spec.materialize" in actions
+    assert "candidate_execution_spec.load" in actions
+    assert actions.count("candidate_execution_spec.reused") >= 2
+    reused = [
+        event for event in lifecycle
+        if event.action == "candidate_execution_spec.reused"
+    ]
+    assert any("attempt_id" not in event.detail for event in reused)
+    assert any("attempt_id" in event.detail for event in reused)
+    for event in lifecycle:
+        payload = event.to_dict()
+        assert payload.get("node_id") or event.detail.get("node_id")
+        for field in (
+            "candidate_id",
+            "boundary_fingerprint",
+            "image_digest",
+            "result",
+        ):
+            assert event.detail.get(field)
+        assert event.duration_ms is not None and event.duration_ms >= 0
+    serialized = json.dumps(
+        [event.to_dict() for event in lifecycle],
+        ensure_ascii=False,
+        default=str,
+    )
+    assert "VALUE = 1" not in serialized
+    assert str(root.resolve()) not in serialized
+    assert "candidate_workspace_ref" not in serialized
+
+    workspace_events = [
+        {
+            "action": getattr(record, "action", None),
+            "status": getattr(record, "status", None),
+            "detail": getattr(record, "detail", None),
+        }
+        for record in caplog.records
+        if record.getMessage() == "candidate_workspace_built"
+    ]
+    assert workspace_events
+    workspace_serialized = json.dumps(
+        workspace_events,
+        ensure_ascii=False,
+        default=str,
+    )
+    assert str(root.resolve()) not in workspace_serialized
+    for event in workspace_events:
+        detail = event["detail"]
+        assert isinstance(detail, dict)
+        assert "root" not in detail
+        assert not any(
+            isinstance(value, str) and Path(value).is_absolute()
+            for value in detail.values()
+        )
+
+
+@pytest.mark.asyncio
+async def test_executing_dispatch_requires_pre_materialized_node_execution_spec(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "pre-materialized-execution-spec"
+    root.mkdir()
+    _project, session, store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+
+    node = store.get_node("atomic-node")
+    execution_spec = node.get("execution_spec")
+    assert isinstance(execution_spec, dict)
+    assert {
+        "candidate_id",
+        "candidate_workspace_ref",
+        "boundary_fingerprint",
+        "read_set",
+        "write_set",
+        "test_commands",
+        "image_digest",
+        "materialized_at",
+        "base_map_seq",
+        "module_id",
+    } <= execution_spec.keys()
+    assert not Path(str(execution_spec["candidate_workspace_ref"])).is_absolute()
+    assert str(execution_spec["image_digest"]).startswith("sha256:")
+
+    def fail_if_dispatch_rebuilds_candidate(*_args, **_kwargs):
+        raise AssertionError("dispatch_rebuilt_pre_materialized_candidate")
+
+    class _BlockedExecutingProvider:
+        name = "pre-materialized-execution-provider"
+
+        async def generate(self, context):
+            assert context.role == "executing"
+            return ExecutingProposalSchema(
+                role="executing",
+                terminal_status="blocked",
+                reason="execution spec dispatch probe",
+                summary="execution spec dispatch probe",
+            )
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        fail_if_dispatch_rebuilds_candidate,
+    )
+    monkeypatch.setattr(
+        gateway_for_client(client)._provider_factory,
+        "create",
+        lambda *_args, **_kwargs: _BlockedExecutingProvider(),
+    )
+    result = await submit_turn_and_wait(
+        client,
+        session["id"],
+        json={"content": "dispatch frozen execution spec", "node_id": "atomic-node"},
+    )
+
+    assert result.status_code == 201, result.text
+    attempts = [
+        item
+        for item in store.list_child_attempts_for_recovery()
+        if item["attempt"]["node_id"] == "atomic-node"
+    ]
+    assert len(attempts) == 1
+    assert attempts[0]["attempt"]["status"] == "blocked"
+    assert attempts[0]["attempt"]["provider_request_state"] == "finished"
+    assert attempts[0]["result"]["result_status"] == "blocked"
+    assert (
+        store.get_modification_workflow("atomic-node")["state"]
+        == ModificationState.IMPLEMENTING.value
+    )
+
+
+@pytest.mark.asyncio
+async def test_executing_redispatch_reuses_node_execution_spec_without_rebuild(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = test_workspace / "execution-spec-redispatch"
+    root.mkdir()
+    _project, session, store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+    before = store.get_node("atomic-node")["execution_spec"]
+    frozen = json.dumps(before, ensure_ascii=False, sort_keys=True)
+
+    def fail_if_candidate_is_rebuilt(*_args, **_kwargs):
+        raise AssertionError("candidate_rebuilt_during_redispatch")
+
+    monkeypatch.setattr(
+        CandidateExecutionService,
+        "prepare_from_snapshot",
+        fail_if_candidate_is_rebuilt,
+    )
+    parameters = {"candidate_id": before["candidate_id"]}
+    first = store.dispatch_child_agent(
+        "atomic-node",
+        target_role="executing",
+        parent_turn_id="redispatch-turn",
+        owner_session_id=session["id"],
+        dispatch_parameters=parameters,
+    )
+    repeated = store.dispatch_child_agent(
+        "atomic-node",
+        target_role="executing",
+        parent_turn_id="redispatch-turn",
+        owner_session_id=session["id"],
+        dispatch_parameters=parameters,
+    )
+
+    assert repeated["attempt_id"] == first["attempt_id"]
+    assert repeated["generation"] == first["generation"] == 1
+    assert json.dumps(
+        store.get_node("atomic-node")["execution_spec"],
+        ensure_ascii=False,
+        sort_keys=True,
+    ) == frozen
+    assert len(store.list_child_attempts_for_recovery()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("variant", "replacement", "expected_error_code"),
+    [
+        ("missing_ref", None, "candidate_rel_required"),
+        ("path_escape", "../escape", "candidate_rel_invalid"),
+        ("mutable_image", "bridle-agent:latest", "execution_spec_image_not_immutable"),
+    ],
+)
+async def test_executing_dispatch_rejects_invalid_execution_spec_before_attempt(
+    client,
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variant: str,
+    replacement: str | None,
+    expected_error_code: str,
+) -> None:
+    root = test_workspace / f"execution-spec-invalid-{variant}"
+    root.mkdir()
+    _project, session, store = await _open_execution_ready_session(
+        client,
+        root,
+        monkeypatch,
+    )
+    spec = dict(store.get_node("atomic-node")["execution_spec"])
+    if variant == "missing_ref":
+        spec.pop("candidate_workspace_ref")
+    elif variant == "path_escape":
+        spec["candidate_workspace_ref"] = replacement
+    else:
+        spec["image_digest"] = replacement
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        connection.execute(
+            "UPDATE plan_nodes SET payload=json_set(payload, "
+            "'$.execution_spec', json(?)) WHERE id='atomic-node'",
+            (json.dumps(spec, ensure_ascii=False),),
+        )
+        connection.commit()
+        before_count = int(
+            connection.execute("SELECT COUNT(*) FROM child_attempts").fetchone()[0]
+        )
+
+    with pytest.raises(ConflictError) as exc_info:
+        store.dispatch_child_agent(
+            "atomic-node",
+            target_role="executing",
+            parent_turn_id="invalid-spec-turn",
+            owner_session_id=session["id"],
+            dispatch_parameters={"candidate_id": spec.get("candidate_id")},
+        )
+
+    assert exc_info.value.api_error.code == expected_error_code
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        after_count = int(
+            connection.execute("SELECT COUNT(*) FROM child_attempts").fetchone()[0]
+        )
+    assert after_count == before_count == 0
 
 
 async def _restart_gateway_for_test(client, db):
@@ -298,7 +1023,7 @@ class _CaptureProvider:
                 await _execute_tool(
                     self._registry,
                     "read_project_map",
-                    {"mode": "overview"},
+                    {"layer": "plan", "mode": "overview"},
                     tool_call_id="capture-read-map",
                 )
             )
@@ -355,6 +1080,22 @@ class _CaptureProvider:
                             or "child_result_delivery_failed"
                         )
                     )
+            self._tool_results.append(
+                await _execute_tool(
+                    self._registry,
+                    "read_project_map",
+                    {"layer": "code", "mode": "overview"},
+                    tool_call_id="capture-read-code-map",
+                )
+            )
+            self._tool_results.append(
+                await _execute_tool(
+                    self._registry,
+                    "read_project_map",
+                    {"layer": "semantic", "mode": "overview"},
+                    tool_call_id="capture-read-semantic-map",
+                )
+            )
         else:
             candidate_root = Path(
                 context.tool_capabilities["sandbox"]["workspace_root"]
@@ -467,9 +1208,40 @@ class _DispatchProvider:
         self._dispatched = dispatched
         self._release = release
         self._await_results = await_results
+        self._conversation_events: list[dict] = []
+
+    def drain_conversation_events(self) -> list[dict]:
+        events = list(self._conversation_events)
+        self._conversation_events.clear()
+        return events
 
     async def generate(self, context):
         if context.role == "mapping":
+            self._conversation_events = [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "mapping-read-1",
+                            "type": "function",
+                            "function": {
+                                "name": "read_project_map",
+                                "arguments": '{"layer":"semantic","mode":"overview"}',
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "content": '{"status":"completed"}',
+                    "tool_result": {
+                        "tool_call_id": "mapping-read-1",
+                        "tool_name": "read_project_map",
+                        "result": {"status": "completed"},
+                    },
+                },
+            ]
             return MappingProposalSchema(
                 role="mapping",
                 terminal_status="completed",
@@ -1130,6 +1902,7 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
     request_cancelled = asyncio.Event()
     release = asyncio.Event()
     request_timeouts: list[float] = []
+    observed_turn_grants = []
 
     class _BlockingClient:
         async def chat_completion(self, **kwargs):
@@ -1157,6 +1930,9 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
     def create_provider(context=None, **kwargs):
         nonlocal provider_calls
         assert context is not None
+        registry = kwargs["tool_registry"]
+        assert registry._authorization_context is not None
+        observed_turn_grants.append(registry._authorization_context.grant)
         provider_calls += 1
         if provider_calls == 1:
             return DeepSeekAgentProvider(
@@ -1174,12 +1950,16 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
         create_provider,
     )
     try:
-        failed = await asyncio.wait_for(
+        failed_task = asyncio.create_task(
             submit_turn_and_wait(
                 client,
                 session["id"],
                 json={"content": "block until provider wall deadline"},
-            ),
+            )
+        )
+        await asyncio.wait_for(request_started.wait(), timeout=5.0)
+        failed = await asyncio.wait_for(
+            failed_task,
             timeout=2.0,
         )
         assert failed.status_code == 200, failed.text
@@ -1201,6 +1981,8 @@ async def test_gateway_wall_watchdog_releases_same_session_turn_lock(
         assert continued.status_code == 201, continued.text
         assert continued.json()["content"] == "continued after wall timeout"
         assert provider_calls == 2
+        assert observed_turn_grants
+        assert all(grant.expires_at is None for grant in observed_turn_grants)
     finally:
         await client.post(f"/api/v1/sessions/{session['id']}/close")
 
@@ -1311,7 +2093,7 @@ async def test_same_parent_runtime_switches_planning_mapping_and_sidecar_grants(
         assert response.status_code == 201, response.text
         stale = await turn_registries[-1].execute(
             "read_project_map",
-            {},
+            {"layer": "plan"},
             tool_call_id=f"stale-{index}",
         )
         assert stale["error_code"] == "grant_revoked"
@@ -1361,6 +2143,7 @@ async def test_mapping_and_implementer_children_receive_strict_derived_grants(
             json={"project_id": project["id"], "title": "Child grants"},
         )
     ).json()
+    store = ProjectPlanStore(root, project_id=project["id"])
     gateway = gateway_for_client(client)
     host, _ = await gateway._components_for(db)
     original_create_runtime = host.create_runtime
@@ -1420,6 +2203,7 @@ async def test_mapping_and_implementer_children_receive_strict_derived_grants(
                 tool_call_id="child-grants-patch",
             )
             assert patch_result["status"] == "completed"
+            _materialize_execution_node(store, "implementer-child")
             attempt_ids: list[str] = []
             for node_id, target_role in (
                 ("mapping-child", "mapping"),
@@ -1519,6 +2303,7 @@ async def test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_dr
             json={"project_id": project["id"], "title": "Run command lineage"},
         )
     ).json()
+    store = ProjectPlanStore(root, project_id=project["id"])
     gateway = gateway_for_client(client)
     host, _ = await gateway._components_for(db)
     original_create_runtime = host.create_runtime
@@ -1578,6 +2363,7 @@ async def test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_dr
                 },
                 tool_call_id="prepare-run-command-nodes",
             )
+            _materialize_execution_node(store, "implementer-probe")
             dispatched = await _execute_tool(
                 self._registry,
                 "dispatch_child_agent",
@@ -1752,7 +2538,6 @@ async def test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_dr
         assert planned.status_code == 201, planned.text
         assert set(runtime_captures) == {"parent", "child"}
 
-        store = ProjectPlanStore(root, project_id=project["id"])
         snapshot = store.module_execution_snapshot("command-node")
         workflow = ModificationWorkflow(store)
         contract = freeze_contract_for_candidate_identity(
@@ -1842,6 +2627,10 @@ async def test_gateway_run_command_binds_runtime_lineage_and_rejects_boundary_dr
         } == {sandbox_run_id}
         assert all(
             grant.identity.run_id
+            for grant in (parent_grant, turn_grant, child_grant)
+        )
+        assert all(
+            grant.expires_at is None
             for grant in (parent_grant, turn_grant, child_grant)
         )
         assert bottom_calls[0]["run_id"] == sandbox_run_id
@@ -1953,11 +2742,11 @@ async def test_turn_candidate_identity_is_exact_before_provider(
         root,
         monkeypatch,
     )
-    original_prepare = CandidateExecutionService.prepare_from_snapshot
+    original_load = CandidateExecutionService.load_execution_spec
     provider_calls = 0
 
-    def prepare_with_optional_drift(service, *args, **kwargs):
-        setup = original_prepare(service, *args, **kwargs)
+    def load_with_optional_drift(service, *args, **kwargs):
+        setup = original_load(service, *args, **kwargs)
         if not drift:
             return setup
         return replace(setup, candidate_id=f"{setup.candidate_id}-drift")
@@ -1978,8 +2767,8 @@ async def test_turn_candidate_identity_is_exact_before_provider(
 
     monkeypatch.setattr(
         CandidateExecutionService,
-        "prepare_from_snapshot",
-        prepare_with_optional_drift,
+        "load_execution_spec",
+        load_with_optional_drift,
     )
     monkeypatch.setattr(
         gateway_for_client(client)._provider_factory,
@@ -2195,6 +2984,15 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert tool_results[0]["plan_node_count"] == 0
     assert tool_results[1]["changed_node_ids"] == ["child-node", "planned-node"]
     assert tool_results[2]["runtime_id"]
+    layer_results = {
+        result["layer"]: result
+        for result in tool_results
+        if result.get("layer") in {"code", "semantic"}
+    }
+    assert layer_results["code"]["code_entity_count"] >= 1
+    assert "plan_node_count" not in layer_results["code"]
+    assert layer_results["semantic"]["semantic_module_count"] >= 1
+    assert "code_entity_count" not in layer_results["semantic"]
     assert captured[1].node["id"] == "planned-node"
     assert captured[1].node["module_id"] == "planned-module"
     assert "src/example.py" in captured[1].allowed_files
@@ -2205,7 +3003,7 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert "src/example.py" in sandbox["allowed_files"]
     assert sandbox["candidate_id"] is not None
     assert Path(sandbox["workspace_root"]).name == "project"
-    assert "candidates" in sandbox["workspace_root"]
+    assert Path(sandbox["workspace_root"]).parent.parent.name == "c"
     assert (Path(sandbox["workspace_root"]) / "src" / "example.py").read_text(
         encoding="utf-8"
     ) == "VALUE = 1\n"
@@ -2247,6 +3045,23 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     assert child_result is not None
     assert child_result["result_status"] == "completed"
     assert child_result["node_resolution"] == "applied"
+    child_history = await ProjectSessionService.list_messages(
+        db,
+        session["id"],
+        attempt_id=child_attempt_id,
+    )
+    assert [message.role for message in child_history] == [
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert {message.agent_id for message in child_history} == {
+        f"child-{child_attempt_id}"
+    }
+    assert {message.agent_generation for message in child_history} == {1}
+    assert child_history[0].tool_calls[0]["id"] == "mapping-read-1"
+    assert child_history[1].tool_result["result"]["status"] == "completed"
+    assert "mapping child completed" in child_history[2].content
     child_result_message_id = child_result["result_message_id"]
     final_receipts = await _finalized_attempt_receipts(db, child_attempt_id)
     assert final_receipts[child_attempt_id].result_message_id == child_result_message_id
@@ -2263,10 +3078,7 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
         ).fetchone()[0]
     assert runtime_inputs == 2
     assert child_result_status == "delivered"
-    module_id = captured[1].node.get("module_id") or "planned-node"
-    candidate_root = (
-        root / ".bridle" / "runtime" / "modules" / module_id / "candidates" / sandbox["candidate_id"]
-    )
+    candidate_root = Path(sandbox["workspace_root"]).parent
     assert candidate_root.is_dir()
     result_path = candidate_root / "result.json"
     for _ in range(300):
@@ -2304,7 +3116,7 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
         == contract.contract_version
     )
     assert list(
-        (root / ".bridle" / "runtime" / "modules").rglob("result.json")
+        (root / ".bridle" / "runtime").rglob("result.json")
     ) == [result_path]
     verification_run = store.latest_verification_run("planned-node")
     assert verification_run is not None
@@ -2346,7 +3158,7 @@ async def test_same_session_keeps_messages_tools_skills_and_memory_across_roles(
     ]
     assert captured[0].tool_capabilities["sandbox"].get("candidate_id") is None
     assert overview.json()["plan_node_count"] == 2
-    assert node.json()["status"] == "running"
+    assert node.json()["status"] == "executing"
 
     closed = await client.post(f"/api/v1/sessions/{session['id']}/close")
     closed_history = await client.get(f"/api/v1/sessions/{session['id']}/messages")
@@ -2766,7 +3578,7 @@ async def test_gateway_child_failure_is_applied_and_acked_before_destroy(
 
 
 @pytest.mark.asyncio
-async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_code(
+async def test_gateway_rejects_missing_execution_spec_before_child_attempt(
     recovery_client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2821,24 +3633,13 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
                 tool_call_id="snapshot-error-dispatch",
             )
             snapshot_await_results.append(dict(dispatched))
-            if not dispatched.get("attempt_id"):
-                raise RuntimeError(
-                    str(dispatched.get("error_code") or "child_dispatch_failed")
-                )
-            awaited = await self._registry.execute(
-                "await_child_result",
-                {"attempt_id": dispatched["attempt_id"]},
-                tool_call_id="snapshot-error-await",
-            )
-            snapshot_await_results.append(dict(awaited))
-            assert awaited["attempt_id"] == dispatched["attempt_id"]
+            assert dispatched["status"] == "failed"
             return PlanningProposalSchema(
                 role="planning",
-                terminal_status="completed",
-                reason="",
-                summary="dispatched snapshot error",
-                orchestration_summary="executing child dispatched",
-                child_attempt_ids=[dispatched["attempt_id"]],
+                terminal_status="blocked",
+                reason="execution spec was not materialized",
+                summary="executing child rejected before attempt",
+                orchestration_summary="executing child rejected before attempt",
             )
 
     provider_calls = 0
@@ -2865,29 +3666,23 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
 
     assert response.status_code == 201, (response.text, snapshot_await_results)
     store = ProjectPlanStore(root, project_id=project["id"])
-    assert store.get_node("snapshot-error-node")["status"] == "failed"
-    bundle = _child_attempt_bundle(store, "snapshot-error-node")
-    assert bundle["attempt"]["status"] == "failed"
-    assert bundle["attempt"]["target_role"] == "executing"
-    assert bundle["result"] is not None
-    assert bundle["result"]["result_status"] == "failed"
-    assert bundle["result"]["node_resolution"] == "applied"
-    result_payload = bundle["result"]["result"]
-    assert result_payload["error_code"] == "module_boundary_incomplete"
-    assert result_payload["detail"] == {
-        "path": "src/missing.py",
-        "reason": "missing_implementation_entity",
-    }
-    attempt_id = bundle["attempt"]["attempt_id"]
-    final_receipts = await _finalized_attempt_receipts(db, attempt_id)
-    assert final_receipts[attempt_id].result_message_id == bundle["result"][
-        "result_message_id"
-    ]
+    node = store.get_node("snapshot-error-node")
+    assert node["status"] == "pending"
+    assert node.get("execution_spec") is None
+    assert snapshot_await_results[0]["status"] == "failed"
+    assert snapshot_await_results[0]["error_code"] == "ConflictError"
+    assert snapshot_await_results[0]["message"] == (
+        "Execution node has no valid materialized candidate"
+    )
+    assert not any(
+        item["attempt"]["node_id"] == "snapshot-error-node"
+        for item in store.list_child_attempts_for_recovery()
+    )
     with closing(sqlite3.connect(root / ".bridle" / "mail.db")) as connection:
-        mail_status = connection.execute(
-            "SELECT status FROM mail_messages WHERE message_type='child-result'"
+        child_results = connection.execute(
+            "SELECT COUNT(*) FROM mail_messages WHERE message_type='child-result'"
         ).fetchone()
-    assert mail_status == ("delivered",)
+    assert child_results == (0,)
     parent_handles = [
         handle
         for _, host, _ in gateway_for_client(client)._runtime_components.values()
@@ -2904,7 +3699,7 @@ async def test_gateway_real_execution_snapshot_error_fails_child_and_persists_co
         and event.detail.get("role") == "child"
         and event.detail.get("to_state") == "FAILED"
     ]
-    assert len(failed_events) == 1
+    assert failed_events == []
 
     continued_response = await submit_turn_and_wait(
         client,
@@ -3572,12 +4367,12 @@ async def test_successful_provider_ack_failure_settles_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ack_failure_status", ["busy", "lost_lease"])
+@pytest.mark.parametrize("nack_failure_status", ["busy", "lost_lease"])
 async def test_executing_provider_error_does_not_persist_candidate_result(
     client,
     test_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
-    ack_failure_status: str,
+    nack_failure_status: str,
 ) -> None:
     root = test_workspace / "provider-error-runtime"
     root.mkdir()
@@ -3661,6 +4456,11 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
     )
 
     await submit_turn_and_wait(client, session["id"], json={"content": "plan"})
+    store = ProjectPlanStore(root, project_id=project["id"])
+    execution_specs = {
+        node_id: _materialize_execution_node(store, node_id)
+        for node_id in ("planned-node", "continued-node")
+    }
     parent_runtime_id = next(
         handle.spec.runtime_id
         for _, host, _ in gateway_for_client(client)._runtime_components.values()
@@ -3672,25 +4472,24 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
         f"/api/v1/sessions/{session['id']}/role",
         json={"role": "executing", "actor": "user", "confirmed": True},
     )
-    original_ack = gateway_module.PersistentMailbox.ack
     original_nack = gateway_module.PersistentMailbox.nack
-    failed_ack_attempts = 0
+    failed_nack_attempts = 0
 
-    def fail_runtime_input_ack_once(mailbox, message_id, lease_token, *, target):
-        nonlocal failed_ack_attempts
-        if failed_ack_attempts == 0:
-            failed_ack_attempts += 1
-            if ack_failure_status == "lost_lease":
-                released = original_nack(mailbox, message_id, lease_token, target=target)
-                assert released.status == "nacked"
-                return original_ack(mailbox, message_id, lease_token, target=target)
-            return MailboxResult(status=ack_failure_status, message_id=message_id)
-        return original_ack(mailbox, message_id, lease_token, target=target)
+    def fail_runtime_input_nack_once(mailbox, message_id, lease_token, *, target):
+        nonlocal failed_nack_attempts
+        if failed_nack_attempts == 0:
+            failed_nack_attempts += 1
+            released = original_nack(mailbox, message_id, lease_token, target=target)
+            assert released.status == "nacked"
+            if nack_failure_status == "lost_lease":
+                return original_nack(mailbox, message_id, lease_token, target=target)
+            return MailboxResult(status="busy", message_id=message_id)
+        return original_nack(mailbox, message_id, lease_token, target=target)
 
     monkeypatch.setattr(
         gateway_module.PersistentMailbox,
-        "ack",
-        fail_runtime_input_ack_once,
+        "nack",
+        fail_runtime_input_nack_once,
     )
     failed = await asyncio.wait_for(
         submit_turn_and_wait(
@@ -3704,14 +4503,17 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
     assert failed.json()["status"] == "failed"
     assert failed.json()["error_code"] == "RuntimeError"
     candidate_roots = [
-        path
-        for path in (root / ".bridle" / "runtime" / "modules").rglob("candidates/*")
-        if path.is_dir()
+        existing_candidate_root(
+            root,
+            str(spec["module_id"]),
+            str(spec["candidate_id"]),
+        )
+        for spec in execution_specs.values()
     ]
-    assert candidate_roots
+    assert all(path.is_dir() for path in candidate_roots)
     assert all(not (path / "result.json").exists() for path in candidate_roots)
-    assert failed_ack_attempts == 1
     await asyncio.sleep(1.1)
+    assert failed_nack_attempts == 1
     continued = await asyncio.wait_for(
         submit_turn_and_wait(
             client,
@@ -3735,7 +4537,14 @@ async def test_executing_provider_error_does_not_persist_candidate_result(
             "SELECT status FROM mail_messages "
             "WHERE message_type = 'runtime-input' ORDER BY sequence_no"
         ).fetchall()
-    assert input_statuses == [("delivered",), ("delivered",), ("delivered",)]
+    expected_failed_status = (
+        "retry_wait" if nack_failure_status == "busy" else "delivered"
+    )
+    assert input_statuses == [
+        ("delivered",),
+        (expected_failed_status,),
+        ("delivered",),
+    ]
 
 
 @pytest.mark.asyncio

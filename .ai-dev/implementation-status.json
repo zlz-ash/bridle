@@ -1,0 +1,25 @@
+{
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "boundaries": {
+    "Contract": [
+      "规划提示词将计划节点定义为项目准备实现的能力或功能，并说明其作为可确认、可验收、可追踪项目地图语义锚点的目的",
+      "标题、目标、依赖、节点数量与粒度语义由精确常量合同锁定",
+      "31 项静态上下文回归、GREEN/targeted/LOCAL 收据与双重独立审查形成证据闭环"
+    ],
+    "Live": [],
+    "Unverified": []
+  },
+  "completion_hash": "cbb3ae59e96da1f08668adb2477767b03cb684e9cd05400d11d6e3e6fe37abad",
+  "completion_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/completion.json",
+  "kind": "implementation-status",
+  "schema_version": 1,
+  "status": "completed",
+  "test_totals": {
+    "passed": 31,
+    "warnings": 1
+  },
+  "updated_at": "2026-08-12T10:56:02.886852+00:00",
+  "verified_command_ids": [
+    "plan-node-semantics-tests"
+  ]
+}

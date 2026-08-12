@@ -19,10 +19,12 @@ dependencies = [
     "sse-starlette>=2.1",
     "python-dotenv>=1.0",
     "httpx>=0.28",
+    "jinja2>=3.1",
     "langfuse>=4,<5",
     "tree-sitter>=0.23",
     "tree-sitter-python>=0.23",
     "tree-sitter-typescript>=0.23",
+    "transformers>=4.45,<6",
 ]
 
 [project.scripts]
@@ -30,6 +32,9 @@ bridle = "bridle.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"bridle.agent.memory.assets" = ["*.json"]
 
 [tool.ruff]
 line-length = 120

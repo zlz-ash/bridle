@@ -249,7 +249,7 @@ class _LiveParentProvider:
                         "id": self._state.node_id,
                         "title": "B08 controlled real DeepSeek Child",
                         "goal": (
-                            "Call read_project_map exactly once with mode overview. "
+                            "Call read_project_map exactly once with layer plan and mode overview. "
                             "After the tool result, return a completed sidecar proposal "
                             "with empty findings and evidence_refs."
                         ),

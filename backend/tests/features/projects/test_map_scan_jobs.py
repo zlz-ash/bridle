@@ -396,6 +396,22 @@ async def test_scan_mapping_pages_all_facts_then_uses_token_bounded_recursive_ai
             semantic_batch = dict(context.accessible_context["semantic_batch"])
             self.calls.append(semantic_batch)
             entity_ids = list(dict.fromkeys(semantic_batch["entity_ids"]))
+            payload = dict(semantic_batch.get("payload") or {})
+            blind_spot_ids = [
+                str(spot["id"])
+                for spot in list(payload.get("blind_spots") or [])
+            ]
+            for item in list(payload.get("items") or []):
+                summary = dict(dict(item).get("summary") or {})
+                blind_spot_ids.extend(
+                    str(inference["blind_spot_id"])
+                    for inference in list(summary.get("inferences") or [])
+                    if dict(inference).get("blind_spot_id")
+                )
+                blind_spot_ids.extend(
+                    str(decision["blind_spot_id"])
+                    for decision in list(summary.get("blind_spot_decisions") or [])
+                )
             return MappingProposalSchema(
                 role="mapping",
                 terminal_status="completed",
@@ -409,6 +425,16 @@ async def test_scan_mapping_pages_all_facts_then_uses_token_bounded_recursive_ai
                         "evidence_entity_ids": [entity_ids[0]],
                         "confidence": 0.9,
                     }
+                ],
+                blind_spot_decisions=[
+                    {
+                        "blind_spot_id": spot_id,
+                        "disposition": "not_map_relevant",
+                        "reason": "The static uncertainty does not change semantic module ownership.",
+                        "evidence_entity_ids": [spot_id.replace("blind-", "entity-")],
+                        "confidence": 0.9,
+                    }
+                    for spot_id in blind_spot_ids
                 ],
             )
 
@@ -540,6 +566,74 @@ async def test_scan_job_fails_without_persisting_ai_map_when_ai_omits_an_entity(
         for item in ProjectPlanStore.open_existing(root).list_module_candidates()["items"]
     )
     await coordinator.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_run_scan_mapping_rejects_ai_that_omits_blind_spot_classification(
+    test_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _project(test_workspace, "ai-map-blind-spot-coverage-failure")
+    project_id = "project-ai-map-blind-spot-coverage-failure"
+    store = ProjectPlanStore(root, project_id=project_id)
+    store.ensure_schema()
+    with store._connect() as connection:
+        connection.execute(
+            "INSERT INTO code_entities(id, path, kind, name, parent_id, payload) "
+            "VALUES ('entity-main', 'main.py', 'file', 'main.py', NULL, '{}')"
+        )
+        connection.execute(
+            "INSERT INTO map_blind_spots(id, kind, file_path, range, detail, source, status) "
+            "VALUES ('blind-main', 'dynamic_reference', 'main.py', '{}', '{}', 'static', 'open')"
+        )
+
+    class MissingDecisionProvider:
+        name = "missing-blind-spot-decision-mapper"
+
+        async def generate(self, context: object) -> MappingProposalSchema:
+            entity_ids = list(context.accessible_context["semantic_batch"]["entity_ids"])
+            return MappingProposalSchema(
+                role="mapping",
+                terminal_status="completed",
+                reason="",
+                summary="Grouped entities but intentionally omitted the blind-spot decision.",
+                module_groups=[
+                    {
+                        "module_id": "main",
+                        "name": "Main",
+                        "member_ids": entity_ids,
+                        "evidence_entity_ids": entity_ids,
+                        "confidence": 0.9,
+                    }
+                ],
+            )
+
+    class MissingDecisionProviderFactory:
+        def create(self, context=None, *, budget_override=None, tool_registry=None):
+            del context, budget_override, tool_registry
+            return MissingDecisionProvider()
+
+        def create_memory_optimizer(self):
+            async def optimize(summary: str, evicted: list[dict[str, Any]]) -> str:
+                del evicted
+                return summary
+
+            return optimize
+
+    app = await create_test_app(
+        monkeypatch,
+        test_workspace / "ai-map-blind-spot-coverage-failure-app",
+        provider_factory=MissingDecisionProviderFactory(),
+    )
+
+    with pytest.raises(ValueError, match="blind spot classification coverage mismatch"):
+        await app.state.run_scan_mapping(root, project_id)
+
+    with ProjectPlanStore.open_existing(root)._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM map_objections").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT status FROM map_blind_spots WHERE id = 'blind-main'"
+        ).fetchone()[0] == "open"
 
 
 @pytest.mark.asyncio
@@ -1092,7 +1186,7 @@ async def test_http_scan_job_contract_and_old_rescan_removed(
         if progress is not None:
             progress({"processed": 1, "remaining": 0})
         return {
-            "scan_status": "structure_ready",
+            "scan_status": "ready",
             "entity_count": 1,
             "can_chat": False,
             "can_edit_plan": False,
@@ -1107,7 +1201,7 @@ async def test_http_scan_job_contract_and_old_rescan_removed(
         progress=None,
     ) -> dict[str, Any]:
         return {
-            "scan_status": "ready",
+            "scan_status": "structure_ready",
             "can_chat": True,
             "can_edit_plan": True,
             "readiness_reason": None,
@@ -1280,12 +1374,29 @@ async def test_scan_job_waits_for_ai_mapping_before_completing(
         _cancel_event: threading.Event,
     ) -> dict[str, Any]:
         return {
+            "scan_status": "structure_ready",
+            "entity_count": 1,
+            "progress": {"processed": 1, "remaining": 0},
+        }
+
+    def semantic_scan_succeeds(
+        _self: MapScanJobCoordinator,
+        _store: ProjectPlanStore,
+        _job_id: str,
+        _cancel_event: threading.Event,
+    ) -> dict[str, Any]:
+        return {
             "scan_status": "ready",
             "entity_count": 1,
             "progress": {"processed": 1, "remaining": 0},
         }
 
     monkeypatch.setattr(MapScanJobCoordinator, "_execute_scan", static_scan_succeeds)
+    monkeypatch.setattr(
+        MapScanJobCoordinator,
+        "_execute_semantic_scan",
+        semantic_scan_succeeds,
+    )
 
     coordinator = MapScanJobCoordinator(
         owner_instance_id="app-ai-wait",
@@ -1306,7 +1417,7 @@ async def test_scan_job_waits_for_ai_mapping_before_completing(
 
     assert during_mapping["status"] == "running"
     assert during_mapping["phase"] == "ai_analysis"
-    assert during_mapping["scan_status"] == "ready"
+    assert during_mapping["scan_status"] == "structure_ready"
     assert during_mapping["entity_count"] > 0
     assert mapping_calls == [(root, "project-ai-wait")]
     assert not any(
@@ -1351,7 +1462,7 @@ async def test_scan_job_ai_failure_preserves_static_semantic_map(
         _cancel_event: threading.Event,
     ) -> dict[str, Any]:
         return {
-            "scan_status": "ready",
+            "scan_status": "structure_ready",
             "entity_count": 1,
             "progress": {"processed": 1, "remaining": 0},
         }
@@ -1374,7 +1485,7 @@ async def test_scan_job_ai_failure_preserves_static_semantic_map(
 
     assert failed["phase"] == "ai_analysis", recorder.events
     assert failed["error_code"] == "ai_mapping_failed"
-    assert failed["scan_status"] == "ready"
+    assert failed["scan_status"] == "structure_ready"
     assert failed["entity_count"] > 0
     assert not any(
         action == "project_map_scan_job" and status == "completed"

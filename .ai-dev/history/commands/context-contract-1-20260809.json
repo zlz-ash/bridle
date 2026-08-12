@@ -1,0 +1,39 @@
+{
+  "after_digest": "9d5a5a62b8092e74c7ce13e7cac958262f040718b9aca8a3b7fd102e4b190074",
+  "before_digest": "22bf8aa6289cbdf0d3772d12426361001867b39cfbbe3452cfcf68dd43598190",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-TOOL-RESULT-CONTINUITY",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "第二次模型请求仍含首轮完整工具结果；导出事件严格按 assistant(tool_calls)、tool(tool_result) 排序；不存在即时 Receipt。",
+      "input": "Fake DeepSeek 客户端连续返回工具调用、相同工具调用和最终 proposal，工具结果包含文件正文。",
+      "level": "component",
+      "mocked_components": [
+        "DeepSeek chat client",
+        "read-only tool executor"
+      ],
+      "preconditions": [
+        "所有模型响应由 fake 客户端提供。",
+        "只读工具执行器返回固定完整结果。"
+      ],
+      "purpose": "证明同一活动轮次内工具结果不会在被模型消费一次后替换为 Receipt。",
+      "real_components": [
+        "DeepSeekAgentProvider"
+      ],
+      "risk": "shared-infrastructure",
+      "source_path": "backend/tests/agent/providers/test_deepseek_agent_provider.py",
+      "test_symbol": "test_tool_result_remains_full_across_model_rounds_and_exports_events"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "b8e438db4203e20c9031bb8da4f2ab6cfc0cc5f05148efd8cde66797e06bf28d",
+  "receipt_path": ".ai-dev/history/commands/context-contract-1-20260809.json",
+  "run_id": "context-contract-1-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

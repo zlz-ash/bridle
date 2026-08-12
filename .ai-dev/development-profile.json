@@ -1,0 +1,242 @@
+{
+  "dimensions": [
+    {
+      "acceptance_evidence": [
+        "定向后端测试覆盖节点执行规格、派发前拒绝、Grant 生命周期、mailbox 幂等恢复、Agent 消息排序和节点执行摘要。"
+      ],
+      "accepted_tradeoffs": [
+        "只修复本批次确认的执行快照、授权、邮箱、Agent 记录和节点查询链路。"
+      ],
+      "exclusions": [
+        "不修改 Provider 通用协议，不删除完整执行历史与 await 能力。"
+      ],
+      "id": "functional_correctness",
+      "mandatory_floor": 1,
+      "reason": "节点物化、派发、授权、消息提交、邮箱确认和节点状态读取必须共享同一持久化事实，不能在 attempt 创建后补猜执行环境。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "工具测试断言读取计划节点即可同时获得当前活跃或最近终态执行摘要，无需额外查询 execution。"
+      ],
+      "accepted_tradeoffs": [
+        "保持现有 read_project_map mode=execution 与 await 接口，普通节点读取只增加稳定摘要字段。"
+      ],
+      "exclusions": [
+        "不修改前端视觉、地图布局或对话框交互。"
+      ],
+      "id": "interaction_fluency",
+      "mandatory_floor": 0,
+      "reason": "调用方读取节点时应一次获得计划信息和当前执行状态，避免额外查询与状态拼接。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "状态机测试证明结果持久化与 mailbox delivered 最终一致，重投不会重复调用 Provider；节点执行摘要不泄漏中间伪状态。"
+      ],
+      "accepted_tradeoffs": [
+        "补确认只针对当前租赁消息及同一 message_id 已持久化结果，不扫描整个 session。"
+      ],
+      "exclusions": [
+        "不新增后台对账服务、跨 session 扫描或自动重放历史消息。"
+      ],
+      "id": "business_flow_continuity",
+      "mandatory_floor": 0,
+      "reason": "Agent 主输入从 claim、Provider、结果提交到 ack 必须连续；已提交结果不得因 ack 中断重新调用 Provider。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "测试证明同一扫描任务只启动一次 AI 分析，UI 不轮询触发重复扫描或重复开页。"
+      ],
+      "accepted_tradeoffs": [
+        "接受真实 AI 分析比当前伪成功更慢。"
+      ],
+      "exclusions": [
+        "不运行性能基准、负载测试或全量构建。"
+      ],
+      "id": "performance",
+      "mandatory_floor": 0,
+      "reason": "AI 分析会增加扫描耗时，但本批次只要求真实进度和不重复触发，不设未经测量的延迟目标。",
+      "target_level": 1
+    },
+    {
+      "acceptance_evidence": [
+        "定向测试覆盖 Candidate 缺失、可变镜像、Grant 撤销/换代、Provider 异常、ack 中断重投、旧数据库迁移和幂等写入。"
+      ],
+      "accepted_tradeoffs": [
+        "复用现有 generation、RuntimeInputResult、mailbox lease 与退避模型，不增加后台守护服务。"
+      ],
+      "exclusions": [
+        "不重构全局调度器，不引入动态分表或新的消息队列。"
+      ],
+      "id": "reliability",
+      "mandatory_floor": 1,
+      "reason": "派发失败不能留下孤立 attempt；结果已持久化不能停在 retry_wait；撤权和换代必须立即阻断旧执行。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "测试断言失败后可重试、重试进入正确阶段且无需重新丢弃已生成的静态结果。"
+      ],
+      "accepted_tradeoffs": [
+        "恢复粒度限定在当前扫描任务。"
+      ],
+      "exclusions": [
+        "不新增跨进程断点续传或历史版本回滚。"
+      ],
+      "id": "recoverability",
+      "mandatory_floor": 0,
+      "reason": "AI 分析失败后需要明确重试入口，且静态扫描结果和语义地图应保留。",
+      "target_level": 2
+    },
+    {
+      "acceptance_evidence": [
+        "测试证明 Candidate 相对引用不能越出项目受控目录，可变镜像 tag 被拒绝，撤销或换代后的旧 Grant 不能继续调用工具。"
+      ],
+      "accepted_tradeoffs": [
+        "只验证本批次触及的授权生命周期、镜像身份和路径边界，不扩展为通用安全重构。"
+      ],
+      "exclusions": [
+        "不新增用户身份认证、RBAC、渗透测试或与当前 Agent runtime 无关的安全功能。"
+      ],
+      "id": "security",
+      "mandatory_floor": 1,
+      "reason": "本批次直接修改 Agent Grant 生命周期并读取 Candidate 路径与容器镜像身份，必须防止撤权后执行、路径越界和可变镜像漂移。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "测试证明消息正文、tool_calls 与 tool_result 只进入项目会话库，结构化日志和节点摘要不复制这些正文。"
+      ],
+      "accepted_tradeoffs": [
+        "保留原始工具记录以支持会话恢复，同时限制日志与执行摘要只记录标识和状态。"
+      ],
+      "exclusions": [
+        "不新增遥测平台、跨项目检索、长期记忆或新的数据保留策略。"
+      ],
+      "id": "privacy",
+      "mandatory_floor": 0,
+      "reason": "本批次明确持久化工具调用与工具结果原文，需要保证这些内容不进入结构化日志和节点状态摘要。",
+      "target_level": 2
+    },
+    {
+      "acceptance_evidence": [
+        "实现仅修改影响分析确认的符号，测试与现有命名和依赖注入模式一致。"
+      ],
+      "accepted_tradeoffs": [
+        "允许为扫描阶段与候选动作增加窄范围字段或 props。"
+      ],
+      "exclusions": [
+        "不顺手重构无关扫描器、地图布局或设计系统。"
+      ],
+      "id": "maintainability",
+      "mandatory_floor": 0,
+      "reason": "应复用 mapping agent、候选 API、React Query 和 LoggingFacade，避免第二套状态机或协议。",
+      "target_level": 2
+    },
+    {
+      "acceptance_evidence": [
+        "不声明未验证的容量或吞吐提升。"
+      ],
+      "accepted_tradeoffs": [
+        "沿用当前单机任务协调器。"
+      ],
+      "exclusions": [
+        "不设计队列集群、分页、分布式缓存或多租户。"
+      ],
+      "id": "scalability",
+      "mandatory_floor": 0,
+      "reason": "本次不改变多项目、并发用户或分布式规模边界。",
+      "target_level": 0
+    },
+    {
+      "acceptance_evidence": [
+        "迁移测试从旧 project_messages 与旧 plan.db schema 启动两次，断言旧消息、旧执行历史和现有会话 API 均可读。"
+      ],
+      "accepted_tradeoffs": [
+        "旧消息统一映射为 main Agent，generation/attempt 为空，并按 created_at/id 稳定补序号。"
+      ],
+      "exclusions": [
+        "不改变既有 API 字段含义，不删除 mode=execution 或 await_child_result。"
+      ],
+      "id": "compatibility",
+      "mandatory_floor": 0,
+      "reason": "消息表、mailbox 索引和 child attempt 查询都会迁移现有 SQLite 数据库，必须可重复执行且向后兼容。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "不新增无障碍专项验收或审计要求。"
+      ],
+      "accepted_tradeoffs": [
+        "只保证普通界面操作方法明确，不声明无障碍合规。"
+      ],
+      "exclusions": [
+        "不执行 WCAG、键盘导航、读屏或焦点管理专项工作。"
+      ],
+      "id": "accessibility",
+      "mandatory_floor": 0,
+      "reason": "用户明确本批次不考虑无障碍专项目标。",
+      "target_level": 0
+    },
+    {
+      "acceptance_evidence": [
+        "定向测试断言 LoggingFacade 在执行规格物化/拒绝、授权拒绝、结果提交、ack 补确认、租约丢失和迁移路径收到结构化事件。"
+      ],
+      "accepted_tradeoffs": [
+        "复用现有 LoggingFacade 事件格式，避免新依赖。"
+      ],
+      "exclusions": [
+        "不新增日志供应商、埋点平台或高频 UI 点击追踪。"
+      ],
+      "id": "observability",
+      "mandatory_floor": 0,
+      "reason": "用户要求完整日志链路，必须用 node_id、message_id、attempt_id 和 generation 串联派发、处理、补确认、失败与撤权，且不记录正文。",
+      "target_level": 3
+    },
+    {
+      "acceptance_evidence": [
+        "计划只包含直接相关批次，所有验证使用插件声明的精确命令。"
+      ],
+      "accepted_tradeoffs": [
+        "以窄范围证据换取交付速度，不跳过关键失败场景。"
+      ],
+      "exclusions": [
+        "不运行全量测试、全量 lint、全量 build 或无关审计。"
+      ],
+      "id": "delivery_speed",
+      "mandatory_floor": 0,
+      "reason": "问题需要尽快修复，但必须经过插件门禁、TDD、定向测试和浏览器回归。",
+      "target_level": 2
+    },
+    {
+      "acceptance_evidence": [
+        "依赖清单不变；AI 调用只发生在用户触发的扫描任务中且不重复。"
+      ],
+      "accepted_tradeoffs": [
+        "接受单次真实分析产生既有 provider 调用成本。"
+      ],
+      "exclusions": [
+        "不新增付费平台、常驻服务或第二套 AI 调用链。"
+      ],
+      "id": "cost",
+      "mandatory_floor": 0,
+      "reason": "修复应复用现有 provider、Agent、API、组件和日志设施，不引入新的服务或依赖。",
+      "target_level": 1
+    }
+  ],
+  "kind": "development-priorities",
+  "mode": "full",
+  "profile_hash": "ef22f6b828c1894a7b90fd07ae9aa4dd742bc01e4e9028ca40b46b07baa5f867",
+  "risk_context": {
+    "authentication": false,
+    "authorization": true,
+    "destructive_data": false,
+    "path_escape": true,
+    "payment": false,
+    "secrets": false,
+    "sensitive_data": true
+  },
+  "schema_version": 1
+}

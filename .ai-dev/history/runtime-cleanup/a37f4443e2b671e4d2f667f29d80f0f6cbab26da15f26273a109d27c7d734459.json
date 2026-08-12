@@ -1,0 +1,64 @@
+{
+  "acl_or_ownership_changed": false,
+  "counts": {
+    "bytes": 2829793,
+    "directories": 15,
+    "files": 26,
+    "top_level_targets": 27
+  },
+  "created_at": "2026-08-11T00:32:50.458879+00:00",
+  "deleted": {
+    "bytes": 0,
+    "directories": 0,
+    "files": 0,
+    "top_level_targets": 0
+  },
+  "error_code": null,
+  "failed_targets": [],
+  "kind": "runtime-cleanup",
+  "mode": "dry-run",
+  "readonly_attributes_cleared": 0,
+  "receipt_hash": "a37f4443e2b671e4d2f667f29d80f0f6cbab26da15f26273a109d27c7d734459",
+  "receipt_path": ".ai-dev/history/runtime-cleanup/a37f4443e2b671e4d2f667f29d80f0f6cbab26da15f26273a109d27c7d734459.json",
+  "remaining": {
+    "bytes": 2829793,
+    "directories": 15,
+    "files": 26,
+    "top_level_targets": 27
+  },
+  "roots": [
+    ".ai-dev/runtime/tmp",
+    ".ai-dev/runtime/scratch"
+  ],
+  "schema_version": 1,
+  "status": "dry-run",
+  "targets": [
+    ".ai-dev/runtime/tmp/codegraph-wrapper",
+    ".ai-dev/runtime/tmp/green-evidence.json",
+    ".ai-dev/runtime/tmp/impact-evidence.json",
+    ".ai-dev/runtime/tmp/impact-remediation-evidence.json",
+    ".ai-dev/runtime/tmp/pytest",
+    ".ai-dev/runtime/tmp/run-stage",
+    ".ai-dev/runtime/scratch/advance_runtime_fix_pipeline.py",
+    ".ai-dev/runtime/scratch/finalize_test_contract_reviewer_v5.py",
+    ".ai-dev/runtime/scratch/prepare_runtime_fix_red_evidence.py",
+    ".ai-dev/runtime/scratch/prepare_runtime_fix_test_contract.py",
+    ".ai-dev/runtime/scratch/retire_failed_test_reviewer.py",
+    ".ai-dev/runtime/scratch/runtime-fix-ac-execution.json",
+    ".ai-dev/runtime/scratch/runtime-fix-ac-grant-mailbox.json",
+    ".ai-dev/runtime/scratch/runtime-fix-ac-history-node.json",
+    ".ai-dev/runtime/scratch/runtime-fix-confirmed-scope.md",
+    ".ai-dev/runtime/scratch/runtime-fix-profile-confirm.json",
+    ".ai-dev/runtime/scratch/runtime-fix-red-confirmed.json",
+    ".ai-dev/runtime/scratch/runtime-fix-req-execution.json",
+    ".ai-dev/runtime/scratch/runtime-fix-req-grant-mailbox.json",
+    ".ai-dev/runtime/scratch/runtime-fix-req-history-node.json",
+    ".ai-dev/runtime/scratch/runtime-fix-requirements-confirm.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-contract-remediation.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-contract-review-clean-v5.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-reviewer-v3.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-reviewer-v4.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-reviewer-v5.json",
+    ".ai-dev/runtime/scratch/runtime-fix-test-reviewer.json"
+  ]
+}

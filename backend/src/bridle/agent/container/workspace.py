@@ -134,7 +134,6 @@ class ContainerWorkspaceBuilder:
                     "module_id": safe_module,
                     "run_id": run_id,
                     "node_id": node_id,
-                    "root": str(root),
                     "write_count": len(resolved.write_set),
                     "read_count": len(resolved.read_set),
                 },

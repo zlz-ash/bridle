@@ -1,0 +1,24 @@
+{
+  "after_digest": "39e1189645990c20758320483e460fda7959ea50b9102d5396998998bd80aff3",
+  "before_digest": "93afaf9ff2d5b86be96054c241399785af8ab74e6a2daada355cd8146623bf69",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "evidence": {
+      "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+      "receipt_paths": [
+        ".ai-dev/history/run-stage/682981a6e701337a83bd4a55c18d2da7e28d5b3fc3d1057cd7dfc1350aa9e4cb.json",
+        ".ai-dev/history/run-stage/f0b56ee8d18100f94af40695915e4a2e2eadffe520c1cfbe84c0478806ecfb33.json",
+        ".ai-dev/history/run-stage/4322c4056148855345707236b92dfea2e191dcee8a174b77024f230e10054256.json",
+        ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/reviews/spec-test-review/46d27c83a09430a71abc400c2ac39d700f771fd179d7285f7ebc70710ad2ce16.json",
+        ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/reviews/quality-review/802d920cd455bd18b4bf7b769b9d9d0c73c35404417fbbd7225e6d646812bd93.json"
+      ]
+    },
+    "item_id": "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+    "op": "complete_item"
+  },
+  "receipt_hash": "4f8e0b0bbe5a935949c297559f2873bc5bf14b2d9ba18eba53f590bb5377615b",
+  "receipt_path": ".ai-dev/history/commands/plan-node-semantics-complete-req.json",
+  "run_id": "plan-node-semantics-complete-req",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

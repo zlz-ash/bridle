@@ -1,0 +1,73 @@
+{
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "blockers": [
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing"
+      ]
+    },
+    {
+      "action": "map affected tests into the current test contract",
+      "category": "test-contract",
+      "code": "TEST_CONTRACT_MAPPING_MISSING",
+      "fixable": true,
+      "reasons": [
+        "test-contract-mapping-missing"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "gate_hash": "11495b09201b4784a5bf6487d3c10a1e53efb90982d9cfff1c5700c06d9eacc7",
+  "head_sha": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "impact_fingerprint": "1d6a988ea73a1069159be2d72828fcee0a1ed8bb6a1d4ab2b023e530c1794dfb",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "87981578b100ea7ee48bed182cba4c9baa0f022674cc1e6124c949c9f6a45bcb",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "a4e6791a81f3fec4ddf17728f9bf65472bfb80e9da9d58e36ce9319ceebe5338"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-PLAN-NODE-SEMANTICS-001/11495b09201b4784a5bf6487d3c10a1e53efb90982d9cfff1c5700c06d9eacc7.json",
+  "remediation_work_items": [
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "map affected tests into the current test contract",
+      "id": "impact-remediation:test_contract_mapping_missing",
+      "reason_codes": [
+        "test-contract-mapping-missing"
+      ],
+      "target": "test-contract"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

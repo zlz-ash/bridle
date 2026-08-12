@@ -1,0 +1,22 @@
+{
+  "after_digest": "7ef0d8fc6f751f5fed2eac8f30a572b061f5439dcb23403873d837aaa3bca414",
+  "before_digest": "6aa4e5bf4aa94c5ec538f7afec63901d3ec53290e23610fe36d7bd19183f3626",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "AC-CHILD-ROLE-ROUTING-001",
+      "kind": "acceptance",
+      "statement": "静态测试证明规划提示词按最终交付物区分 mapping、executing、sidecar，并明确含糊的“分析”任务不能仅凭动词选角色；dispatch_child_agent 的 target_role 在 Provider schema 中为必填，三个合法角色均可通过，缺失或未知角色在 handler 执行前返回 invalid_tool_arguments，且失败不创建 child attempt。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "904a50bef0435309c2114e54e20dfe47dae8e34a94e20ff622adee12214828c8",
+  "receipt_path": ".ai-dev/history/commands/role-routing-docs-ac-20260810.json",
+  "run_id": "role-routing-docs-ac-20260810",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

@@ -111,7 +111,11 @@
     {
       "test_id": "test:backend/tests/agent/context/test_context_template.py",
       "source_path": "backend/tests/agent/context/test_context_template.py",
-      "covers": ["REQ-CLEAN-001"]
+      "covers": [
+        "REQ-CLEAN-001",
+        "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+      ]
     },
     {
       "test_id": "command:pipeline-commands.json",
@@ -126,8 +130,46 @@
         "REQ-TOOL-010", "AC-TOOL-010",
         "REQ-CTX-001", "REQ-CTX-002", "REQ-CTX-003",
         "REQ-TOOL-001", "REQ-TERM-001", "REQ-CLEAN-001",
-        "NFR-PERF-001", "OPS-OBS-001", "SEC-LOCAL-001"
+        "NFR-PERF-001", "OPS-OBS-001", "SEC-LOCAL-001",
+        "REQ-RUNTIME-EXECUTION-SNAPSHOT-001", "AC-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "REQ-RUNTIME-GRANT-MAILBOX-001", "AC-RUNTIME-GRANT-MAILBOX-001",
+        "REQ-RUNTIME-AGENT-HISTORY-NODE-001", "AC-RUNTIME-AGENT-HISTORY-NODE-001",
+        "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001", "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001"
       ]
+    },
+    {
+      "test_id": "test:backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "source_path": "backend/tests/agent/runtime/test_unified_agent_runtime_api.py",
+      "covers": [
+        "REQ-RUNTIME-EXECUTION-SNAPSHOT-001", "AC-RUNTIME-EXECUTION-SNAPSHOT-001",
+        "REQ-RUNTIME-GRANT-MAILBOX-001", "AC-RUNTIME-GRANT-MAILBOX-001",
+        "REQ-RUNTIME-AGENT-HISTORY-NODE-001", "AC-RUNTIME-AGENT-HISTORY-NODE-001"
+      ]
+    },
+    {
+      "test_id": "test:backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "source_path": "backend/tests/agent/runtime/test_runtime_shutdown_recovery.py",
+      "covers": ["REQ-RUNTIME-GRANT-MAILBOX-001", "AC-RUNTIME-GRANT-MAILBOX-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/runtime/test_authorization.py",
+      "source_path": "backend/tests/agent/runtime/test_authorization.py",
+      "covers": ["REQ-RUNTIME-GRANT-MAILBOX-001", "AC-RUNTIME-GRANT-MAILBOX-001"]
+    },
+    {
+      "test_id": "test:backend/tests/agent/container/test_candidate_contract.py",
+      "source_path": "backend/tests/agent/container/test_candidate_contract.py",
+      "covers": ["REQ-RUNTIME-EXECUTION-SNAPSHOT-001", "AC-RUNTIME-EXECUTION-SNAPSHOT-001"]
+    },
+    {
+      "test_id": "test:backend/tests/features/sessions/test_turn_service.py",
+      "source_path": "backend/tests/features/sessions/test_turn_service.py",
+      "covers": ["REQ-RUNTIME-AGENT-HISTORY-NODE-001", "AC-RUNTIME-AGENT-HISTORY-NODE-001"]
+    },
+    {
+      "test_id": "test:backend/tests/features/project_map/test_child_attempt_store.py",
+      "source_path": "backend/tests/features/project_map/test_child_attempt_store.py",
+      "covers": ["REQ-RUNTIME-AGENT-HISTORY-NODE-001", "AC-RUNTIME-AGENT-HISTORY-NODE-001"]
     },
     {
       "test_id": "test:frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",

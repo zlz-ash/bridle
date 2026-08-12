@@ -1,0 +1,332 @@
+{
+  "artifact_hashes": {
+    "index.md": "b56a2e0a8bf3c19b1ce5767ddb23e08c2047826fa83169695414b81de33a73b4",
+    "knowledge/human/AGENTS.md": "22488fe85b94538ffbd7362abb570b2064eba23da6f5337b6e25ccd8cacb86f0",
+    "knowledge/human/CLAUDE.md": "3b89298f68ed693a453618411cbbfaa6125924f4fba157abbe2091cd55f874ce",
+    "knowledge/human/README.md": "98ea85284386a958d8aeed0946adb99f7791b776a13b6f104bb1583b2cd652de",
+    "knowledge/human/backend/tests/test_api/spec.md": "ceef74289f6cdfb0b5c467d716ed6ebc53848c04500235c7bc1204287eaf80a5",
+    "knowledge/human/docs/README.md": "fb0b00c6bd44271b12f9c0cb460fe6a5e578f16a19e06d24974d562ba5e2f734",
+    "knowledge/human/docs/agent测评综述.md": "ac42ecf6e9dcee079c7561b7e75a2e04270ec6229858ae2b560128993ed4cfe7",
+    "knowledge/human/docs/architecture/patterns_catalog.md": "f19488c36dd2cdf41066f1bbd003abe92502e15e3d050d90c9cd309eab4c4a4d",
+    "knowledge/human/docs/documentation_standards.md": "86585c3fbca4cd286182cd5c4280efb7113ad67bb9e316b00712f3e2931332c7",
+    "knowledge/human/docs/principles.md": "4758475ea720455c491c2c963f97c47253cb6871cb690936a69f6cce92c12b93",
+    "knowledge/human/docs/project/agent_runtime.md": "4eb43adfc8377d82340b2971e97229174db4b9f82bf01ce0e2621f15692f85c4",
+    "knowledge/human/docs/project/api_spec.md": "d5eff69dfb26a21aa0bb898458f6d3358e62e74894aa659d7fd9199d9a282455",
+    "knowledge/human/docs/project/architecture.md": "2ef3baa7fbf75fb2fc69b6f8723e824280e756e50b42747cb2937b8220541dd3",
+    "knowledge/human/docs/project/database_schema.md": "0eaf063b131e4c226af052aa4f0169cf0079a43ed62ddc835c27546a6b020cb0",
+    "knowledge/human/docs/project/design_guidelines.md": "6762b3c2576f77ef58bf0600a1ccab9edc67a964a94d9763bea98453233f8de0",
+    "knowledge/human/docs/project/frontend_overview.md": "150eb8878843d4be28b8ed9f580ef88a407170893531dc2cb0bd637228b78dc7",
+    "knowledge/human/docs/project/implementation_status.md": "48f741e42d6787be1b198fe9e91ff68f0bfa2528d6259a3f064414cfa34555de",
+    "knowledge/human/docs/project/infrastructure.md": "7d437f9630312fda9f8b2e8bf18cf7b55e544416fc307cfe314a2f7ffc5826aa",
+    "knowledge/human/docs/project/requirements.md": "168fd9a39276ed559ed16e7e6ad2046792040d745ecc8d0e578f07173c023dbf",
+    "knowledge/human/docs/project/runbook.md": "a6dcc878e2d81f8d08462ebe78e32e8578a9be558759862433c47b653b5aae83",
+    "knowledge/human/docs/project/tech_stack.md": "9548107f3dc1295a14e858ab9a0ac9d703f35125d86540e96753e3f32d0267ee",
+    "knowledge/human/docs/reference/README.md": "49488404a79cbafd0ae898ad4f36c1347334375c96819d50c1b5263d79daa888",
+    "knowledge/human/docs/reference/adrs/adr-001-fastapi-backend.md": "7c5f68c52ab834268ad43c120e1a9d445811d560cab979af5e53b3f19ce87d53",
+    "knowledge/human/docs/reference/adrs/adr-002-local-sqlite-sqlalchemy.md": "56dadf4c94992800054ee3d8def8800286aefba5724716919eb15d82b7caa029",
+    "knowledge/human/docs/reference/adrs/adr-003-react-vite-frontend.md": "46792b2e86ecc32a7f3684869d0690d89d0309385bf9c0138080b3cb990da265",
+    "knowledge/human/docs/reference/adrs/adr-004-langfuse-v4-observability.md": "2b1ecb50807eabf04eb244472d74bc682c1b0ba0043086fea719163c516c3d79",
+    "knowledge/human/docs/reference/adrs/adr-005-trusted-docker-gate.md": "f0ad8923da654e5e8e6d7f2d8090225cc266f4e209cdb803b4e8b6252bffe48a",
+    "knowledge/human/docs/reference/guides/project-pitfalls.md": "5bcf5f9418707fda8d80500dc6e3a527ff667c18d22aee2e702cae0a4516f926",
+    "knowledge/human/docs/reference/guides/testing-strategy.md": "f554f75214bfb53bc72771a8a3dd6046bb0ddba2f4d1d2576aaf1f9c3e38619e",
+    "knowledge/human/docs/reference/guides/workspace-runtime-patterns.md": "02b9a16024b82cf836edc52297b7d015de2d6a13dab35672722535fe9165cf47",
+    "knowledge/human/docs/tasks/README.md": "392afbf592e89cd14a2b3b1d4adf0c5d8c176290ea9f9f757c2300f7d663f98f",
+    "knowledge/human/frontend/README.md": "7328aac83f2eb1b21959483cc9cf10c6c0756034c0f0a9447ad4aa7f89389aff",
+    "knowledge/human/tests/README.md": "d7df2ae25fa3b33a28c5363fbd743e44aca599df36c0d189ebcbc889a876f865",
+    "knowledge/knowledge/index/index.md": "ef50bff5fd19addb8edfea01766b41aaf613c4a39b5abb1808e4a32a375fd525",
+    "knowledge/project-docs/frontend-project-flow/index.md": "6389ceedd3168389d64ddeff7c85a239613390dd96221285cbe0b04f3bbb81d5",
+    "knowledge/project-docs/frontend-project-flow/items/AC-FRONTEND-PROJECT-OPEN-002.md": "2c58e22ac3bacfc7c44ffec44fbf044697160d50fb999a5d6e4e3ca69f61946d",
+    "knowledge/project-docs/frontend-project-flow/items/OPS-FRONTEND-SESSION-LOG-001.md": "fc1b5cd4e3872e59b1b2c17425f5168012aaf5ccdb28e8ebd838686e2925d67c",
+    "knowledge/project-docs/frontend-project-flow/items/REQ-FRONTEND-LAST-SESSION-001.md": "6fe08ec8baffba4efdca2efb1638893ce6de038cc294eee980b39d9174c3a8a2",
+    "knowledge/project-docs/frontend-project-flow/items/REQ-FRONTEND-PROJECT-GATES-001.md": "08bbe0c8bc906a17be67b29348c0f7748f953e371b12e222b9f8ca2cb47cd40a",
+    "knowledge/project-docs/frontend-project-flow/items/REQ-FRONTEND-PROJECT-OPEN-002.md": "360895bc7af5a14920a8474877dd585d343b4ab6dc7b028493ee2d2d8f48c4fe",
+    "knowledge/project-docs/frontend-project-flow/project.md": "9405ae865d514ce7b5767a8b965a218e0d8e104fa38e0ddb4f8e21dd8ffe531d",
+    "knowledge/project-docs/requirements/index.md": "e100f777eddde6c8d5b263e3d40c3382fdf39603f8fd92fc153843c57f1d0d4c",
+    "knowledge/project-docs/requirements/items/AC-CHILD-001.md": "5c0c88489faa417dff85645b4d71917e6a96d45fb0245b7a031bf0ade1856be1",
+    "knowledge/project-docs/requirements/items/AC-CHILD-ROLE-ROUTING-001.md": "7329637d6d8a99274eca2fb43a3265dc40267032a7813097dfb63b079aec8e3f",
+    "knowledge/project-docs/requirements/items/AC-HTTP-001.md": "f11bdaac4babc75d142d0b05e2eda1f5168f10a32de5d0c72452b6baa2684b4f",
+    "knowledge/project-docs/requirements/items/AC-LIVE-001.md": "3bfbd4cdb16685dd42f5a34a1714d2f137928111c256bc691e4cf9ecc4075d7f",
+    "knowledge/project-docs/requirements/items/AC-LOG-001.md": "4200ec73a80ec6b52009cd65c99062e11c6cd988e64a1cff5534800bc5b93472",
+    "knowledge/project-docs/requirements/items/AC-OBS-001.md": "402ed24d51d6df38e83892569d60cfc50c65769ad7dc2482061ca99a3c1465bb",
+    "knowledge/project-docs/requirements/items/AC-PAID-LIVE-001.md": "929500589b6b5c6681dd2688b1aaf284dee37666ad1cc573316ad233f8983de9",
+    "knowledge/project-docs/requirements/items/AC-PLAN-NODE-CAPABILITY-SEMANTICS-001.md": "e68ab222794384f99b931c74e05f67e225a3926062a705320720d3b3309e2cf2",
+    "knowledge/project-docs/requirements/items/AC-REALAPI-001.md": "f531c6f58b2e6494adb211cadbafa959db082826ebd85815487562793df3a2ad",
+    "knowledge/project-docs/requirements/items/AC-RUNTIME-AGENT-HISTORY-NODE-001.md": "ed5a19af1581526e2e4ae556bc80bd7669b1545d415b63c7a4cf305e418f8a39",
+    "knowledge/project-docs/requirements/items/AC-RUNTIME-EXECUTION-SNAPSHOT-001.md": "e7768b4c011fcf6a5883ba0fee3756d3ee7ac8ec388147d79a5d685d146b64a8",
+    "knowledge/project-docs/requirements/items/AC-RUNTIME-GRANT-MAILBOX-001.md": "6177246747ee0e9fafded66760dff5222c2fee07d0c5bef5ab03ff5561e9bdd7",
+    "knowledge/project-docs/requirements/items/AC-TOOLS-001.md": "049f19cdaa6566b0fc3721b6cf5166bd13eb05922c0bb4fad8859b8592e1ec10",
+    "knowledge/project-docs/requirements/items/AC-TURN-001.md": "45ad611ff5911e46e36a7c20912d50b209a88e5e6264ceebe17d0c61afd426e7",
+    "knowledge/project-docs/requirements/items/AC-UXOPS-001.md": "f3bbb6ede6b79bf0183936dc14ce859c30c44feaee08e25a0f6724150c3f5687",
+    "knowledge/project-docs/requirements/items/NFR-LOG-001.md": "b14d27cb0fcf3c0b08114ef49677410eff989111d17b1a8c192086ea41705705",
+    "knowledge/project-docs/requirements/items/OPS-LIVE-001.md": "d077b65e7699019f5f24fcf055c5ab55a4d36d7bdc1a3c3155a97f4a09be50d6",
+    "knowledge/project-docs/requirements/items/OPS-PAID-LIVE-001.md": "ce8481fa66194f4a4900f254215585129ebe923c78d3608cb2e09b1e0a09267b",
+    "knowledge/project-docs/requirements/items/REQ-CHILD-ROLE-ROUTING-001.md": "4746b3f19381e4ee31b9a574b995be5d915a5a6057d5f507d9ad56ae9079bacd",
+    "knowledge/project-docs/requirements/items/REQ-CONTEXT-WINDOW-001.md": "19e6e918d8132850f3575f09258c755e019577d94d7e06f8130a32f6a62cbda2",
+    "knowledge/project-docs/requirements/items/REQ-HTTP-001.md": "73a38dd28c30afd2b8ba33d21454c14f73d2804a8e52ae56bed21f73e9cb31b3",
+    "knowledge/project-docs/requirements/items/REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001.md": "2329f6225b036c7cf633533fd5b2e062f51831759ceb9828660ea471283133c0",
+    "knowledge/project-docs/requirements/items/REQ-REALAPI-001.md": "fb3dabb686c977a499e5bf93a03469152b34828267bf1d0755c87b638cd1d8ad",
+    "knowledge/project-docs/requirements/items/REQ-RUNTIME-AGENT-HISTORY-NODE-001.md": "89eaccba373fb9901c33d5958848b82381a47922659e3b22fc07a284184d3bb5",
+    "knowledge/project-docs/requirements/items/REQ-RUNTIME-EXECUTION-SNAPSHOT-001.md": "9eae1210ee60c71fc28a59d5ac0f16f83c688c6be5c828e1e89f433a9d3edbf9",
+    "knowledge/project-docs/requirements/items/REQ-RUNTIME-GRANT-MAILBOX-001.md": "639d188651e0a4e8843e985a14ac1eedc02c98fe61b6945355889fba79d6bd68",
+    "knowledge/project-docs/requirements/items/REQ-TURN-001.md": "907d0e9f9398d4aacefeee3fd731d4e25fb26916291d660f911af8779a4763a6",
+    "knowledge/project-docs/requirements/items/REQ-UXOPS-001.md": "091c025ae7f7b225d9b520a6e840dc025ca5ed93f70f5ab5d2d2c07b1575c1f0",
+    "knowledge/project-docs/requirements/items/SEC-CHILD-001.md": "2a955228500650985fb87dfa6c5b554afeb93a7a9d0507d3f43baf7c7009ae77",
+    "knowledge/project-docs/requirements/items/SEC-OBS-001.md": "1b728b69200edcaa842b170bb3d5277cb82406c6379399895062561d6e76474f",
+    "knowledge/project-docs/requirements/items/SEC-TOOLS-001.md": "f7caa500818998db934802039f6a76453d0b1d02e5a9fb207f633223a9aede02",
+    "knowledge/project-docs/requirements/project.md": "1a2e65c88bd2153f85e187631ba5193ecf0f3f69b857ed688d35beefdb09bfa1",
+    "knowledge/project-docs/scan-ai-map-dialog/index.md": "92021932e9e9e3c0f3cb2fb09d44fa4f2d0d739c4488e0858aca8c6ff9537588",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-CONVERSATION-COLLAPSE-001.md": "5bb30b3439302f830717e0bcb8b1d1671dfd34d769a5281a44bef2600b3a64c4",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-LAUNCHER-SINGLE-INSTANCE-001.md": "3d0c363b1330999e14959a3034e64dacd6ae258c7191845a469dd23f01273d6d",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-MAP-CANDIDATE-DECISION-001.md": "ca5d0d04857237a955e6db402e5930c88444b9f4c567e19849b06f28c194c6b6",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-SCAN-AI-PHASE-001.md": "e4d50b955f3cf919c6eaff88a054e30f9738b5ee3026d77d8d89aa7eec421f76",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-SCAN-USAGE-CLARITY-001.md": "3cda594e62608c67f028183a7d71d364fafd7b897f28294c3a96a0199ff2c590",
+    "knowledge/project-docs/scan-ai-map-dialog/items/AC-SEMANTIC-MAP-VISIBILITY-001.md": "696e1f148f5e8c94557b5cf1453bd2722a87282615d6b63e9a910fa06de57118",
+    "knowledge/project-docs/scan-ai-map-dialog/items/OPS-SCAN-AI-LOG-001.md": "25b23473f5a814773e26c9e21a7ea1dc726751527f50bad44fb19c32d7dffe73",
+    "knowledge/project-docs/scan-ai-map-dialog/items/REQ-CONVERSATION-COLLAPSE-001.md": "21c96b87559f2d21214fe9a572a6832a3fac00ba23ed6097e252a7a7c08f5351",
+    "knowledge/project-docs/scan-ai-map-dialog/items/REQ-LAUNCHER-SINGLE-INSTANCE-001.md": "35135f6905fe69aad50c0452c84cd756422227d1ca16a11ef14847ae30980069",
+    "knowledge/project-docs/scan-ai-map-dialog/items/REQ-MAP-CANDIDATE-DECISION-001.md": "b96a7b1894adc3fb9bab7fba52b13e86c7d8c3c945e2313802e9f04cfb1a526e",
+    "knowledge/project-docs/scan-ai-map-dialog/items/REQ-SCAN-AI-PHASE-001.md": "bd185a0c74d36ddb73913b20dff9ef5ef10f5fb83a1ff8f7d9decd57c06d414c",
+    "knowledge/project-docs/scan-ai-map-dialog/items/REQ-SEMANTIC-MAP-VISIBILITY-001.md": "1cac74d9fd9e652fc4d7edeb504dd86b35769192996abc2de0b26bcc68535bcb",
+    "knowledge/project-docs/scan-ai-map-dialog/project.md": "c41ae64c86bf90223d89b925f8bec6ec68c8f6a8c7996862a1175ad20b17559a",
+    "log.md": "c0079865644aea0458d6d4c0d348becf88748e50daa240aaa0d9dc1e6f270848",
+    "manifest.json": "769b83cae5451c8db07ef91f3ed0d0303da9e8b20289e6ac00300fab5bf78c95",
+    "references/knowledge/index.json": "9447591659cc563c3efb01a4819137262b419b105c1ec6172351cd77e350a717",
+    "references/project-docs/frontend-project-flow.json": "d8ebd2f7a2958385d7132510271212f3f7ecfbc567ddc4569dbeece10d126c01",
+    "references/project-docs/requirements.json": "93afaf9ff2d5b86be96054c241399785af8ab74e6a2daada355cd8146623bf69",
+    "references/project-docs/scan-ai-map-dialog.json": "4f0e1508e39c6d264e793c1816ccd6ccd3b2322fde9d1d8d22dd5ca877d765f4",
+    "references/search-index.json": "175479bd61b1fc50a06c1b92540a493388114dc3116f1350561a964a4c02dd87",
+    "vault.html": "96a9447483ec4706206793c1d346e7306af0588ebf7d08da31a003d485d5e5f5"
+  },
+  "generator_version": 2,
+  "html_path": "docs/okf/vault.html",
+  "human_source_count": 32,
+  "kind": "project-docs-okf-publication",
+  "machine_source_count": 4,
+  "manifest_sha256": "769b83cae5451c8db07ef91f3ed0d0303da9e8b20289e6ac00300fab5bf78c95",
+  "okf_version": "0.2",
+  "output_path": "docs/okf",
+  "publication_hash": "604323ac7f223a19afce6e2f2631c7c3d17066aadf0f2494f3b283fb9c7a4c46",
+  "receipt_hash": "563f5063708dc0be1fd3d856ad7a8ba01b2b00dac57d2141817a1d889bbc23f8",
+  "receipt_path": ".ai-dev/history/project-docs-publications/604323ac7f223a19afce6e2f2631c7c3d17066aadf0f2494f3b283fb9c7a4c46.json",
+  "schema_version": 1,
+  "search_document_count": 87,
+  "source_set_hash": "b2ea2fd14134a2050a5ffcdab3db509a1489d338291091c6d42e5346af26ae64",
+  "sources": [
+    {
+      "audience": "human",
+      "bytes": 0,
+      "path": "AGENTS.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "audience": "human",
+      "bytes": 414,
+      "path": "CLAUDE.md",
+      "sha256": "1b3eb4c28fe57ca1faaf470f0345cd83051c1f008ffc619a1019be81d86b4d51"
+    },
+    {
+      "audience": "human",
+      "bytes": 2809,
+      "path": "README.md",
+      "sha256": "2a57e94ef48d8a9cf17c34110898aedf198443e86f4c8fb45b39784308edf774"
+    },
+    {
+      "audience": "human",
+      "bytes": 2265,
+      "path": "backend/tests/test_api/spec.md",
+      "sha256": "630a3428a7c219038852b5b6f5afaff16c4d7060017ff5c52c049d3ad856ebca"
+    },
+    {
+      "audience": "human",
+      "bytes": 9072,
+      "path": "docs/README.md",
+      "sha256": "ac9cf7761d403cc378ab585fc14698c2d9a6bd77b7669f982504fa45a170adaf"
+    },
+    {
+      "audience": "human",
+      "bytes": 7490,
+      "path": "docs/agent测评综述.md",
+      "sha256": "11a9e797c34a9ae7af0e2e333d94434d75293ad81f66c9feb9a5d558f3053932"
+    },
+    {
+      "audience": "human",
+      "bytes": 5954,
+      "path": "docs/architecture/patterns_catalog.md",
+      "sha256": "c9fefb8240ab49e1f5aed53e96b06a9fab771403ab4acdefe6f3179a77d95bc6"
+    },
+    {
+      "audience": "human",
+      "bytes": 19607,
+      "path": "docs/documentation_standards.md",
+      "sha256": "e7123cbda73b64742ca12c280679d7d2858fed1da86b0bf5bc7dc277ea3adca8"
+    },
+    {
+      "audience": "human",
+      "bytes": 11215,
+      "path": "docs/principles.md",
+      "sha256": "59dcda9a13df8d91197959db639916e39b79edf82208e072ba92fdd883eb81ea"
+    },
+    {
+      "audience": "human",
+      "bytes": 21106,
+      "path": "docs/project/agent_runtime.md",
+      "sha256": "8a615517b03e9673322da755bd8c00cf8fed899733dfd30fde8a9ca665ec113c"
+    },
+    {
+      "audience": "human",
+      "bytes": 8482,
+      "path": "docs/project/api_spec.md",
+      "sha256": "faaebab94cdc72763573c49a0851f574c700e8542ef5078a36277d0eeadd7b89"
+    },
+    {
+      "audience": "human",
+      "bytes": 18855,
+      "path": "docs/project/architecture.md",
+      "sha256": "2a66322fdef8df9e7de3b1c1cc2d338e3bd99e097f00b436c860ce4baa3c428c"
+    },
+    {
+      "audience": "human",
+      "bytes": 7672,
+      "path": "docs/project/database_schema.md",
+      "sha256": "1f83291a85719eab8f0d91229e470f3064138b9c6c24b746ca4d9950d1813aa2"
+    },
+    {
+      "audience": "human",
+      "bytes": 12548,
+      "path": "docs/project/design_guidelines.md",
+      "sha256": "bd120100100017361ee45196b5fce593597e7af2441e3a4726c63364b04e0480"
+    },
+    {
+      "audience": "human",
+      "bytes": 24856,
+      "path": "docs/project/frontend_overview.md",
+      "sha256": "2ebe2412f6de89deed0a339b3faad810c2b23aa551d62017a6622e9e6f67c627"
+    },
+    {
+      "audience": "human",
+      "bytes": 5971,
+      "path": "docs/project/implementation_status.md",
+      "sha256": "32d7c36e727e1d2b1582e5090502c775af929e68487e55b0462a1198b77ff915"
+    },
+    {
+      "audience": "human",
+      "bytes": 3439,
+      "path": "docs/project/infrastructure.md",
+      "sha256": "37579b930f54b8128709628440752d5d6dbe0b74d4f2429c464246eee3a9acb5"
+    },
+    {
+      "audience": "human",
+      "bytes": 16764,
+      "path": "docs/project/requirements.md",
+      "sha256": "8768665bb494d7978b67ff9d22aa31e760aca497ad3e0e6ada6d911550f551ac"
+    },
+    {
+      "audience": "human",
+      "bytes": 6859,
+      "path": "docs/project/runbook.md",
+      "sha256": "0975e69a7af19ea70bd840220bf98170e649443ca69774da7b8b9d007315d7b9"
+    },
+    {
+      "audience": "human",
+      "bytes": 4404,
+      "path": "docs/project/tech_stack.md",
+      "sha256": "b82a9c49eddf25a81bfc1df4a3992ca89e49649870aa436e205286bc5ad9cc8a"
+    },
+    {
+      "audience": "human",
+      "bytes": 1691,
+      "path": "docs/reference/README.md",
+      "sha256": "5c1509071261e2420614c47cc6ac9b1023ed5439230f65ea49285610e75b694c"
+    },
+    {
+      "audience": "human",
+      "bytes": 3205,
+      "path": "docs/reference/adrs/adr-001-fastapi-backend.md",
+      "sha256": "e9cacd11593319003ad2feb37d385aae3e45ff85144f4560ea3795c3ab7d9c83"
+    },
+    {
+      "audience": "human",
+      "bytes": 2945,
+      "path": "docs/reference/adrs/adr-002-local-sqlite-sqlalchemy.md",
+      "sha256": "0916b87ad4717f0bda629c9e451fd9340cc527a470b7cbafe62e3944a18cd6ad"
+    },
+    {
+      "audience": "human",
+      "bytes": 3096,
+      "path": "docs/reference/adrs/adr-003-react-vite-frontend.md",
+      "sha256": "34246d0d75947ece695309d92c8644137f3be9f31cd486e0214571ecb679d1ea"
+    },
+    {
+      "audience": "human",
+      "bytes": 3158,
+      "path": "docs/reference/adrs/adr-004-langfuse-v4-observability.md",
+      "sha256": "3a64eca3c781a3ab4aef8871b6f8cfb82c3ae41ab46a0131455f4aa8c7c128db"
+    },
+    {
+      "audience": "human",
+      "bytes": 2505,
+      "path": "docs/reference/adrs/adr-005-trusted-docker-gate.md",
+      "sha256": "f946a9e474fd5ccf3a84739e52dcf92426bfd863fe51e5f64862e5ac77b364c4"
+    },
+    {
+      "audience": "human",
+      "bytes": 5774,
+      "path": "docs/reference/guides/project-pitfalls.md",
+      "sha256": "1e9a5b7eb2beba1b855c628a0c08c7189ef5d81b300f624f36c14246e3a8d7ed"
+    },
+    {
+      "audience": "human",
+      "bytes": 4196,
+      "path": "docs/reference/guides/testing-strategy.md",
+      "sha256": "1bb9c3c6deffe4b15999c0c1e5f385a661aa5a882c0c26588420a770c1679ddf"
+    },
+    {
+      "audience": "human",
+      "bytes": 5345,
+      "path": "docs/reference/guides/workspace-runtime-patterns.md",
+      "sha256": "e616cd11f5f95f6df0bd4ebd99eca4863cb578c8ede577ced33ac7463134fe0e"
+    },
+    {
+      "audience": "human",
+      "bytes": 3199,
+      "path": "docs/tasks/README.md",
+      "sha256": "dbcdc02b09f5071d5da913c09a6e7aac78e270dbcf81e1b12a5488ab9d300f8d"
+    },
+    {
+      "audience": "human",
+      "bytes": 434,
+      "path": "frontend/README.md",
+      "sha256": "548105d5d8951516b0608132daf0e7604e6f7bbd373d5ee40735daa35178e400"
+    },
+    {
+      "audience": "human",
+      "bytes": 3493,
+      "path": "tests/README.md",
+      "sha256": "27dec4f6e0ed139989c9eafa52b19eaafdec19e3a83d55bd2823f7a070cfa561"
+    },
+    {
+      "audience": "machine",
+      "bytes": 47,
+      "path": ".ai-dev/knowledge/index.json",
+      "sha256": "9447591659cc563c3efb01a4819137262b419b105c1ec6172351cd77e350a717"
+    },
+    {
+      "audience": "machine",
+      "bytes": 5432,
+      "path": ".ai-dev/project-docs/frontend-project-flow.json",
+      "sha256": "d8ebd2f7a2958385d7132510271212f3f7ecfbc567ddc4569dbeece10d126c01"
+    },
+    {
+      "audience": "machine",
+      "bytes": 25981,
+      "path": ".ai-dev/project-docs/requirements.json",
+      "sha256": "93afaf9ff2d5b86be96054c241399785af8ab74e6a2daada355cd8146623bf69"
+    },
+    {
+      "audience": "machine",
+      "bytes": 9702,
+      "path": ".ai-dev/project-docs/scan-ai-map-dialog.json",
+      "sha256": "4f0e1508e39c6d264e793c1816ccd6ccd3b2322fde9d1d8d22dd5ca877d765f4"
+    }
+  ]
+}

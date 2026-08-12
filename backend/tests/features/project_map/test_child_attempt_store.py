@@ -85,6 +85,23 @@ def _columns(database_path: Path, table: str) -> set[str]:
         }
 
 
+def _indexes(database_path: Path, table: str) -> dict[str, list[str]]:
+    with closing(sqlite3.connect(database_path)) as connection:
+        names = {
+            str(row[1])
+            for row in connection.execute(f"PRAGMA index_list({table})").fetchall()
+        }
+        return {
+            name: [
+                str(row[2])
+                for row in connection.execute(
+                    f"PRAGMA index_info('{name}')"
+                ).fetchall()
+            ]
+            for name in names
+        }
+
+
 def test_legacy_child_tables_are_replaced_by_attempt_schema(test_workspace: Path) -> None:
     store = ProjectPlanStore(test_workspace, project_id="legacy-child-schema")
     store.database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +147,9 @@ def test_legacy_child_tables_are_replaced_by_attempt_schema(test_workspace: Path
         "provider_request_state",
         "supersedes_attempt_id",
     }.issubset(_columns(store.database_path, "child_attempts"))
+    assert _indexes(store.database_path, "child_attempts")[
+        "ix_child_attempts_owner_status_generation"
+    ] == ["owner_session_id", "status", "generation"]
     assert {
         "attempt_id",
         "result_message_id",
@@ -154,6 +174,95 @@ def test_active_dispatch_is_fingerprint_idempotent_and_cross_role_conflicts(
     with pytest.raises(ConflictError) as exc:
         _dispatch(store, "worker", target_role="mapping")
     assert exc.value.api_error.code == "child_attempt_conflict"
+
+
+def test_plan_node_returns_current_execution_summary(test_workspace: Path) -> None:
+    store = _store(
+        test_workspace,
+        project_id="current-execution-summary",
+        node_ids=("worker", "never-dispatched"),
+    )
+    assert store.get_node("never-dispatched")["current_execution"] is None
+
+    first = _dispatch(store, "worker")
+    store.persist_child_result(
+        first["attempt_id"],
+        result_message_id="current-result-1",
+        status="failed",
+        result={"error_code": "first_failed"},
+    )
+    second = _dispatch(store, "worker")
+
+    active = store.get_node("worker")["current_execution"]
+    assert set(active) == {
+        "attempt_id",
+        "target_role",
+        "generation",
+        "status",
+        "provider_request_state",
+        "started_at",
+        "finished_at",
+        "result_status",
+    }
+    assert active["attempt_id"] == second["attempt_id"]
+    assert active["generation"] == 2
+    assert active["status"] == "queued"
+    assert active["result_status"] is None
+
+    store.persist_child_result(
+        second["attempt_id"],
+        result_message_id="current-result-2",
+        status="completed",
+        result={"summary": "done"},
+    )
+    terminal = store.get_node("worker")["current_execution"]
+
+    assert set(terminal) == {
+        "attempt_id",
+        "target_role",
+        "generation",
+        "status",
+        "provider_request_state",
+        "started_at",
+        "finished_at",
+        "result_status",
+    }
+    assert terminal["attempt_id"] == second["attempt_id"]
+    assert terminal["generation"] == 2
+    assert terminal["status"] == "completed"
+    assert terminal["result_status"] == "completed"
+
+    with (
+        closing(sqlite3.connect(store.database_path)) as connection,
+        pytest.raises(
+            sqlite3.IntegrityError,
+            match="UNIQUE constraint failed: child_attempts.node_id, child_attempts.generation",
+        ),
+    ):
+        connection.execute(
+            "INSERT INTO child_attempts("
+            "attempt_id, node_id, parent_turn_id, owner_session_id, "
+            "dispatch_fingerprint, target_role, generation, status, "
+            "provider_request_state, supersedes_attempt_id, created_at, "
+            "started_at, finished_at"
+            ") SELECT ?, node_id, parent_turn_id, owner_session_id, "
+            "dispatch_fingerprint, target_role, generation, status, "
+            "provider_request_state, supersedes_attempt_id, created_at, "
+            "started_at, finished_at FROM child_attempts WHERE attempt_id = ?",
+            ("duplicate-generation", second["attempt_id"]),
+        )
+    assert len(store.list_child_attempts_for_recovery()) == 2
+
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT attempt_id FROM child_attempts "
+            "WHERE owner_session_id = ? AND status = ? ORDER BY generation",
+            ("owner-session", "queued"),
+        ).fetchall()
+    details = [str(row[3]) for row in plan]
+    assert any("ix_child_attempts_owner_status_generation" in item for item in details)
+    assert all("SCAN child_attempts" not in item for item in details)
+    assert all("USE TEMP B-TREE" not in item for item in details)
 
 
 def test_two_connections_create_one_active_attempt_and_one_provider_claim(

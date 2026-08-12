@@ -1,0 +1,22 @@
+{
+  "after_digest": "87375faa2dcd7f3502c240fa1b8e6f875b760e504712bb9dacc37f5377a9189b",
+  "before_digest": "3a0387e5eec96326fd1bd2b904da0b4cb761c6f3b686e5d289c53ea7e2fdf39d",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "evidence": {
+      "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+      "receipt_paths": [
+        ".ai-dev/history/run-stage/000ab0ee062d9214d670a466a872d3464edb9de8cf8a35a6f84c05d5b0b0d04c.json",
+        ".ai-dev/history/run-stage/3e556cd8834ff3c500dae8ec0dcccab9d51cf767f98471887a729e1842e62105.json",
+        ".ai-dev/history/run-stage/fd494e5971b0a98e68c2cfaca0680c8fa8c99bac248e276c60044607cce9d9fe.json"
+      ]
+    },
+    "item_id": "AC-RUNTIME-GRANT-MAILBOX-001",
+    "op": "complete_item"
+  },
+  "receipt_hash": "be3016114610873501aafa0b1ae8ffc480b09d82320f296f07fd7660acbda36a",
+  "receipt_path": ".ai-dev/history/commands/docs-final-ac-runtime-grant-mailbox.json",
+  "run_id": "docs-final-ac-runtime-grant-mailbox",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

@@ -1,0 +1,39 @@
+{
+  "after_digest": "10084a4e3f9715ddbeb0b79057163089798ba64e875903f58c2c28c912b395c4",
+  "before_digest": "4a1b558c1b858b1a328957ca5336b67869f7342d2db8a53ad129bbee2997fe71",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-PROTECTED-OVER-BUDGET",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "返回 context_window_budget_exceeded；chat_completion 调用次数为 0；结构化日志仅含 token 数和标识符，不含正文或凭据。",
+      "input": "system、tools 与当前受保护轮次自身已超过模型预算。",
+      "level": "component",
+      "mocked_components": [
+        "request tokenizer",
+        "DeepSeek chat client"
+      ],
+      "preconditions": [
+        "fake tokenizer 返回超预算计数。",
+        "fake chat client 记录调用次数。"
+      ],
+      "purpose": "证明固定内容或当前受保护轮次超限时 fail closed，不截断输入后继续调用模型。",
+      "real_components": [
+        "DeepSeekAgentProvider"
+      ],
+      "risk": "configuration",
+      "source_path": "backend/tests/agent/providers/test_deepseek_agent_provider.py",
+      "test_symbol": "test_protected_context_over_budget_fails_before_model_request"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "5f9d4a153a2f9b328d0764da4ed4548c930a94ac07cfbbb20d1bd78408e70e3d",
+  "receipt_path": ".ai-dev/history/commands/context-contract-5-20260809.json",
+  "run_id": "context-contract-5-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

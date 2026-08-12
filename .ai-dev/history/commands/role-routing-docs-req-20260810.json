@@ -1,0 +1,24 @@
+{
+  "after_digest": "5ba1503d27668544dd32be7e34a6552e61504e7ee40423d08e21d7bca42a0470",
+  "before_digest": "7ef0d8fc6f751f5fed2eac8f30a572b061f5439dcb23403873d837aaa3bca414",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [
+        "AC-CHILD-ROLE-ROUTING-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-CHILD-ROLE-ROUTING-001",
+      "kind": "requirement",
+      "statement": "规划代理派发子代理时必须按子任务最终交付物显式选择 target_role：语义地图、模块关系或盲点证据使用 mapping；为实现修改而进行的代码诊断、代码修改或测试使用 executing；对既有改动或证据的独立只读审查使用 sidecar。不得将 mapping 作为通用研究角色或缺省回退。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "9cb5cabc21325b9e775e59ff1e1cb1f2002ca27526746b5789862520ce5e4630",
+  "receipt_path": ".ai-dev/history/commands/role-routing-docs-req-20260810.json",
+  "run_id": "role-routing-docs-req-20260810",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

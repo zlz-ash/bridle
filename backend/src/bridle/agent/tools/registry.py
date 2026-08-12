@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from pydantic import ValidationError
@@ -242,12 +242,17 @@ class AgentToolRegistry:
         tool_call_id: str,
         authorization_context: RuntimeAuthorizationContext | None = None,
     ) -> dict[str, Any]:
+        tool_dimensions = self._tool_log_dimensions(tool_name, arguments)
         log_event(
             "deepseek_tool_call_requested",
             "started",
             run_id=self._policy.run_id,
             node_id=self._policy.node_id,
-            detail={"tool_name": tool_name, "tool_call_id": tool_call_id},
+            detail={
+                "tool_name": tool_name,
+                "tool_call_id": tool_call_id,
+                **tool_dimensions,
+            },
         )
 
         definition = TOOL_DEFINITIONS_BY_NAME.get(tool_name)
@@ -262,7 +267,7 @@ class AgentToolRegistry:
                 f"Tool '{tool_name}' is not registered",
                 decision_id=decision_id,
             )
-            self._log_tool_done(tool_name, tool_call_id, result)
+            self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
             return result
 
         try:
@@ -279,7 +284,7 @@ class AgentToolRegistry:
                 str(exc),
                 decision_id=decision_id,
             )
-            self._log_tool_done(tool_name, tool_call_id, result)
+            self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
             return result
 
         if not self._role_allows(tool_name):
@@ -293,7 +298,7 @@ class AgentToolRegistry:
                 "Tool is not allowed for the current project role",
                 decision_id=decision_id,
             )
-            self._log_tool_done(tool_name, tool_call_id, result)
+            self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
             return result
 
         context = self._effective_authorization_context(authorization_context)
@@ -314,7 +319,7 @@ class AgentToolRegistry:
                 "A valid runtime turn authorization context is required",
                 decision_id=decision_id,
             )
-            self._log_tool_done(tool_name, tool_call_id, result)
+            self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
             return result
 
         boundary_resource_requests: tuple[AuthorizationRequest, ...] = ()
@@ -334,7 +339,7 @@ class AgentToolRegistry:
                     "Candidate execution boundary exceeds the authorized snapshot",
                     decision_id=decision_id,
                 )
-                self._log_tool_done(tool_name, tool_call_id, result)
+                self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
                 return result
 
         try:
@@ -381,7 +386,7 @@ class AgentToolRegistry:
             }
 
         result = self._normalize_tool_result(raw)
-        self._log_tool_done(tool_name, tool_call_id, result)
+        self._log_tool_done(tool_name, tool_call_id, result, tool_dimensions)
         return result
 
     async def _dispatch(
@@ -475,6 +480,7 @@ class AgentToolRegistry:
                     "read",
                     self._attributes(
                         project_id=project_id,
+                        layer=arguments["layer"],
                         mode=arguments["mode"],
                         node_id=arguments.get("node_id"),
                         wait_id=arguments.get("wait_id"),
@@ -700,7 +706,26 @@ class AgentToolRegistry:
             out.setdefault("retryable", False)
         return out
 
-    def _log_tool_done(self, tool_name: str, tool_call_id: str, result: dict[str, Any]) -> None:
+    @staticmethod
+    def _tool_log_dimensions(tool_name: str, arguments: Mapping[str, Any]) -> dict[str, str]:
+        if tool_name != "read_project_map":
+            return {}
+        layer = arguments.get("layer")
+        mode = arguments.get("mode", "overview")
+        dimensions: dict[str, str] = {}
+        if layer in {"plan", "semantic", "code"}:
+            dimensions["layer"] = str(layer)
+        if mode in {"overview", "node", "children", "subgraph", "search", "execution"}:
+            dimensions["mode"] = str(mode)
+        return dimensions
+
+    def _log_tool_done(
+        self,
+        tool_name: str,
+        tool_call_id: str,
+        result: dict[str, Any],
+        tool_dimensions: Mapping[str, str] | None = None,
+    ) -> None:
         status = result.get("status", "failed")
         action = "deepseek_tool_call_completed" if status == "completed" else "deepseek_tool_call_failed"
         log_event(
@@ -714,6 +739,7 @@ class AgentToolRegistry:
                 "error_code": result.get("error_code"),
                 "category": result.get("category"),
                 "retryable": result.get("retryable"),
+                **dict(tool_dimensions or {}),
             },
         )
 

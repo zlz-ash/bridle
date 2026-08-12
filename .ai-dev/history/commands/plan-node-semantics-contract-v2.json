@@ -1,0 +1,39 @@
+{
+  "after_digest": "450f0bf18e65429099e51498e2341f413ff837277981a96faaa1eddd9fbe2a49",
+  "before_digest": "7f94d1562f46ff6009402e3e69d40bb61b9f0b5e4deb690cb1d4ad579792eb68",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-PLAN-NODE-CAPABILITY-SEMANTICS",
+      "ci_job": "local-static-pytest",
+      "command": ".venv\\Scripts\\python.exe -m pytest backend/tests/agent/context/test_context_template.py -q",
+      "covers": [
+        "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+      ],
+      "expected": "修改前，新增用例因缺少项目能力节点语义而失败。修改后，新增用例逐项断言：计划节点把用户修改意图转成项目准备提供的能力或功能，并作为地图中可确认、可验收、可追踪的稳定语义锚点；title 命名预期能力；goal 说明能力存在的原因、预期行为、影响范围与可观察完成结果；dependencies 只表达能力间真实顺序或依赖；节点数量与粒度由当前项目需要决定；分析、实现、测试、验证和审查围绕能力组织但不成为项目功能节点；提示词不包含固定节点数量、具体项目名或具体功能名。整文件回归还必须保持三层地图选择、按最终交付物派发、上下文载荷字段、终态 JSON 与 report_blocked 语义。",
+      "input": "ContextTemplateBuilder.system_message(AgentRole.PLANNING)",
+      "level": "unit",
+      "mocked_components": [],
+      "preconditions": [
+        "现有规划提示词的三层地图与按最终交付物派发测试继续执行",
+        "现有上下文载荷与终态输出格式测试继续执行",
+        "不得调用真实模型、网络或外部 API"
+      ],
+      "purpose": "锁定计划节点的项目能力语义及字段、依赖和粒度规则，并通过整文件静态回归保护三层地图、派发、上下文载荷与终态协议。",
+      "real_components": [
+        "bridle.agent.context.template.ContextTemplateBuilder",
+        "bridle.agent.context.template._PLANNING_SYSTEM_TEMPLATE"
+      ],
+      "risk": "prompt-contract",
+      "source_path": "backend/tests/agent/context/test_context_template.py",
+      "test_symbol": "TestContextTemplateBuilder.test_planning_system_message_defines_project_capability_nodes"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "2e1b70dd14d4fd10ac196b9e5f5a44bf840c0b2f2a083ccddc66d725fd20f580",
+  "receipt_path": ".ai-dev/history/commands/plan-node-semantics-contract-v2.json",
+  "run_id": "plan-node-semantics-contract-v2",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/test-contract.json"
+}

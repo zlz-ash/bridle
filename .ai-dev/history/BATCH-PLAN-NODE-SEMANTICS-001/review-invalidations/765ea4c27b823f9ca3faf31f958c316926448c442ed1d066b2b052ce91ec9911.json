@@ -1,0 +1,21 @@
+{
+  "batch_id": "BATCH-PLAN-NODE-SEMANTICS-001",
+  "evidence_snapshot_hash": "2ba64526d93f0f32e03247441306717670277195d7933d1e1b548671c9aea854",
+  "finding_ids": [
+    "P2-NEGATIVE-ASSERTIONS-OVERFIT-KNOWN-EXAMPLES",
+    "P2-TRACEABILITY-RECEIPT-LINKS-MISSING",
+    "P2-VERIFICATION-TARGETS-DO-NOT-SATISFY-CONTRACT"
+  ],
+  "invalidated_at": "2026-08-12T10:14:40.691417+00:00",
+  "invalidated_review_hash": "828fc262df499b0d674c976237d6a0cc7414a4ee40203628ff030accbc1f4df4",
+  "invalidation_hash": "765ea4c27b823f9ca3faf31f958c316926448c442ed1d066b2b052ce91ec9911",
+  "invalidation_path": ".ai-dev/history/BATCH-PLAN-NODE-SEMANTICS-001/review-invalidations/765ea4c27b823f9ca3faf31f958c316926448c442ed1d066b2b052ce91ec9911.json",
+  "kind": "review-invalidation",
+  "previous_evidence_snapshot_hash": "2ba64526d93f0f32e03247441306717670277195d7933d1e1b548671c9aea854",
+  "previous_source_snapshot_hash": "ce43a1920d6026d062bb4c29fc329fc06c690a18efb8730e4ae0a52ac5debaca",
+  "reason": "remediation:2fb014c7863e33c59cf4e881de7fde7a5b326e6659ba13e3b4f5d13a820ea8f3",
+  "schema_version": 1,
+  "source_snapshot_hash": "ce43a1920d6026d062bb4c29fc329fc06c690a18efb8730e4ae0a52ac5debaca",
+  "stage": "spec-test-review",
+  "status": "stale"
+}

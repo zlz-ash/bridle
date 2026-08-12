@@ -1,0 +1,111 @@
+{
+  "batch_id": "BATCH-TOKEN-ADAPTIVE-MAP-003",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/features/projects/controller.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/directory_picker.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/scan_jobs.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/schemas.py",
+        "untraced-changed-file:backend/tests/architecture/test_one_click_launcher.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:frontend/src/api/endpoints.ts",
+        "untraced-changed-file:frontend/src/components/WorkspaceSwitcher.tsx",
+        "untraced-changed-file:frontend/src/components/ds/Input.tsx",
+        "untraced-changed-file:frontend/src/components/ds/styles.css",
+        "untraced-changed-file:frontend/src/components/surfaces/Header.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/InputBar.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/RightInspector.tsx",
+        "untraced-changed-file:frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+        "untraced-changed-file:frontend/src/hooks/useProjectRuntime.ts",
+        "untraced-changed-file:frontend/src/layout/ProjectAppShell.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "untraced-changed-file:frontend/src/lib/workspaceDirectoryPicker.ts",
+        "untraced-changed-file:scripts/bridle-app.ps1"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "gate_hash": "14a0839fa0f06d15e9d29b5de3b734be923347f712f2639f24e7ae79f5837e85",
+  "head_sha": "89b00751f25b0b11cacd86558e155a3e8490c649",
+  "impact_fingerprint": "981f5fa723468403d8dbc48791868f3d5de2131a5ac45882db8490987aa24290",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "de9296d1648951d67480284beb100bd42f2a0aa46a6a7214892fe2d6b2bdcb11",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "2eabecfb162a14b27831153d4a4dc78e0c2a423772e4b7596e26317b7ff15186"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-TOKEN-ADAPTIVE-MAP-003/14a0839fa0f06d15e9d29b5de3b734be923347f712f2639f24e7ae79f5837e85.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/src/bridle/features/projects/controller.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/directory_picker.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/scan_jobs.py",
+        "untraced-changed-file:backend/src/bridle/features/projects/schemas.py",
+        "untraced-changed-file:backend/tests/architecture/test_one_click_launcher.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:frontend/src/api/endpoints.ts",
+        "untraced-changed-file:frontend/src/components/WorkspaceSwitcher.tsx",
+        "untraced-changed-file:frontend/src/components/ds/Input.tsx",
+        "untraced-changed-file:frontend/src/components/ds/styles.css",
+        "untraced-changed-file:frontend/src/components/surfaces/Header.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/InputBar.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/RightInspector.tsx",
+        "untraced-changed-file:frontend/src/hooks/__tests__/useProjectRuntime.test.tsx",
+        "untraced-changed-file:frontend/src/hooks/useProjectRuntime.ts",
+        "untraced-changed-file:frontend/src/layout/ProjectAppShell.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "untraced-changed-file:frontend/src/lib/workspaceDirectoryPicker.ts",
+        "untraced-changed-file:scripts/bridle-app.ps1"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}

@@ -8,10 +8,10 @@ import type {
 import type { Layout, LaidOutEdge, LaidOutNode } from './computeLayout';
 import { MAX_RENDER_NODES } from '../hooks/projectMapPaging';
 
-const W = 158;
-const H = 72;
-const COL_GAP = 60;
-const ROW_GAP = 116;
+const W = 260;
+const H = 104;
+const COL_GAP = 80;
+const ROW_GAP = 90;
 const X0 = 30;
 const Y0 = 62;
 const COLS = 4;
@@ -39,8 +39,11 @@ export type SemanticLayoutResult = Layout & {
 export type SemanticLayoutOptions = {
   moduleCandidates?: Array<Pick<
     ModuleCandidate,
-    'id' | 'module_id' | 'name' | 'status' | 'confidence' | 'source' | 'member_entity_ids' | 'metrics' | 'files'
-  >>;
+    'id' | 'module_id' | 'name' | 'confidence' | 'member_entity_ids'
+  > & Partial<Pick<ModuleCandidate, 'metrics' | 'files'>> & {
+    source?: string;
+    status: string;
+  }>;
   moduleEdges?: Array<Pick<
     ModuleEdge,
     'id' | 'source_candidate_id' | 'target_candidate_id' | 'kind' | 'weight'
@@ -96,16 +99,27 @@ export function computeSemanticLayout(
       });
     }
     const nodeIds = new Set(nodes.map((node) => node.id));
-    const edges: LaidOutEdge[] = (options.moduleEdges ?? [])
-      .filter(
-        (edge) => nodeIds.has(edge.source_candidate_id) && nodeIds.has(edge.target_candidate_id),
-      )
-      .map((edge) => ({
+    const edgesByDirection = new Map<string, LaidOutEdge>();
+    for (const edge of options.moduleEdges ?? []) {
+      if (!nodeIds.has(edge.source_candidate_id) || !nodeIds.has(edge.target_candidate_id)) continue;
+      const key = `${edge.source_candidate_id}\u0000${edge.target_candidate_id}`;
+      const count = Math.max(1, Math.round(edge.weight));
+      const live = edge.kind === 'calls' || edge.kind === 'imports';
+      const existing = edgesByDirection.get(key);
+      if (existing) {
+        existing.count = (existing.count ?? 1) + count;
+        existing.live = existing.live || live;
+        continue;
+      }
+      edgesByDirection.set(key, {
         from: edge.source_candidate_id,
         to: edge.target_candidate_id,
-        kind: 'flow' as const,
-        live: edge.kind === 'calls' || edge.kind === 'imports',
-      }));
+        kind: 'flow',
+        live,
+        count,
+      });
+    }
+    const edges = [...edgesByDirection.values()];
     return {
       nodes,
       edges,

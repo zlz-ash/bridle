@@ -1,0 +1,35 @@
+{
+  "after_digest": "7f94d1562f46ff6009402e3e69d40bb61b9f0b5e4deb690cb1d4ad579792eb68",
+  "before_digest": "5e3bad1e39aa358311cf046ea2c8e9167a64f3deb76c7b653edd33850b254568",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-PLAN-NODE-CAPABILITY-SEMANTICS",
+      "ci_job": "local-static-pytest",
+      "command": ".venv\\Scripts\\python.exe -m pytest backend/tests/agent/context/test_context_template.py::TestContextTemplateBuilder::test_planning_system_message_defines_project_capability_nodes -q",
+      "covers": [
+        "REQ-PLAN-NODE-CAPABILITY-SEMANTICS-001",
+        "AC-PLAN-NODE-CAPABILITY-SEMANTICS-001"
+      ],
+      "expected": "修改前因缺少项目能力节点语义而失败；修改后明确节点的用途、title、goal、dependencies、粒度与开发活动归属，并保持提示词通用且不固定节点数量。",
+      "input": "ContextTemplateBuilder.system_message(AgentRole.PLANNING)",
+      "level": "unit",
+      "mocked_components": [],
+      "preconditions": [],
+      "purpose": "锁定计划节点是项目准备实现的能力或功能，并作为地图中可确认、可验收、可追踪的稳定语义锚点。",
+      "real_components": [
+        "bridle.agent.context.template.ContextTemplateBuilder",
+        "bridle.agent.context.template._PLANNING_SYSTEM_TEMPLATE"
+      ],
+      "risk": "prompt-contract",
+      "source_path": "backend/tests/agent/context/test_context_template.py",
+      "test_symbol": "TestContextTemplateBuilder.test_planning_system_message_defines_project_capability_nodes"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "c76fd7bbe6773b56630fc3c2ab2bab6b1e9b3d5b1da34dbc027b1deb6c808afb",
+  "receipt_path": ".ai-dev/history/commands/plan-node-semantics-contract-v1.json",
+  "run_id": "plan-node-semantics-contract-v1",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-PLAN-NODE-SEMANTICS-001/test-contract.json"
+}

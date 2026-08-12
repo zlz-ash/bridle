@@ -1,0 +1,40 @@
+{
+  "after_digest": "d7d3540536d5e917687463e0d73f52ca345295334ea73df61352288a91206b67",
+  "before_digest": "10084a4e3f9715ddbeb0b79057163089798ba64e875903f58c2c28c912b395c4",
+  "kind": "incremental-test-contract-mutation",
+  "operation": {
+    "case": {
+      "case_id": "CASE-CONTEXT-DEEPSEEK-TOKENIZER-OFFLINE",
+      "ci_job": "backend-context-tests",
+      "command": "context-targeted-tests",
+      "covers": [
+        "REQ-CONTEXT-WINDOW-001"
+      ],
+      "expected": "完整 fixture 的 token IDs 与精确计数等于 golden；删除 tools 或 tool result 后精确计数分别变化，证明二者确实参与模板计数；运行时校验资产 SHA-256；未知模型返回 tokenizer_model_unsupported；测试期间没有网络或 AI 调用。",
+      "input": "固定 golden fixture：包含 system、user、assistant tool_calls、tool result 和 tools schema 的完整请求，并分别移除 tools、tool result 做差分。",
+      "level": "component",
+      "mocked_components": [
+        "network access blocker"
+      ],
+      "preconditions": [
+        "tokenizer.json 与 tokenizer_config.json 来自版本和 SHA-256 均锁定的 DeepSeek 官方离线包。",
+        "golden fixture 的精确 token IDs 与计数由该固定官方资产和官方 chat template 生成并硬编码审查。",
+        "测试环境禁止网络访问且不构造模型 Provider。"
+      ],
+      "purpose": "证明生产计数器使用 DeepSeek 官方本地资产和 chat template，而不是字符比例估算。",
+      "real_components": [
+        "DeepSeekRequestTokenizer",
+        "official local tokenizer assets"
+      ],
+      "risk": "dependency",
+      "source_path": "backend/tests/agent/memory/test_short_term_memory.py",
+      "test_symbol": "test_official_deepseek_tokenizer_counts_chat_template_offline"
+    },
+    "op": "upsert_case"
+  },
+  "receipt_hash": "e47f5f17c1c1c9a0d2308bba2e30b870b42c7bc022b48cb07f099ceadf0cf8f7",
+  "receipt_path": ".ai-dev/history/commands/context-contract-2-review-fix-20260809.json",
+  "run_id": "context-contract-2-review-fix-20260809",
+  "schema_version": 1,
+  "target_path": ".ai-dev/runtime/system/batches/BATCH-TOKEN-ADAPTIVE-MAP-003/test-contract.json"
+}

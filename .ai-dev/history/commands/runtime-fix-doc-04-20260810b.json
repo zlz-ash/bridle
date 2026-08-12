@@ -1,0 +1,24 @@
+{
+  "after_digest": "e4ab8262ebbc9d49b883dbf63d465816671a081d97a9eaae65e8c1033772ff5e",
+  "before_digest": "0e38e31284612d4c7028eed45692c04feb3bcc02524ddc2d5eed376f454c9c1b",
+  "kind": "incremental-project-document-mutation",
+  "operation": {
+    "item": {
+      "acceptance": [
+        "AC-RUNTIME-GRANT-MAILBOX-001"
+      ],
+      "dependencies": [],
+      "evidence_strategy": "automated",
+      "id": "REQ-RUNTIME-GRANT-MAILBOX-001",
+      "kind": "requirement",
+      "statement": "Turn Grant 的有效期必须绑定 Agent generation 生命周期和显式撤销，不得以固定 300 秒权限超时打断仍有效的长任务；Provider wall-time 预算继续独立生效。主输入处理结果成功持久化后必须使对应 mailbox 消息最终进入 delivered；重投发现相同 message_id 已有 handled 结果时只补确认，不得再次调用 Provider。",
+      "status": "pending"
+    },
+    "op": "add_item"
+  },
+  "receipt_hash": "c14188c674358ce1f4cec3addf2511e51540ab56b791e900355e22701511733c",
+  "receipt_path": ".ai-dev/history/commands/runtime-fix-doc-04-20260810b.json",
+  "run_id": "runtime-fix-doc-04-20260810b",
+  "schema_version": 1,
+  "target_path": ".ai-dev/project-docs/requirements.json"
+}

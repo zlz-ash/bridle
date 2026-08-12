@@ -94,6 +94,7 @@ async def test_gateway_context_has_one_short_term_memory_entry(
         bounded_messages=[current],
     )
     context = gateway_module.AgentContext(
+        role="planning",
         instruction="current request",
         node={"id": "n1"},
         short_term_memory=window,

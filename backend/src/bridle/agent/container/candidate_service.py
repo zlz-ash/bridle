@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,12 @@ from bridle.agent.container.candidate_contract import (
     SubmissionValidation,
     compute_patches,
 )
-from bridle.agent.container.candidate_path_guard import validate_safe_id
+from bridle.agent.container.candidate_path_guard import (
+    existing_candidate_root,
+    module_execution_root,
+    validate_candidate_rel,
+    validate_safe_id,
+)
 from bridle.agent.container.image_identity import require_immutable_image_reference
 from bridle.agent.container.workset import MapInterfaceContract, MapWorksetInput
 from bridle.agent.container.workspace import ContainerWorkspaceBuilder, ContainerWorkspaceResult
@@ -219,7 +226,28 @@ class CandidateExecutionService:
 
         module_id = str(snapshot["module_id"])
         node_id = str(snapshot["node_id"])
-        cid = validate_safe_id(candidate_id or f"cand-{uuid.uuid4().hex[:12]}", field="candidate_id")
+        image_version = require_immutable_image_reference(self._image_ref)
+        fingerprint = compute_boundary_fingerprint(
+            module_id=module_id,
+            implementation_entities=list(snapshot.get("implementation_entities") or []),
+            test_entities=list(snapshot.get("test_entities") or []),
+            interfaces=list(snapshot.get("interfaces") or []),
+            readonly_files=list(readonly_files or []),
+            test_dir=snapshot.get("test_dir"),
+        )
+        identity = self._canonical_json(
+            {
+                "base_map_seq": int(base_map_seq),
+                "boundary_fingerprint": fingerprint,
+                "image_version": image_version,
+                "node_id": node_id,
+            }
+        )
+        stable_candidate_id = f"cand-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:20]}"
+        cid = validate_safe_id(
+            candidate_id or stable_candidate_id,
+            field="candidate_id",
+        )
 
         impl_files = tuple(entity["path"] for entity in snapshot.get("implementation_entities") or [])
         test_files = tuple(entity["path"] for entity in snapshot.get("test_entities") or [])
@@ -255,15 +283,6 @@ class CandidateExecutionService:
             node_id=node_id,
             workset=workset,
         )
-        image_version = require_immutable_image_reference(self._image_ref)
-        fingerprint = compute_boundary_fingerprint(
-            module_id=module_id,
-            implementation_entities=list(snapshot.get("implementation_entities") or []),
-            test_entities=list(snapshot.get("test_entities") or []),
-            interfaces=list(snapshot.get("interfaces") or []),
-            readonly_files=list(readonly_files or []),
-            test_dir=snapshot.get("test_dir"),
-        )
         request = CandidateExecutionRequest(
             candidate_id=cid,
             run_id=run_id,
@@ -291,6 +310,190 @@ class CandidateExecutionService:
             module_root=workspace.module_root,
             map_snapshot=snapshot,
         )
+
+    @staticmethod
+    def execution_spec(
+        setup: CandidateSetup,
+        *,
+        materialized_at: str,
+    ) -> dict[str, Any]:
+        """Return the bounded node-owned reference needed to reuse one candidate."""
+        return {
+            "candidate_id": setup.candidate_id,
+            "candidate_workspace_ref": setup.workspace.candidate_rel,
+            "boundary_fingerprint": setup.boundary_fingerprint,
+            "read_set": list(setup.request.read_set),
+            "write_set": list(setup.request.write_set),
+            "readonly_files": list(setup.request.readonly_files),
+            "test_commands": list(setup.request.tests),
+            "image_digest": setup.request.image_version,
+            "materialized_at": materialized_at,
+            "base_map_seq": setup.request.base_map_seq,
+            "module_id": setup.module_id,
+            "node_id": setup.request.node_id,
+            "network_allowed": setup.request.network_allowed,
+            "timeout_seconds": setup.request.timeout_seconds,
+        }
+
+    @staticmethod
+    def _is_immutable_image_reference(value: str) -> bool:
+        return bool(
+            re.fullmatch(r"sha256:[0-9a-fA-F]{64}", value)
+            or re.fullmatch(r"\S+@sha256:[0-9a-fA-F]{64}", value)
+        )
+
+    @staticmethod
+    def candidate_id_from_execution_spec(
+        spec: object,
+        *,
+        expected_node_id: str,
+    ) -> str:
+        """Validate the persisted identity without touching the candidate filesystem."""
+        if not isinstance(spec, dict):
+            raise ValueError("execution_spec_required")
+        candidate_id = validate_safe_id(
+            str(spec.get("candidate_id") or ""),
+            field="candidate_id",
+        )
+        node_id = str(spec.get("node_id") or "")
+        if node_id != expected_node_id:
+            raise ValueError("execution_spec_node_mismatch")
+        module_id = validate_safe_id(
+            str(spec.get("module_id") or ""),
+            field="module_id",
+        )
+        candidate_rel = validate_candidate_rel(
+            str(spec.get("candidate_workspace_ref") or "")
+        )
+        if candidate_rel != f"candidates/{candidate_id}" or not module_id:
+            raise ValueError("execution_spec_candidate_mismatch")
+        if not CandidateExecutionService._is_immutable_image_reference(
+            str(spec.get("image_digest") or "")
+        ):
+            raise ValueError("execution_spec_image_not_immutable")
+        if not str(spec.get("boundary_fingerprint") or ""):
+            raise ValueError("execution_spec_boundary_required")
+        return candidate_id
+
+    def load_execution_spec(
+        self,
+        spec: object,
+        *,
+        expected_node_id: str,
+        run_id: str,
+    ) -> CandidateSetup:
+        """Load one pre-materialized candidate after validating its bounded manifest."""
+        started = time.perf_counter()
+        candidate_id = self.candidate_id_from_execution_spec(
+            spec,
+            expected_node_id=expected_node_id,
+        )
+        assert isinstance(spec, dict)
+        module_id = str(spec["module_id"])
+        root = existing_candidate_root(self.project_root, module_id, candidate_id)
+        manifest_path = root / "workspace-manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                manifest.get("ready") is not True
+                or manifest.get("candidate_id") != candidate_id
+                or manifest.get("module_id") != module_id
+                or manifest.get("node_id") != expected_node_id
+                or not isinstance(manifest.get("candidate_request"), dict)
+            ):
+                raise ValueError("execution_spec_manifest_mismatch")
+            persisted_request = CandidateExecutionRequest.from_dict(
+                manifest["candidate_request"]
+            )
+            persisted_request.validate()
+            configured_image = self._image_ref.strip()
+            if not self._is_immutable_image_reference(configured_image):
+                raise ValueError("execution_spec_image_configuration_invalid")
+            expected = {
+                "base_map_seq": int(spec.get("base_map_seq", -1)),
+                "boundary_fingerprint": str(spec.get("boundary_fingerprint") or ""),
+                "candidate_id": candidate_id,
+                "image_version": str(spec.get("image_digest") or ""),
+                "module_id": module_id,
+                "node_id": expected_node_id,
+                "read_set": tuple(str(item) for item in spec.get("read_set") or []),
+                "readonly_files": tuple(
+                    str(item) for item in spec.get("readonly_files") or []
+                ),
+                "tests": tuple(str(item) for item in spec.get("test_commands") or []),
+                "write_set": tuple(str(item) for item in spec.get("write_set") or []),
+            }
+            actual = {
+                key: getattr(persisted_request, key)
+                for key in expected
+            }
+            if actual != expected or configured_image != expected["image_version"]:
+                raise ValueError("execution_spec_manifest_mismatch")
+            if persisted_request.project_root.resolve() != self.project_root:
+                raise ValueError("execution_spec_project_mismatch")
+            request = replace(persisted_request, run_id=run_id)
+            request.validate()
+            workspace = ContainerWorkspaceResult(
+                root=root,
+                manifest_path=manifest_path,
+                project_dir=root / "project",
+                baseline_dir=root / "baseline",
+                output_dir=root / "output",
+                diagnostics_dir=root / "diagnostics",
+                module_root=module_execution_root(self.project_root, module_id),
+                candidate_rel=f"candidates/{candidate_id}",
+                write_set=list(request.write_set),
+                read_set=list(request.read_set),
+                readonly_files=list(request.readonly_files),
+            )
+            if not workspace.project_dir.is_dir() or not workspace.baseline_dir.is_dir():
+                raise ValueError("execution_spec_workspace_missing")
+        except Exception as exc:
+            safe_spec = spec if isinstance(spec, dict) else {}
+            self._facade.info_event(
+                "candidate_execution_spec.load",
+                "failed",
+                trace_id=run_id,
+                error_code=str(getattr(exc, "error_code", type(exc).__name__)),
+                detail={
+                    "candidate_id": candidate_id,
+                    "boundary_fingerprint": str(
+                        safe_spec.get("boundary_fingerprint") or ""
+                    ),
+                    "image_digest": str(safe_spec.get("image_digest") or ""),
+                    "result": "failed",
+                    "module_id": module_id,
+                    "node_id": expected_node_id,
+                },
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            raise
+        setup = CandidateSetup(
+            candidate_id=candidate_id,
+            request=request,
+            workspace=workspace,
+            boundary_fingerprint=request.boundary_fingerprint,
+            module_id=module_id,
+            module_root=workspace.module_root,
+            map_snapshot={},
+        )
+        self._facade.info_event(
+            "candidate_execution_spec.load",
+            "completed",
+            trace_id=run_id,
+            detail={
+                "candidate_id": candidate_id,
+                "boundary_fingerprint": setup.boundary_fingerprint,
+                "image_digest": request.image_version,
+                "result": "loaded",
+                "module_id": module_id,
+                "node_id": expected_node_id,
+                "read_count": len(request.read_set),
+                "write_count": len(request.write_set),
+            },
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        return setup
 
     def prepare(
         self,

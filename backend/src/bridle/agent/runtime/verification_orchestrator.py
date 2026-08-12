@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import time
 from collections.abc import Callable
@@ -19,6 +18,7 @@ from bridle.agent.container.candidate_contract import (
     persist_result,
     snapshot_directory_hashes,
 )
+from bridle.agent.container.candidate_service import CandidateExecutionService
 from bridle.agent.container.container_service import ContainerBackendRegistry
 from bridle.agent.runtime.modification_workflow import (
     ModificationEvent,
@@ -158,23 +158,24 @@ def _load_candidate_request(
     *,
     candidate_id: str,
     node_id: str,
+    run_id: str,
 ) -> CandidateExecutionRequest:
     if not candidate_id:
         raise TemporaryVerificationUnavailable("verification_candidate_missing")
-    manifests = list(
-        (
-            store.project_root
-            / ".bridle"
-            / "runtime"
-            / "modules"
-        ).glob(f"*/candidates/{candidate_id}/workspace-manifest.json")
-    )
-    if len(manifests) != 1:
-        raise TemporaryVerificationUnavailable("verification_candidate_manifest_missing")
     try:
-        manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
-        request = CandidateExecutionRequest.from_dict(manifest["candidate_request"])
-    except (KeyError, OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        node = store.get_node(node_id)
+        setup = CandidateExecutionService(store.project_root).load_execution_spec(
+            node.get("execution_spec"),
+            expected_node_id=node_id,
+            run_id=run_id,
+        )
+        request = setup.request
+    except (KeyError, OSError, UnicodeError, ValueError) as exc:
+        error_code = str(getattr(exc, "error_code", "") or str(exc))
+        if "missing" in error_code or "required" in error_code:
+            raise TemporaryVerificationUnavailable(
+                "verification_candidate_manifest_missing"
+            ) from exc
         raise TemporaryVerificationUnavailable(
             "verification_candidate_manifest_invalid"
         ) from exc
@@ -208,6 +209,7 @@ class CandidateVerificationExecutor:
             self._store,
             candidate_id=candidate_id,
             node_id=str(run["node_id"]),
+            run_id=str(run["run_id"]),
         )
         if (
             request.base_map_seq != contract.map_seq
@@ -611,6 +613,7 @@ class VerificationOrchestrator:
             self._store,
             candidate_id=candidate_id,
             node_id=str(run["node_id"]),
+            run_id=str(run["run_id"]),
         )
         write_set = list(request.write_set)
         base_hashes = snapshot_directory_hashes(

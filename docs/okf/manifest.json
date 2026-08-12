@@ -1,0 +1,231 @@
+{
+  "generator_version": 2,
+  "html_path": "docs/okf/vault.html",
+  "human_source_count": 32,
+  "kind": "project-docs-okf-publication",
+  "machine_source_count": 4,
+  "okf_version": "0.2",
+  "output_path": "docs/okf",
+  "publication_hash": "e9eb1d238726669f6f15cd1aa0da65259d3b82337487f6cc22b58968c70a0d52",
+  "schema_version": 1,
+  "search_document_count": 87,
+  "source_set_hash": "b5a3f1a76a408d67f5954ea2404bfd966e4f9294fbd920e4c3dce39eb23ebb37",
+  "sources": [
+    {
+      "audience": "human",
+      "bytes": 0,
+      "path": "AGENTS.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "audience": "human",
+      "bytes": 414,
+      "path": "CLAUDE.md",
+      "sha256": "1b3eb4c28fe57ca1faaf470f0345cd83051c1f008ffc619a1019be81d86b4d51"
+    },
+    {
+      "audience": "human",
+      "bytes": 2809,
+      "path": "README.md",
+      "sha256": "2a57e94ef48d8a9cf17c34110898aedf198443e86f4c8fb45b39784308edf774"
+    },
+    {
+      "audience": "human",
+      "bytes": 2265,
+      "path": "backend/tests/test_api/spec.md",
+      "sha256": "630a3428a7c219038852b5b6f5afaff16c4d7060017ff5c52c049d3ad856ebca"
+    },
+    {
+      "audience": "human",
+      "bytes": 9072,
+      "path": "docs/README.md",
+      "sha256": "ac9cf7761d403cc378ab585fc14698c2d9a6bd77b7669f982504fa45a170adaf"
+    },
+    {
+      "audience": "human",
+      "bytes": 7490,
+      "path": "docs/agent测评综述.md",
+      "sha256": "11a9e797c34a9ae7af0e2e333d94434d75293ad81f66c9feb9a5d558f3053932"
+    },
+    {
+      "audience": "human",
+      "bytes": 5954,
+      "path": "docs/architecture/patterns_catalog.md",
+      "sha256": "c9fefb8240ab49e1f5aed53e96b06a9fab771403ab4acdefe6f3179a77d95bc6"
+    },
+    {
+      "audience": "human",
+      "bytes": 19607,
+      "path": "docs/documentation_standards.md",
+      "sha256": "e7123cbda73b64742ca12c280679d7d2858fed1da86b0bf5bc7dc277ea3adca8"
+    },
+    {
+      "audience": "human",
+      "bytes": 11215,
+      "path": "docs/principles.md",
+      "sha256": "59dcda9a13df8d91197959db639916e39b79edf82208e072ba92fdd883eb81ea"
+    },
+    {
+      "audience": "human",
+      "bytes": 21106,
+      "path": "docs/project/agent_runtime.md",
+      "sha256": "8a615517b03e9673322da755bd8c00cf8fed899733dfd30fde8a9ca665ec113c"
+    },
+    {
+      "audience": "human",
+      "bytes": 8482,
+      "path": "docs/project/api_spec.md",
+      "sha256": "faaebab94cdc72763573c49a0851f574c700e8542ef5078a36277d0eeadd7b89"
+    },
+    {
+      "audience": "human",
+      "bytes": 18855,
+      "path": "docs/project/architecture.md",
+      "sha256": "2a66322fdef8df9e7de3b1c1cc2d338e3bd99e097f00b436c860ce4baa3c428c"
+    },
+    {
+      "audience": "human",
+      "bytes": 7672,
+      "path": "docs/project/database_schema.md",
+      "sha256": "1f83291a85719eab8f0d91229e470f3064138b9c6c24b746ca4d9950d1813aa2"
+    },
+    {
+      "audience": "human",
+      "bytes": 12548,
+      "path": "docs/project/design_guidelines.md",
+      "sha256": "bd120100100017361ee45196b5fce593597e7af2441e3a4726c63364b04e0480"
+    },
+    {
+      "audience": "human",
+      "bytes": 24856,
+      "path": "docs/project/frontend_overview.md",
+      "sha256": "2ebe2412f6de89deed0a339b3faad810c2b23aa551d62017a6622e9e6f67c627"
+    },
+    {
+      "audience": "human",
+      "bytes": 5971,
+      "path": "docs/project/implementation_status.md",
+      "sha256": "32d7c36e727e1d2b1582e5090502c775af929e68487e55b0462a1198b77ff915"
+    },
+    {
+      "audience": "human",
+      "bytes": 3439,
+      "path": "docs/project/infrastructure.md",
+      "sha256": "37579b930f54b8128709628440752d5d6dbe0b74d4f2429c464246eee3a9acb5"
+    },
+    {
+      "audience": "human",
+      "bytes": 16764,
+      "path": "docs/project/requirements.md",
+      "sha256": "8768665bb494d7978b67ff9d22aa31e760aca497ad3e0e6ada6d911550f551ac"
+    },
+    {
+      "audience": "human",
+      "bytes": 6859,
+      "path": "docs/project/runbook.md",
+      "sha256": "0975e69a7af19ea70bd840220bf98170e649443ca69774da7b8b9d007315d7b9"
+    },
+    {
+      "audience": "human",
+      "bytes": 4404,
+      "path": "docs/project/tech_stack.md",
+      "sha256": "b82a9c49eddf25a81bfc1df4a3992ca89e49649870aa436e205286bc5ad9cc8a"
+    },
+    {
+      "audience": "human",
+      "bytes": 1691,
+      "path": "docs/reference/README.md",
+      "sha256": "5c1509071261e2420614c47cc6ac9b1023ed5439230f65ea49285610e75b694c"
+    },
+    {
+      "audience": "human",
+      "bytes": 3205,
+      "path": "docs/reference/adrs/adr-001-fastapi-backend.md",
+      "sha256": "e9cacd11593319003ad2feb37d385aae3e45ff85144f4560ea3795c3ab7d9c83"
+    },
+    {
+      "audience": "human",
+      "bytes": 2945,
+      "path": "docs/reference/adrs/adr-002-local-sqlite-sqlalchemy.md",
+      "sha256": "0916b87ad4717f0bda629c9e451fd9340cc527a470b7cbafe62e3944a18cd6ad"
+    },
+    {
+      "audience": "human",
+      "bytes": 3096,
+      "path": "docs/reference/adrs/adr-003-react-vite-frontend.md",
+      "sha256": "34246d0d75947ece695309d92c8644137f3be9f31cd486e0214571ecb679d1ea"
+    },
+    {
+      "audience": "human",
+      "bytes": 3158,
+      "path": "docs/reference/adrs/adr-004-langfuse-v4-observability.md",
+      "sha256": "3a64eca3c781a3ab4aef8871b6f8cfb82c3ae41ab46a0131455f4aa8c7c128db"
+    },
+    {
+      "audience": "human",
+      "bytes": 2505,
+      "path": "docs/reference/adrs/adr-005-trusted-docker-gate.md",
+      "sha256": "f946a9e474fd5ccf3a84739e52dcf92426bfd863fe51e5f64862e5ac77b364c4"
+    },
+    {
+      "audience": "human",
+      "bytes": 5774,
+      "path": "docs/reference/guides/project-pitfalls.md",
+      "sha256": "1e9a5b7eb2beba1b855c628a0c08c7189ef5d81b300f624f36c14246e3a8d7ed"
+    },
+    {
+      "audience": "human",
+      "bytes": 4196,
+      "path": "docs/reference/guides/testing-strategy.md",
+      "sha256": "1bb9c3c6deffe4b15999c0c1e5f385a661aa5a882c0c26588420a770c1679ddf"
+    },
+    {
+      "audience": "human",
+      "bytes": 5345,
+      "path": "docs/reference/guides/workspace-runtime-patterns.md",
+      "sha256": "e616cd11f5f95f6df0bd4ebd99eca4863cb578c8ede577ced33ac7463134fe0e"
+    },
+    {
+      "audience": "human",
+      "bytes": 3199,
+      "path": "docs/tasks/README.md",
+      "sha256": "dbcdc02b09f5071d5da913c09a6e7aac78e270dbcf81e1b12a5488ab9d300f8d"
+    },
+    {
+      "audience": "human",
+      "bytes": 434,
+      "path": "frontend/README.md",
+      "sha256": "548105d5d8951516b0608132daf0e7604e6f7bbd373d5ee40735daa35178e400"
+    },
+    {
+      "audience": "human",
+      "bytes": 3493,
+      "path": "tests/README.md",
+      "sha256": "27dec4f6e0ed139989c9eafa52b19eaafdec19e3a83d55bd2823f7a070cfa561"
+    },
+    {
+      "audience": "machine",
+      "bytes": 47,
+      "path": ".ai-dev/knowledge/index.json",
+      "sha256": "9447591659cc563c3efb01a4819137262b419b105c1ec6172351cd77e350a717"
+    },
+    {
+      "audience": "machine",
+      "bytes": 5433,
+      "path": ".ai-dev/project-docs/frontend-project-flow.json",
+      "sha256": "6f35834dd85b2baf100a06b143f467d0ecadcd3e2160a3b0c1529a46f2b48077"
+    },
+    {
+      "audience": "machine",
+      "bytes": 27507,
+      "path": ".ai-dev/project-docs/requirements.json",
+      "sha256": "9b30c781875c8b1ee4712dd4faf051024e301c483f3cc848f24dd21ad564adf6"
+    },
+    {
+      "audience": "machine",
+      "bytes": 9703,
+      "path": ".ai-dev/project-docs/scan-ai-map-dialog.json",
+      "sha256": "eb589282a0114b1423c1814e483dc195108ac583e711bf5d04c9911ac91ff271"
+    }
+  ]
+}

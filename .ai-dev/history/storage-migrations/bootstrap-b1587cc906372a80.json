@@ -1,0 +1,66 @@
+{
+  "batch_id": null,
+  "cleanup_complete": true,
+  "entries": [
+    {
+      "content_hash": "14f5203ade968b051e7f583dc016afeb8a6d8a627ea940962d3af1460fae569a",
+      "size": 9819,
+      "source_path": ".ai-dev/ci/contracts/map-container-test-contract.json",
+      "target_path": ".ai-dev-runtime/ci/contracts/map-container-test-contract.json"
+    },
+    {
+      "content_hash": "036183f25159150f79423700fb36d047d7b1f7b740155b633392fead5fc0bf85",
+      "size": 28499,
+      "source_path": ".ai-dev/ci/tests/test_verify_module_ci_gates.py",
+      "target_path": ".ai-dev-runtime/ci/tests/test_verify_module_ci_gates.py"
+    },
+    {
+      "content_hash": "e314e0c1b426e85d6b30d995618e02b64d7e8848a85a6b9d566d6cb7da4c28fd",
+      "size": 43463,
+      "source_path": ".ai-dev/evidence/real-api-readiness-audit-2026-07-20.md",
+      "target_path": ".ai-dev-runtime/evidence/real-api-readiness-audit-2026-07-20.md"
+    },
+    {
+      "content_hash": "0534cd431494fe7c365634de6e7c952d78b7250be1d17312de7fb05d7628e470",
+      "size": 1679,
+      "source_path": ".ai-dev/evidence/tdd/container-observability-red-green.json",
+      "target_path": ".ai-dev-runtime/evidence/tdd/container-observability-red-green.json"
+    },
+    {
+      "content_hash": "d68e5b07946b9e56e6e4805b2f30d9bae2f209ba9b1552f1f3d2c6482fdfe129",
+      "size": 1715,
+      "source_path": ".ai-dev/evidence/tdd/map-container-business-green.json",
+      "target_path": ".ai-dev-runtime/evidence/tdd/map-container-business-green.json"
+    },
+    {
+      "content_hash": "f3c3e7862f8fdeaccc86071489db4f630880920cf2c11c5516e931b68a4c0d8d",
+      "size": 1550,
+      "source_path": ".ai-dev/evidence/tdd/map-container-business-red.json",
+      "target_path": ".ai-dev-runtime/evidence/tdd/map-container-business-red.json"
+    },
+    {
+      "content_hash": "a5b5b11cdf46bd849d7fb5d1cab78c1774147311d823778b9ed6f71d01219711",
+      "size": 1844,
+      "source_path": ".ai-dev/evidence/tdd/map-observability-red-green.json",
+      "target_path": ".ai-dev-runtime/evidence/tdd/map-observability-red-green.json"
+    },
+    {
+      "content_hash": "d5c769ae5a00d930249a0a08dcf27f039d7de786715d10601fd64bfe8f8dd734",
+      "size": 817,
+      "source_path": ".ai-dev/README.md",
+      "target_path": ".ai-dev-runtime/README.md"
+    },
+    {
+      "content_hash": "281d5a2bd5daa565d918c0b0c751584cfca26edd45a203df0a1fe44a3d3fb29b",
+      "size": 1446,
+      "source_path": ".ai-dev/reviews/spec-test-review-001.json",
+      "target_path": ".ai-dev-runtime/reviews/spec-test-review-001.json"
+    }
+  ],
+  "epoch_after": 4,
+  "epoch_before": 3,
+  "kind": "storage-layout-migration",
+  "run_id": "bootstrap-b1587cc906372a80",
+  "schema_version": 1,
+  "status": "cleaned"
+}

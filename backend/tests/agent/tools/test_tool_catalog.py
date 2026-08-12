@@ -85,12 +85,22 @@ def test_report_blocked_defaults_evidence_to_none_and_trims_reason() -> None:
     }
 
 
-def test_read_project_map_defaults_and_clamps_existing_bounds() -> None:
-    defaults = ReadProjectMapArguments.model_validate({})
+def test_read_project_map_requires_layer_and_clamps_existing_bounds() -> None:
+    with pytest.raises(ValidationError, match="layer"):
+        ReadProjectMapArguments.model_validate({})
+
+    defaults = ReadProjectMapArguments.model_validate({"layer": "plan"})
     bounded = ReadProjectMapArguments.model_validate(
-        {"mode": "subgraph", "limit": 999, "depth": -3}
+        {
+            "layer": "plan",
+            "mode": "subgraph",
+            "node_id": "node-1",
+            "limit": 999,
+            "depth": -3,
+        }
     )
 
+    assert defaults.layer == "plan"
     assert defaults.mode == "overview"
     assert defaults.limit == 50
     assert defaults.depth == 1
@@ -98,14 +108,76 @@ def test_read_project_map_defaults_and_clamps_existing_bounds() -> None:
     assert bounded.depth == 0
 
 
+@pytest.mark.parametrize("layer", ["plan", "semantic", "code"])
+def test_read_project_map_accepts_only_documented_layers(layer: str) -> None:
+    assert ReadProjectMapArguments.model_validate({"layer": layer}).layer == layer
+
+    with pytest.raises(ValidationError, match="layer"):
+        ReadProjectMapArguments.model_validate({"layer": "combined"})
+
+
+@pytest.mark.parametrize("layer", ["semantic", "code"])
+@pytest.mark.parametrize("mode", ["children", "subgraph", "execution"])
+def test_read_project_map_rejects_plan_only_modes_for_other_layers(
+    layer: str,
+    mode: str,
+) -> None:
+    with pytest.raises(ValidationError, match="plan layer"):
+        ReadProjectMapArguments.model_validate(
+            {"layer": layer, "mode": mode, "node_id": "node-1"}
+        )
+
+
 def test_read_project_map_execution_requires_and_normalizes_wait_id() -> None:
     with pytest.raises(ValidationError, match="wait_id"):
-        ReadProjectMapArguments.model_validate({"mode": "execution"})
+        ReadProjectMapArguments.model_validate({"layer": "plan", "mode": "execution"})
 
     arguments = ReadProjectMapArguments.model_validate(
-        {"mode": "execution", "wait_id": "  wait-1  "}
+        {"layer": "plan", "mode": "execution", "wait_id": "  wait-1  "}
     )
     assert arguments.wait_id == "wait-1"
+
+
+@pytest.mark.parametrize("layer", ["plan", "semantic", "code"])
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_read_project_map_node_requires_non_blank_node_id(
+    layer: str,
+    value: str | None,
+) -> None:
+    payload = {"layer": layer, "mode": "node"}
+    if value is not None:
+        payload["node_id"] = value
+
+    with pytest.raises(ValidationError, match="node_id"):
+        ReadProjectMapArguments.model_validate(payload)
+
+
+@pytest.mark.parametrize("layer", ["plan", "semantic", "code"])
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_read_project_map_search_requires_non_blank_query(
+    layer: str,
+    value: str | None,
+) -> None:
+    payload = {"layer": layer, "mode": "search"}
+    if value is not None:
+        payload["query"] = value
+
+    with pytest.raises(ValidationError, match="query"):
+        ReadProjectMapArguments.model_validate(payload)
+
+
+def test_read_project_map_subgraph_requires_node_and_normalizes_text() -> None:
+    with pytest.raises(ValidationError, match="node_id"):
+        ReadProjectMapArguments.model_validate({"layer": "plan", "mode": "subgraph"})
+
+    node = ReadProjectMapArguments.model_validate(
+        {"layer": "semantic", "mode": "node", "node_id": "  module-1  "}
+    )
+    search = ReadProjectMapArguments.model_validate(
+        {"layer": "code", "mode": "search", "query": "  stream  "}
+    )
+    assert node.node_id == "module-1"
+    assert search.query == "stream"
 
 
 def test_patch_plan_nodes_reuses_real_schema_and_preserves_nested_extra_policy() -> None:
@@ -137,24 +209,27 @@ def test_patch_plan_nodes_reuses_real_schema_and_preserves_nested_extra_policy()
     )
 
 
-def test_dispatch_child_agent_defaults_target_role_and_rejects_unknown_role() -> None:
-    arguments = DispatchChildAgentArguments.model_validate({"node_id": "  node-1  "})
-    sidecar = DispatchChildAgentArguments.model_validate(
-        {"node_id": "node-2", "target_role": "sidecar"}
+@pytest.mark.parametrize("target_role", ["mapping", "executing", "sidecar"])
+def test_dispatch_child_agent_requires_an_explicit_valid_target_role(
+    target_role: str,
+) -> None:
+    arguments = DispatchChildAgentArguments.model_validate(
+        {"node_id": "  node-1  ", "target_role": target_role}
     )
 
     assert arguments.model_dump() == {
         "node_id": "node-1",
-        "target_role": "mapping",
+        "target_role": target_role,
     }
-    assert sidecar.model_dump() == {
-        "node_id": "node-2",
-        "target_role": "sidecar",
-    }
+    with pytest.raises(ValidationError, match="target_role"):
+        DispatchChildAgentArguments.model_validate({"node_id": "node-1"})
     with pytest.raises(ValidationError):
         DispatchChildAgentArguments.model_validate(
             {"node_id": "node-1", "target_role": "reviewing"}
         )
+
+    parameters = _schema_by_name()["dispatch_child_agent"]["parameters"]
+    assert {"node_id", "target_role"} <= set(parameters["required"])
 
 
 def test_await_child_result_requires_and_trims_attempt_id() -> None:

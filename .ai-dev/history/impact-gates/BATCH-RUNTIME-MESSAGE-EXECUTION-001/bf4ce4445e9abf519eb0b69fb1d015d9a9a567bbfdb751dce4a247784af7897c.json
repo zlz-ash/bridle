@@ -1,0 +1,167 @@
+{
+  "batch_id": "BATCH-RUNTIME-MESSAGE-EXECUTION-001",
+  "blockers": [
+    {
+      "action": "refresh CodeGraph and rerun impact analysis",
+      "category": "codegraph",
+      "code": "CODEGRAPH_INCOMPLETE",
+      "fixable": true,
+      "reasons": [
+        "codegraph-incomplete"
+      ]
+    },
+    {
+      "action": "add the missing traceability edge",
+      "category": "traceability",
+      "code": "TRACEABILITY_MISSING",
+      "fixable": true,
+      "reasons": [
+        "traceability-missing",
+        "untraced-changed-file:backend/pyproject.toml",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/__init__.py",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer.json",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer_config.json",
+        "untraced-changed-file:backend/src/bridle/agent/memory/deepseek_tokenizer.py",
+        "untraced-changed-file:backend/src/bridle/database.py",
+        "untraced-changed-file:backend/src/bridle/features/sessions/turn_service.py",
+        "untraced-changed-file:backend/src/bridle/models/project_message.py",
+        "untraced-changed-file:backend/tests/agent/providers/test_role_contracts.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:backend/tests/features/sessions/test_turn_service.py",
+        "untraced-changed-file:backend/tests/live/test_controlled_real_api_chain.py",
+        "untraced-changed-file:docs/project/architecture.md",
+        "untraced-changed-file:frontend/package-lock.json",
+        "untraced-changed-file:frontend/package.json",
+        "untraced-changed-file:frontend/src/api/endpoints.ts",
+        "untraced-changed-file:frontend/src/api/types.ts",
+        "untraced-changed-file:frontend/src/components/Flow.tsx",
+        "untraced-changed-file:frontend/src/components/ds/styles.css",
+        "untraced-changed-file:frontend/src/components/surfaces/RightInspector.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/__tests__/RightInspector.pagination.test.tsx",
+        "untraced-changed-file:frontend/src/layout/ProjectAppShell.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/computeSemanticLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/__tests__/elkLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/computeLayout.ts",
+        "untraced-changed-file:frontend/src/layout/computeSemanticLayout.ts",
+        "untraced-changed-file:frontend/src/layout/elkLayout.ts",
+        "untraced-changed-file:frontend/src/styles.css"
+      ]
+    },
+    {
+      "action": "add explicit risk tests and traceability before rerunning impact",
+      "category": "risk-traceability",
+      "code": "CROSS_DOMAIN_RISK",
+      "fixable": true,
+      "reasons": [
+        "high-risk-change:security",
+        "high-risk-change:shared-infrastructure"
+      ]
+    },
+    {
+      "action": "map affected tests into the current test contract",
+      "category": "test-contract",
+      "code": "TEST_CONTRACT_MAPPING_MISSING",
+      "fixable": true,
+      "reasons": [
+        "test-contract-mapping-missing"
+      ]
+    },
+    {
+      "action": "prove the unaffected closure with stable hashes and safe edges",
+      "category": "traceability",
+      "code": "UNPROVEN_UNAFFECTED",
+      "fixable": true,
+      "reasons": [
+        "unproven-unaffected"
+      ]
+    }
+  ],
+  "checkpoint": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "gate_hash": "bf4ce4445e9abf519eb0b69fb1d015d9a9a567bbfdb751dce4a247784af7897c",
+  "head_sha": "da0ade4c0a7b7f9bccb91e5e59042337e12ccec6",
+  "impact_fingerprint": "99964fe9c231145a60b70b28bbc9bf6cb106e105e382086b5d58da8dff9de9e4",
+  "kind": "strict-incremental-impact-gate",
+  "policy_hash": "c04723d327b783f7c02a0ad10dc72705f26a49bb88f6670aac1d8c3409a80289",
+  "policy_input_hashes": {
+    ".ai-dev/ci/workflow-policy.json": "4b800486ebfec127efdd6ee36a7e806fcba4cfc868d9c803528d0f27186d4f8c",
+    ".ai-dev/config.json": "89f4158417e18ee38eeee218281038383a0f7df3a3a3582a2dbad568f5dba71f",
+    ".ai-dev/config/project-rules.json": "9372d8ca08d27c4d2a75ae732fc5218a75fb15b4ed82ea3af987b191eda3cd2a",
+    "pipeline-commands.json": "61758d49935c8f84c677df5254ac2cdc6eeb20403981fd683b146d37edd1452a"
+  },
+  "receipt_path": ".ai-dev/history/impact-gates/BATCH-RUNTIME-MESSAGE-EXECUTION-001/bf4ce4445e9abf519eb0b69fb1d015d9a9a567bbfdb751dce4a247784af7897c.json",
+  "remediation_work_items": [
+    {
+      "completion": "refresh CodeGraph and rerun impact analysis",
+      "id": "impact-remediation:codegraph_incomplete",
+      "reason_codes": [
+        "codegraph-incomplete"
+      ],
+      "target": "codegraph"
+    },
+    {
+      "completion": "add the missing traceability edge",
+      "id": "impact-remediation:traceability_missing",
+      "reason_codes": [
+        "traceability-missing",
+        "untraced-changed-file:backend/pyproject.toml",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/__init__.py",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer.json",
+        "untraced-changed-file:backend/src/bridle/agent/memory/assets/deepseek_v3_tokenizer_config.json",
+        "untraced-changed-file:backend/src/bridle/agent/memory/deepseek_tokenizer.py",
+        "untraced-changed-file:backend/src/bridle/database.py",
+        "untraced-changed-file:backend/src/bridle/features/sessions/turn_service.py",
+        "untraced-changed-file:backend/src/bridle/models/project_message.py",
+        "untraced-changed-file:backend/tests/agent/providers/test_role_contracts.py",
+        "untraced-changed-file:backend/tests/features/projects/test_map_scan_jobs.py",
+        "untraced-changed-file:backend/tests/features/sessions/test_turn_service.py",
+        "untraced-changed-file:backend/tests/live/test_controlled_real_api_chain.py",
+        "untraced-changed-file:docs/project/architecture.md",
+        "untraced-changed-file:frontend/package-lock.json",
+        "untraced-changed-file:frontend/package.json",
+        "untraced-changed-file:frontend/src/api/endpoints.ts",
+        "untraced-changed-file:frontend/src/api/types.ts",
+        "untraced-changed-file:frontend/src/components/Flow.tsx",
+        "untraced-changed-file:frontend/src/components/ds/styles.css",
+        "untraced-changed-file:frontend/src/components/surfaces/RightInspector.tsx",
+        "untraced-changed-file:frontend/src/components/surfaces/__tests__/RightInspector.pagination.test.tsx",
+        "untraced-changed-file:frontend/src/layout/ProjectAppShell.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/ProjectAppShell.test.tsx",
+        "untraced-changed-file:frontend/src/layout/__tests__/computeSemanticLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/__tests__/elkLayout.test.ts",
+        "untraced-changed-file:frontend/src/layout/computeLayout.ts",
+        "untraced-changed-file:frontend/src/layout/computeSemanticLayout.ts",
+        "untraced-changed-file:frontend/src/layout/elkLayout.ts",
+        "untraced-changed-file:frontend/src/styles.css"
+      ],
+      "target": "traceability"
+    },
+    {
+      "completion": "add explicit risk tests and traceability before rerunning impact",
+      "id": "impact-remediation:cross_domain_risk",
+      "reason_codes": [
+        "high-risk-change:security",
+        "high-risk-change:shared-infrastructure"
+      ],
+      "target": "risk-traceability"
+    },
+    {
+      "completion": "map affected tests into the current test contract",
+      "id": "impact-remediation:test_contract_mapping_missing",
+      "reason_codes": [
+        "test-contract-mapping-missing"
+      ],
+      "target": "test-contract"
+    },
+    {
+      "completion": "prove the unaffected closure with stable hashes and safe edges",
+      "id": "impact-remediation:unproven_unaffected",
+      "reason_codes": [
+        "unproven-unaffected"
+      ],
+      "target": "traceability"
+    }
+  ],
+  "schema_version": 1,
+  "status": "remediation-required"
+}
